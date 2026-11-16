@@ -32,6 +32,7 @@ import { createCanvasGroupAssetData, getCanvasGroupAssetCover, instantiateCanvas
 import { App, Button, Input, Modal } from "antd";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { ActiveConnectionPath, ConnectionPath } from "@/components/canvas/canvas-connections";
+import { connectionCurve, connectionIntersectsRect } from "@/lib/canvas/canvas-connection-selection";
 import { CanvasConfigComposer } from "@/components/canvas/canvas-config-composer";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
@@ -301,7 +302,7 @@ function InfiniteCanvasPage() {
     const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, k: 1 });
     const [size, setSize] = useState({ width: 1200, height: 720 });
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
-    const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+    const [selectedConnectionIds, setSelectedConnectionIds] = useState<Set<string>>(new Set());
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
     const [connectionTargetNodeId, setConnectionTargetNodeId] = useState<string | null>(null);
@@ -356,6 +357,7 @@ function InfiniteCanvasPage() {
     const nodesRef = useRef(nodes);
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
+    const selectedConnectionIdsRef = useRef(selectedConnectionIds);
     const viewportRef = useRef(viewport);
     const focusAnimRef = useRef<number | null>(null);
     const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => Promise<void>) | null>(null);
@@ -909,11 +911,12 @@ function InfiniteCanvasPage() {
         nodesRef.current = nodes;
         connectionsRef.current = connections;
         selectedNodeIdsRef.current = selectedNodeIds;
+        selectedConnectionIdsRef.current = selectedConnectionIds;
         viewportRef.current = viewport;
         connectingParamsRef.current = connectingParams;
         connectionTargetNodeIdRef.current = connectionTargetNodeId;
         pendingConnectionCreateRef.current = pendingConnectionCreate;
-    }, [nodes, connections, selectedNodeIds, viewport, connectingParams, connectionTargetNodeId, pendingConnectionCreate]);
+    }, [nodes, connections, selectedNodeIds, selectedConnectionIds, viewport, connectingParams, connectionTargetNodeId, pendingConnectionCreate]);
 
     useLayoutEffect(() => {
         selectionBoxRef.current = selectionBox;
@@ -1014,7 +1017,7 @@ function InfiniteCanvasPage() {
             setNodes((prev) => [...prev, newNode]);
             setConnections((prev) => [...prev, { id: nanoid(), ...connection }]);
             setSelectedNodeIds(new Set([newNode.id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio) setDialogNodeId(newNode.id);
             setPendingConnectionCreate(null);
             setConnecting(null);
@@ -1078,6 +1081,16 @@ function InfiniteCanvasPage() {
     }, [collapsingBatchIds, nodes, size.height, size.width, viewport.k, viewport.x, viewport.y]);
 
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const selectableConnections = useMemo(() => {
+        const visibleIds = new Set(nodes.filter((node) => !isHiddenBatchConnectionEndpoint(node, nodes)).map((node) => node.id));
+        return connections.flatMap((connection) => {
+            const from = nodeById.get(connection.fromNodeId);
+            const to = nodeById.get(connection.toNodeId);
+            if (!from || !to || !visibleIds.has(from.id) || !visibleIds.has(to.id)) return [];
+            const curve = connectionCurve(from, to);
+            return [{ id: connection.id, curve, bounds: curve.bbox() }];
+        });
+    }, [connections, nodeById, nodes]);
     const connectedNodesByNodeId = useMemo(() => {
         const result = new Map<string, CanvasNodeData[]>();
         connections.forEach((connection) => {
@@ -1174,7 +1187,7 @@ function InfiniteCanvasPage() {
         setNodes,
         setConnections,
         setSelectedNodeIds,
-        setSelectedConnectionId,
+        setSelectedConnectionIds,
         setViewport,
         setContextMenu,
     });
@@ -1207,7 +1220,7 @@ function InfiniteCanvasPage() {
 
             setNodes((prev) => [...prev, newNode]);
             setSelectedNodeIds(new Set([newNode.id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             const definition = getNodeDefinition(type);
             // 纯展示型插件节点(hidePanel)不弹面板;插件自定义 Panel 需显式 autoOpenPanel 才在新建时打开;
             // 声明了 useBuiltinPanel 的插件节点复用内置生成面板,新建即打开(与图片节点一致);
@@ -1253,7 +1266,7 @@ function InfiniteCanvasPage() {
             const memberIds = new Set(members.map((node) => node.id));
             setNodes((prev) => [...prev.map((node) => (memberIds.has(node.id) ? { ...node, metadata: { ...node.metadata, groupId: group.id } } : node)), group]);
             setSelectedNodeIds(new Set([group.id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setToolbarNodeId(group.id);
             message.success(`已将 ${members.length} 个节点成组`);
         },
@@ -1325,7 +1338,7 @@ function InfiniteCanvasPage() {
         setIsGrouping(true);
         setCanvasTool("select");
         setSelectedNodeIds(new Set());
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setToolbarNodeId(null);
         setDialogNodeId(null);
         message.info("请单击或框选需要成组的节点，然后点击确定");
@@ -1372,7 +1385,7 @@ function InfiniteCanvasPage() {
             });
             setConnections((prev) => prev.filter((conn) => !allIds.has(conn.fromNodeId) && !allIds.has(conn.toNodeId)));
             setSelectedNodeIds(new Set());
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setHoveredNodeId((current) => (current && allIds.has(current) ? null : current));
             setToolbarNodeId((current) => (current && allIds.has(current) ? null : current));
             setDialogNodeId((current) => (current && allIds.has(current) ? null : current));
@@ -1389,11 +1402,13 @@ function InfiniteCanvasPage() {
         [chatSessions, cleanupCanvasFiles, projectId],
     );
 
-    const deleteConnection = useCallback((connectionId: string) => {
-        setConnections((prev) => prev.filter((conn) => conn.id !== connectionId));
-        setSelectedConnectionId((current) => (current === connectionId ? null : current));
-        setContextMenu((current) => (current?.type === "connection" && current.connectionId === connectionId ? null : current));
-    }, []);
+    const deleteSelection = useCallback(() => {
+        const connectionIds = selectedConnectionIdsRef.current;
+        if (selectedNodeIdsRef.current.size) deleteNodes(new Set(selectedNodeIdsRef.current));
+        if (connectionIds.size) setConnections((prev) => prev.filter((connection) => !connectionIds.has(connection.id)));
+        setSelectedConnectionIds(new Set());
+        setContextMenu(null);
+    }, [deleteNodes]);
 
     const disconnectNodeReference = useCallback((fromNodeId: string, toNodeId: string) => {
         setConnections((prev) => prev.filter((connection) => connection.fromNodeId !== fromNodeId || connection.toNodeId !== toNodeId));
@@ -1402,7 +1417,7 @@ function InfiniteCanvasPage() {
     const startNodeReferenceSelection = useCallback((nodeId: string) => {
         setReferencePickerNodeId(nodeId);
         setSelectedNodeIds(new Set([nodeId]));
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setDialogNodeId(null);
     }, []);
 
@@ -1435,7 +1450,7 @@ function InfiniteCanvasPage() {
     const deselectCanvas = useCallback(() => {
         cancelPendingConnectionCreate();
         setSelectedNodeIds(new Set());
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setContextMenu(null);
         setSelectionBox(null);
         setHoveredNodeId(null);
@@ -1472,7 +1487,7 @@ function InfiniteCanvasPage() {
 
         setNodes((prev) => [...prev, next]);
         setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         if (next.type !== CanvasNodeType.Group) setDialogNodeId(id);
     }, []);
 
@@ -1545,7 +1560,7 @@ function InfiniteCanvasPage() {
         setNodes((prev) => [...prev, ...pastedNodes]);
         setConnections((prev) => [...prev, ...nextConnections]);
         setSelectedNodeIds(new Set(pastedNodes.map((node) => node.id)));
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setContextMenu(null);
         setDialogNodeId(pastedNodes[0]?.type === CanvasNodeType.Group ? null : pastedNodes[0]?.id || null);
         return true;
@@ -1563,7 +1578,7 @@ function InfiniteCanvasPage() {
             const target = focusViewportForNode(node, size, measureFocusFrame(containerRef.current, nodeId));
             setHoverPreviewNodeId(null);
             setSelectedNodeIds(new Set([nodeId]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setContextMenu(null);
 
             if (focusAnimRef.current) cancelAnimationFrame(focusAnimRef.current);
@@ -1611,7 +1626,7 @@ function InfiniteCanvasPage() {
         setBackgroundMode(entry.backgroundMode);
         setShowImageInfo(entry.showImageInfo);
         setSelectedNodeIds(new Set());
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setContextMenu(null);
         setTimeout(() => {
             lastHistoryRef.current = entry;
@@ -1671,7 +1686,7 @@ function InfiniteCanvasPage() {
         isGroupingRef.current = false;
         setCanvasTool("select");
         setSelectedNodeIds(new Set());
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setToolbarNodeId(null);
         setDialogNodeId(null);
         setBatchDownloadMode(true);
@@ -1689,7 +1704,7 @@ function InfiniteCanvasPage() {
         setBatchReplaceMode(true);
         setCanvasTool("select");
         setSelectedNodeIds(new Set());
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setToolbarNodeId(null);
         setDialogNodeId(null);
         message.info("请选择需要替换参考图的图片节点");
@@ -1767,6 +1782,8 @@ function InfiniteCanvasPage() {
                 currentWorldY: world.y,
                 additive,
                 initialSelectedNodeIds: additive ? Array.from(selectedNodeIdsRef.current) : [],
+                initialSelectedConnectionIds: additive && !selectionMode ? Array.from(selectedConnectionIdsRef.current) : [],
+                includeConnections: selectionMode === null,
             };
             selectionBoxRef.current = nextSelectionBox;
             setSelectionBox(nextSelectionBox);
@@ -1774,7 +1791,7 @@ function InfiniteCanvasPage() {
                 setSelectedNodeIds(new Set());
             }
 
-            setSelectedConnectionId(null);
+            if (!additive || selectionMode) setSelectedConnectionIds(new Set());
         },
         [cancelPendingConnectionCreate, screenToCanvas, selectionMode],
     );
@@ -1814,7 +1831,7 @@ function InfiniteCanvasPage() {
             if (referencePickerNodeId) { event.stopPropagation(); selectNodeReference(nodeId); return; }
             setContextMenu(null);
             setHoveredNodeId(null);
-            setSelectedConnectionId(null);
+            if (!event.shiftKey && !event.metaKey && !event.ctrlKey) setSelectedConnectionIds(new Set());
             const { nextSelected } = selectNodeByEvent(event, nodeId);
             pendingSelectionRef.current = nextSelected;
             if (effectiveConfig.autoFocusOnSelect && nextSelected.size === 1 && !selectionMode) focusNode(nodeId);
@@ -1957,6 +1974,7 @@ function InfiniteCanvasPage() {
             const rectW = Math.abs(world.x - currentSelection.startWorldX);
             const rectH = Math.abs(world.y - currentSelection.startWorldY);
             const nextSelected = new Set<string>(currentSelection.additive ? currentSelection.initialSelectedNodeIds : []);
+            const nextConnections = new Set(currentSelection.initialSelectedConnectionIds);
 
             nodesRef.current
                 .filter((node) => !isHiddenBatchChild(node, nodesRef.current))
@@ -1966,12 +1984,20 @@ function InfiniteCanvasPage() {
                     if (intersects) nextSelected.add(node.id);
                 });
 
+            if (currentSelection.includeConnections && rectW > 0 && rectH > 0) {
+                const rect = { left: rectX, top: rectY, right: rectX + rectW, bottom: rectY + rectH };
+                selectableConnections.forEach(({ id, curve, bounds }) => {
+                    if (connectionIntersectsRect(curve, bounds, rect)) nextConnections.add(id);
+                });
+            }
+
             const nextSelectionBox = { ...currentSelection, currentWorldX: world.x, currentWorldY: world.y };
             selectionBoxRef.current = nextSelectionBox;
             setSelectionBox(nextSelectionBox);
-            setSelectedNodeIds(nextSelected);
+            setSelectedNodeIds((current) => current.size === nextSelected.size && [...current].every((id) => nextSelected.has(id)) ? current : nextSelected);
+            setSelectedConnectionIds((current) => current.size === nextConnections.size && [...current].every((id) => nextConnections.has(id)) ? current : nextConnections);
         },
-        [screenToCanvas],
+        [screenToCanvas, selectableConnections],
     );
 
     const handleGlobalMouseUp = useCallback(
@@ -2039,7 +2065,7 @@ function InfiniteCanvasPage() {
 
             setNodes((prev) => [...prev, newNode]);
             setSelectedNodeIds(new Set([id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setDialogNodeId(id);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "图片上传失败，请重试");
@@ -2063,7 +2089,7 @@ function InfiniteCanvasPage() {
             },
         ]);
         setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setDialogNodeId(id);
     }, []);
 
@@ -2084,7 +2110,7 @@ function InfiniteCanvasPage() {
             },
         ]);
         setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
     }, []);
 
     const createTextNodeFromClipboard = useCallback(
@@ -2099,7 +2125,7 @@ function InfiniteCanvasPage() {
 
             setNodes((prev) => [...prev, node]);
             setSelectedNodeIds(new Set([node.id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setContextMenu(null);
             setDialogNodeId(node.id);
             return true;
@@ -2178,7 +2204,7 @@ function InfiniteCanvasPage() {
             if (isModifierShortcut && !event.altKey && key === "a") {
                 event.preventDefault();
                 setSelectedNodeIds(new Set(nodesRef.current.map((node) => node.id)));
-                setSelectedConnectionId(null);
+                setSelectedConnectionIds(new Set(selectionMode ? [] : selectableConnections.map((connection) => connection.id)));
                 setContextMenu(null);
                 setSelectionBox(null);
                 return;
@@ -2196,16 +2222,15 @@ function InfiniteCanvasPage() {
             }
 
             if (event.key === "Delete" || event.key === "Backspace") {
-                if (selectedNodeIdsRef.current.size) {
-                    deleteNodes(new Set(selectedNodeIdsRef.current));
-                } else if (selectedConnectionId) {
-                    deleteConnection(selectedConnectionId);
+                if (selectedNodeIdsRef.current.size || selectedConnectionIdsRef.current.size) {
+                    event.preventDefault();
+                    deleteSelection();
                 }
             }
 
             if (event.key === "Escape") {
                 exitSelectionMode();
-                setSelectedConnectionId(null);
+                setSelectedConnectionIds(new Set());
                 setContextMenu(null);
                 setNodeCreatePosition(null);
                 setSelectionBox(null);
@@ -2232,7 +2257,7 @@ function InfiniteCanvasPage() {
             window.removeEventListener("keydown", handleKeyDown);
             document.removeEventListener("paste", handlePaste);
         };
-    }, [copySelectedNodes, deleteConnection, deleteNodes, exitSelectionMode, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectedConnectionId, setConnecting, undoCanvas]);
+    }, [copySelectedNodes, deleteSelection, exitSelectionMode, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectableConnections, selectionMode, setConnecting, undoCanvas]);
 
     const handleConnectStart = useCallback(
         (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
@@ -2241,7 +2266,7 @@ function InfiniteCanvasPage() {
             setConnecting({ nodeId, handleType });
             connectionTargetNodeIdRef.current = null;
             setConnectionTargetNodeId(null);
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
         },
         [screenToCanvas, setConnecting],
     );
@@ -2330,7 +2355,7 @@ function InfiniteCanvasPage() {
     const openTextEditor = useCallback((node: CanvasNodeData) => {
         if (node.type !== CanvasNodeType.Text) return;
         setSelectedNodeIds(new Set([node.id]));
-        setSelectedConnectionId(null);
+        setSelectedConnectionIds(new Set());
         setDialogNodeId(node.id);
         setEditingNodeId(node.id);
         setEditRequestNonce((value) => value + 1);
@@ -2373,7 +2398,7 @@ function InfiniteCanvasPage() {
                 setNodes((prev) => [...prev, child]);
                 setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: id }]);
                 setSelectedNodeIds(new Set([id]));
-                setSelectedConnectionId(null);
+                setSelectedConnectionIds(new Set());
                 setDialogNodeId(id);
                 message.success(t("canvas.videoFrames.captured"));
             } catch {
@@ -2479,7 +2504,7 @@ function InfiniteCanvasPage() {
             setNodes((prev) => [...prev, textNode, configNode]);
             setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: configNode.id }, { id: nanoid(), fromNodeId: textNode.id, toNodeId: configNode.id }]);
             setSelectedNodeIds(new Set([configNode.id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setDialogNodeId(configNode.id);
             setContextMenu(null);
         },
@@ -2542,7 +2567,7 @@ function InfiniteCanvasPage() {
             setNodes((prev) => [...prev, ...childNodes]);
             setConnections((prev) => [...prev, ...childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
             setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setDialogNodeId(null);
             message.success(`已切分为 ${childNodes.length} 个子节点`);
         },
@@ -2578,7 +2603,7 @@ function InfiniteCanvasPage() {
             ]);
             setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
             setSelectedNodeIds(new Set([childId]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setDialogNodeId(childId);
             const controller = startGenerationRequest(childId, node.id, childId);
             try {
@@ -2740,7 +2765,7 @@ function InfiniteCanvasPage() {
                         ),
                     );
                     setSelectedNodeIds(new Set([target.nodeId]));
-                    setSelectedConnectionId(null);
+                    setSelectedConnectionIds(new Set());
                 } else if (first.type.startsWith("video/")) {
                     const video = await uploadMediaFile(first, "video");
                     const nextSize = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
@@ -2760,7 +2785,7 @@ function InfiniteCanvasPage() {
                         ),
                     );
                     setSelectedNodeIds(new Set([target.nodeId]));
-                    setSelectedConnectionId(null);
+                    setSelectedConnectionIds(new Set());
                 } else {
                     const validationError = referenceImageFileError(first);
                     if (validationError) {
@@ -2812,7 +2837,7 @@ function InfiniteCanvasPage() {
                         }),
                     );
                     setSelectedNodeIds(new Set([target.nodeId]));
-                    setSelectedConnectionId(null);
+                    setSelectedConnectionIds(new Set());
                 }
 
                 // 剩余文件：在目标节点附近新建
@@ -3071,7 +3096,7 @@ function InfiniteCanvasPage() {
                     ]);
                     setConnections((prev) => [...prev, ...batchConnections]);
                     setSelectedNodeIds(new Set([nodeId]));
-                    setSelectedConnectionId(null);
+                    setSelectedConnectionIds(new Set());
                     setDialogNodeId(nodeId);
 
                     const controller = runController;
@@ -3538,7 +3563,7 @@ function InfiniteCanvasPage() {
             setNodes(nextNodes);
             setConnections(nextConnections);
             setSelectedNodeIds(new Set([configNode.id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setDialogNodeId(configNode.id);
         },
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.resolution, effectiveConfig.size, message],
@@ -3563,7 +3588,7 @@ function InfiniteCanvasPage() {
 
             setNodes((prev) => [...prev, node]);
             setSelectedNodeIds(new Set([id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
             setDialogNodeId(id);
         },
         [screenToCanvas, size.height, size.width],
@@ -3579,7 +3604,7 @@ function InfiniteCanvasPage() {
 
             setNodes((prev) => [...prev, node]);
             setSelectedNodeIds(new Set([node.id]));
-            setSelectedConnectionId(null);
+            setSelectedConnectionIds(new Set());
         },
         [screenToCanvas, size.height, size.width],
     );
@@ -3636,7 +3661,7 @@ function InfiniteCanvasPage() {
                 setNodes((prev) => [...prev, ...groupAsset.nodes, groupAsset.group]);
                 setConnections((prev) => [...prev, ...groupAsset.connections]);
                 setSelectedNodeIds(new Set([groupAsset.group.id]));
-                setSelectedConnectionId(null);
+                setSelectedConnectionIds(new Set());
                 setToolbarNodeId(groupAsset.group.id);
             } else if (payload.kind === "text") {
                 insertAssistantText(payload.content, payload.title);
@@ -3819,15 +3844,27 @@ function InfiniteCanvasPage() {
                                         connection={connection}
                                         from={from}
                                         to={to}
-                                        active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
-                                        onSelect={() => {
-                                            setSelectedConnectionId(connection.id);
-                                            setSelectedNodeIds(new Set());
+                                        active={selectedConnectionIds.has(connection.id) || relatedHighlight.connectionIds.has(connection.id)}
+                                        onSelect={(event) => {
+                                            if (selectionMode) return;
+                                            const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+                                            setSelectedConnectionIds((current) => {
+                                                if (!additive) return new Set([connection.id]);
+                                                const next = new Set(current);
+                                                if (next.has(connection.id)) next.delete(connection.id);
+                                                else next.add(connection.id);
+                                                return next;
+                                            });
+                                            if (!additive) setSelectedNodeIds(new Set());
+                                            setToolbarNodeId(null);
+                                            setDialogNodeId(null);
                                             setContextMenu(null);
                                         }}
                                         onContextMenu={(event) => {
-                                            setSelectedConnectionId(connection.id);
-                                            setSelectedNodeIds(new Set());
+                                            if (!selectedConnectionIds.has(connection.id)) {
+                                                setSelectedConnectionIds(new Set([connection.id]));
+                                                setSelectedNodeIds(new Set());
+                                            }
                                             setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
                                         }}
                                     />
@@ -3945,6 +3982,7 @@ function InfiniteCanvasPage() {
 
                 {!selectionMode ? <CanvasToolbar
                     selectedCount={selectedNodeIds.size}
+                    selectedConnectionCount={selectedConnectionIds.size}
                     onFocusSelected={() => { const node = nodesRef.current.find((item) => selectedNodeIds.has(item.id)); if (node) focusNode(node.id); }}
                     canvasTool={canvasTool}
                     groupingActive={isGrouping}
@@ -3966,7 +4004,7 @@ function InfiniteCanvasPage() {
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
                     onUpload={() => handleUploadRequest()}
-                    onDelete={() => deleteNodes(new Set(selectedNodeIds))}
+                    onDelete={deleteSelection}
                     onClear={() => setClearConfirmOpen(true)}
                     onCanvasToolChange={setCanvasTool}
                     onBackgroundModeChange={setBackgroundMode}
@@ -3990,7 +4028,7 @@ function InfiniteCanvasPage() {
                             if (contextMenu.type === "node") {
                                 deleteNodes(new Set([contextMenu.nodeId]));
                             } else {
-                                deleteConnection(contextMenu.connectionId);
+                                deleteSelection();
                             }
                             setContextMenu(null);
                         }}

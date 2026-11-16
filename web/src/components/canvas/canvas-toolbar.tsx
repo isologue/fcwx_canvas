@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 
 export function CanvasToolbar({
     selectedCount,
+    selectedConnectionCount = 0,
     canvasTool,
     groupingActive,
     batchDownloadMode,
@@ -40,6 +41,7 @@ export function CanvasToolbar({
     onFocusSelected,
 }: {
     selectedCount: number;
+    selectedConnectionCount?: number;
     canvasTool: "select" | "pan";
     groupingActive: boolean;
     batchDownloadMode: boolean;
@@ -183,7 +185,7 @@ export function CanvasToolbar({
                 >
                     <Palette className="size-4.5" />
                 </ToolbarButton>
-                {selectedCount ? (
+                {selectedCount || selectedConnectionCount ? (
                     <>
                         <Divider theme={theme} />
                         <ToolbarButton id="tool-delete" label={t("canvas.deleteSelected")} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onDelete} danger>

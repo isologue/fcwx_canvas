@@ -5,6 +5,10 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 
+- Canvas Agent 协议握手：使用当前仓库构建的 Agent 连接画布时，`/config` 和 `hello` 返回协议版本 `6` 应通过网页端校验，不再提示版本不匹配；旧协议 Agent 仍应被拒绝并提示重启更新。
+
+- 画布连线多选：普通框选碰到曲线即可选中，支持只圈住中段、反向连线和节点与线混选；Shift 框选追加，Shift/Ctrl/Command 单击连线切换选择。Delete/Backspace、底部删除按钮和已选连线右键删除可批量删除，撤销恢复节点与连线；空白点击和 Escape 清除选择。分组、批量下载和替换模式仍只选择节点，折叠批次的隐藏连线不参与框选。
+
 - MiniMax H3 响应解析：创建接口返回 `message` JSON 字符串（内部含 `id`、`status: queued`）时应正常提取任务 ID；查询返回 `status: succeeded` 和 `result_url` 时应完成生成并使用该 URL，不应报缺少任务 ID 或错误地再请求内容接口。
 
 - MiniMax 工作流：画布与视频工作台新增「无」，默认选「无」；无工作流时 JSON 和 FormData 均不发送 `workflow_id`，2K/4K 或模型固定清晰度不得强制把「无」改成 CF 工作流。手动选择「自动」或具体工作流时保持原有请求规则。
