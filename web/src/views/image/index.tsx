@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
-import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, Plus, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Progress, Tag, Tooltip, Typography } from "antd";
 import { saveAs } from "file-saver";
@@ -32,7 +32,7 @@ import { compactImageLogTraces, canPollImageItem, finalizeImageLog, normalizeIma
 
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 
-const RESULT_ACTION_BUTTON_CLASS = "min-w-0 px-1.5 [&_.ant-btn-icon]:shrink-0 [&>span:last-child]:min-w-0 [&>span:last-child]:truncate";
+const RESULT_ACTION_BUTTON_CLASS = "min-w-0 whitespace-nowrap px-1.5 [&_.ant-btn-icon]:shrink-0";
 const logStore = createUserLogStore<GenerationLog>("image");
 
 export default function ImagePage() {
@@ -754,7 +754,7 @@ function ResultImageCard({
         <div className="overflow-hidden rounded-lg border border-line bg-background">
             <Image src={image.dataUrl} alt={`生成结果 ${index + 1}`} className="aspect-square object-cover" />
             <div className="space-y-2 border-t border-line px-3 py-2.5">
-                <div className="flex min-w-0 gap-x-2 gap-y-1 text-xs text-fg-muted">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
                     <span>
                         {image.width}x{image.height}
                     </span>
@@ -764,17 +764,17 @@ function ResultImageCard({
                 </div>
                 <div className="grid min-w-0 grid-cols-3 gap-2">
                     <Tooltip title="添加到资产">
-                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => void onSaveAsset(image, index)}>
-                            添加到资产
+                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" onClick={() => void onSaveAsset(image, index)}>
+                            资产
                         </Button>
                     </Tooltip>
                     <Tooltip title="加入参考图">
-                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<PenLine className="size-3.5" />} onClick={() => void onEdit(image, index)}>
-                            加入参考图
+                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" onClick={() => void onEdit(image, index)}>
+                            参考
                         </Button>
                     </Tooltip>
                     <Tooltip title="下载">
-                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(image, index)}>
+                        <Button className={RESULT_ACTION_BUTTON_CLASS} size="small" onClick={() => onDownload(image, index)}>
                             下载
                         </Button>
                     </Tooltip>
