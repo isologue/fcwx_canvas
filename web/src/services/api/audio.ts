@@ -4,8 +4,7 @@ import axios from "axios";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
-import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
-import { runModelPlugin } from "./model-plugin";
+import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 type RequestOptions = { signal?: AbortSignal };
 
@@ -25,25 +24,6 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
     const requestConfig = resolveModelRequestConfig(config, config.model || config.audioModel);
     const model = requestConfig.model.trim();
     const format = normalizeAudioFormatValue(config.audioFormat);
-    const script = resolveModelScript(config, config.model || config.audioModel);
-    if (script) {
-        if (!model) throw new Error("请先配置音频模型");
-        if (!requestConfig.baseUrl.trim()) throw new Error("请先配置 Base URL");
-        if (!requestConfig.apiKey.trim()) throw new Error("请先配置 API Key");
-        try {
-            const result = await runModelPlugin({
-                capability: "audio",
-                script,
-                config: requestConfig,
-                prompt,
-                params: { voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: normalizeAudioSpeedValue(config.audioSpeed), instructions: config.audioInstructions.trim() },
-                signal: options?.signal,
-            });
-            return await audioPluginResult(result, format);
-        } catch (error) {
-            throw new Error(readAxiosError(error, "音频生成失败"));
-        }
-    }
     assertAudioConfig(requestConfig, model);
     const instructions = config.audioInstructions.trim();
     const selectedModel = config.model || config.audioModel;

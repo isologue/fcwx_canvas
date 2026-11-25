@@ -235,7 +235,6 @@ type ModelInput struct {
 	DisplayName string `json:"displayName"`
 	Capability  string `json:"capability"`
 	CreditCost  int64  `json:"creditCost"`
-	Script      string `json:"script"`
 	Enabled     *bool  `json:"enabled"`
 	SortOrder   int    `json:"sortOrder"`
 }
@@ -269,7 +268,6 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 		DisplayName: defaultString(strings.TrimSpace(input.DisplayName), modelName),
 		Capability:  input.Capability,
 		CreditCost:  input.CreditCost,
-		Script:      input.Script,
 		Enabled:     enabled,
 		SortOrder:   input.SortOrder,
 	}
@@ -280,7 +278,6 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 		"display_name": row.DisplayName,
 		"capability":   row.Capability,
 		"credit_cost":  row.CreditCost,
-		"script":       row.Script,
 		"enabled":      row.Enabled,
 		"sort_order":   row.SortOrder,
 		"updated_at":   time.Now(),

@@ -2,8 +2,7 @@ import { assertModelAvailable } from "@/stores/use-config-store";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
 import axios from "axios";
 
-import { buildAiProxyUrl, buildApiUrl, inferModelApiFormat, modelOptionName, proxyChannelId, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
-import { normalizePluginImages, runModelPlugin } from "./model-plugin";
+import { buildAiProxyUrl, buildApiUrl, inferModelApiFormat, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { dataUrlToFile, normalizeImageSource } from "@/lib/image-utils";
@@ -1280,35 +1279,6 @@ export async function createImageGenerationTask(config: AiConfig, prompt: string
     const model = config.model || config.imageModel;
     assertModelAvailable(config, model);
     const requestConfig = { ...resolveModelRequestConfig(config, model), count: "1" };
-    const script = resolveModelScript(config, model);
-    if (script) {
-        const quality = normalizeQuality(config.quality);
-        const requestSize = resolveRequestSize(config.size, config.resolution);
-        const background = normalizeBackground(config.background);
-        const requestPrompt = references.length ? buildImageReferencePromptText(prompt, references) : prompt;
-        const images = references.length ? await Promise.all(references.map((image) => imageToDataUrl(image))) : [];
-        const result = await runModelPlugin({
-            capability: "image",
-            script,
-            config: requestConfig,
-            prompt: withSystemPrompt(requestConfig, requestPrompt),
-            images,
-            params: { size: requestSize, quality, resolution: config.resolution, count: 1, ...(background ? { background } : {}) },
-            signal: options?.signal,
-        });
-        return {
-            mode: "immediate",
-            images: normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl })),
-            requestParams: prepareAiLogValue({
-                capability: "image",
-                model: requestConfig.model,
-                prompt: withSystemPrompt(requestConfig, requestPrompt),
-                images,
-                params: { size: requestSize, quality, resolution: config.resolution, count: 1, ...(background ? { background } : {}) },
-            }),
-            responseResult: prepareAiLogValue(result),
-        };
-    }
     const requestPrompt = references.length ? buildImageReferencePromptText(prompt, references) : prompt;
     try {
         const start = await withImageApiFormatFallback(requestConfig, async (activeConfig) => {
@@ -1329,26 +1299,6 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
     const n = Math.max(1, Math.min(500, Math.floor(Math.abs(Number(config.count)) || 1)));
     return withGenerationLog({ ...config, model: config.model || config.imageModel, count: String(n) }, "image generation", async () => {
-        const script = resolveModelScript(config, config.model || config.imageModel);
-        if (script) {
-            const quality = normalizeQuality(config.quality);
-            const requestSize = resolveRequestSize(config.size, config.resolution);
-            const background = normalizeBackground(config.background);
-            try {
-                const result = await runModelPlugin({
-                    capability: "image",
-                    script,
-                    config: requestConfig,
-                    prompt: withSystemPrompt(requestConfig, prompt),
-                    images: [],
-                    params: { size: requestSize, quality, resolution: config.resolution, count: n, ...(background ? { background } : {}) },
-                    signal: options?.signal,
-                });
-                return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl }));
-            } catch (error) {
-                throw requestError(error, "请求失败");
-            }
-        }
         try {
             return await withImageApiFormatFallback(requestConfig, async (activeConfig) => {
                 if (activeConfig.apiFormat === "gemini") return requestGeminiImages(activeConfig, prompt, [], n, options);
@@ -1366,27 +1316,6 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const n = Math.max(1, Math.min(500, Math.floor(Math.abs(Number(config.count)) || 1)));
     const requestPrompt = buildImageReferencePromptText(prompt, references);
     return withGenerationLog({ ...config, model: config.model || config.imageModel, count: String(n) }, "image edit", async () => {
-        const script = resolveModelScript(config, config.model || config.imageModel);
-        if (script) {
-            const quality = normalizeQuality(config.quality);
-            const requestSize = resolveRequestSize(config.size, config.resolution);
-            const background = normalizeBackground(config.background);
-            const refs = await Promise.all(references.map((image) => imageToDataUrl(image)));
-            try {
-                const result = await runModelPlugin({
-                    capability: "image",
-                    script,
-                    config: requestConfig,
-                    prompt: withSystemPrompt(requestConfig, requestPrompt),
-                    images: refs,
-                    params: { size: requestSize, quality, resolution: config.resolution, count: n, ...(background ? { background } : {}) },
-                    signal: options?.signal,
-                });
-                return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl }));
-            } catch (error) {
-                throw requestError(error, "请求失败");
-            }
-        }
         try {
             return await withImageApiFormatFallback(requestConfig, async (activeConfig) => {
                 if (activeConfig.apiFormat === "gemini") {
@@ -1411,24 +1340,6 @@ function countMessageReferenceImages(messages: ResponseInputMessage[]) {
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: RequestOptions) {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
     return withGenerationLog({ ...config, model: config.model || config.textModel, count: "1" }, "text generation", async () => {
-        const script = resolveModelScript(config, config.model || config.textModel);
-        if (script) {
-            try {
-                const answer = await runModelPlugin<string>({
-                    capability: "text",
-                    script,
-                    config: requestConfig,
-                    messages: withSystemMessage(requestConfig, messages),
-                    signal: options?.signal,
-                    onDelta,
-                });
-                const text = String(answer ?? "").trim() || "没有返回内容";
-                if (text === "没有返回内容") onDelta(text);
-                return text;
-            } catch (error) {
-                throw requestError(error, "请求失败");
-            }
-        }
         try {
             if (requestConfig.apiFormat === "gemini") {
                 const answer = (await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages), onDelta, options)).content || "没有返回内容";

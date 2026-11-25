@@ -10,8 +10,7 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { ensurePublicMediaUrl, getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, generationDurationSeconds, prepareAiLogValue, reportAiCall } from "@/services/ai-call-log";
-import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
-import { runModelPlugin } from "./model-plugin";
+import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -28,13 +27,12 @@ function boolConfig(value: string | undefined, fallback: boolean) {
 }
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; responseResult?: unknown };
-export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "minimax" | "sd" | "plugin"; model: string; createdAt: number; logModel?: string; logParams?: unknown; logReported?: boolean };
+export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "minimax" | "sd"; model: string; createdAt: number; logModel?: string; logParams?: unknown; logReported?: boolean };
 export type VideoGenerationTaskState = { status: "pending"; progress?: number } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string; responseResult?: unknown };
 type VideoGenerationTaskHandle = Pick<VideoGenerationTask, "id" | "provider" | "model">;
 type CaptureRequestParams = (params: unknown) => void;
 
 /** Results for scripted (plugin) video models, which run their own create+poll in one shot at task creation. */
-const pluginVideoResults = new Map<string, VideoGenerationResult>();
 
 export function videoTaskPollInterval(task: Pick<VideoGenerationTask, "provider">) {
     return task.provider === "sd" ? 20_000 : 5_000;
@@ -135,8 +133,6 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     const captureRequestParams: CaptureRequestParams = (params) => { requestParams = prepareAiLogValue(params); };
     const attachLog = (task: VideoGenerationTaskHandle): VideoGenerationTask => ({ ...task, ...logExtras, logParams: requestParams });
     try {
-        const script = resolveModelScript(config, selectedModel);
-        if (script) return attachLog(await createPluginVideoTask(requestConfig, selectedModel, script, prompt, references, { ...options, videos: videoReferences, audios: audioReferences }));
         assertVideoConfig(requestConfig, requestConfig.model);
         if (requestConfig.apiFormat === "minimax") {
             return attachLog(await createMiniMaxVideoTask(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, options, captureRequestParams));
@@ -164,10 +160,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 
 export async function pollVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
     assertModelAvailable(config, config.model || task.model);
-    if (task.provider === "plugin") {
-        const result = pluginVideoResults.get(task.id);
-        return result ? { status: "completed", result } : { status: "failed", error: "插件视频任务已失效，请重新生成" };
-    }
+
     const requestConfig = resolveModelRequestConfig(config, task.model);
     assertVideoConfig(requestConfig, requestConfig.model);
     if (task.provider === "gemini") return pollGeminiVideoTask(requestConfig, task, options);
@@ -176,47 +169,6 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
     return pollOpenAIVideoTask(requestConfig, task, options);
 }
 
-async function createPluginVideoTask(config: AiConfig, model: string, script: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTaskHandle> {
-    if (!config.baseUrl.trim()) throw new Error("请先配置 Base URL");
-    if (!config.apiKey.trim()) throw new Error("请先配置 API Key");
-    const refs = await Promise.all(references.map((image) => imageToDataUrl(image)));
-    const result = videoPluginResult(
-        await runModelPlugin({
-            capability: "video",
-            script,
-            config,
-            prompt,
-            images: refs,
-            videos: await Promise.all((options?.videos || []).map((item) => referenceMediaToFile(item, "ref.mp4", "invalidReferenceVideo", options))),
-            audios: await Promise.all((options?.audios || []).map((item) => referenceMediaToFile(item, "ref.mp3", "invalidReferenceAudio", options))),
-            params: {
-                seconds: normalizeVideoSeconds(config.videoSeconds),
-                size: normalizeVideoSize(config.size),
-                resolution: normalizeVideoResolution(config.vquality),
-                ratio: videoAspectRatio(config.size),
-                mode: resolveVideoMode(config.videoMode, refs.length),
-                generateAudio: boolConfig(config.videoGenerateAudio, true),
-                watermark: boolConfig(config.videoWatermark, false),
-            },
-            signal: options?.signal,
-        }),
-    );
-    const id = nanoid();
-    pluginVideoResults.set(id, result);
-    return { id, provider: "plugin", model };
-}
-
-function videoPluginResult(result: unknown): VideoGenerationResult {
-    if (result instanceof Blob) return { blob: result };
-    if (typeof result === "string") return { url: result, mimeType: "video/mp4" };
-    if (result && typeof result === "object") {
-        const record = result as Record<string, unknown>;
-        if (record.blob instanceof Blob) return { blob: record.blob };
-        const url = [record.url, record.video_url, record.result_url].find((value) => typeof value === "string" && value) as string | undefined;
-        if (url) return { url, mimeType: "video/mp4" };
-    }
-    throw new Error("模型调用脚本没有返回视频");
-}
 
 export async function storeGeneratedVideo(result: VideoGenerationResult, title = ""): Promise<UploadedFile> {
     if (result.blob) return uploadMediaFile(result.blob, "video", { title, source: "generated" });

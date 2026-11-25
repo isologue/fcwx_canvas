@@ -6,13 +6,12 @@ import { useEffect, useRef, useState } from "react";
 
 import { ModelPicker } from "@/components/model-picker";
 import { videoResolutionOptions } from "@/components/video-settings-panel";
-import { ChannelEditorDrawer } from "@/components/layout/channel-editor-drawer";
 import { ManagedConfigPanel } from "@/components/layout/managed-config-panel";
 import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
-import { createModelChannel, modelOptionsFromChannels, normalizeModelOptionValue, selectableModelsByCapability, useConfigStore, type AiConfig, type ApiCallFormat, type ConfigTabKey, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { useConfigStore, type AiConfig, type ConfigTabKey, type ModelCapability } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type ModelGroup = {
@@ -32,7 +31,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const { message } = App.useApp();
     const configInputRef = useRef<HTMLInputElement>(null);
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
-    const [editingChannelId, setEditingChannelId] = useState("");
     const [testingWebdav, setTestingWebdav] = useState(false);
     const [syncingWebdav, setSyncingWebdav] = useState(false);
     const config = useConfigStore((state) => state.config);
@@ -54,7 +52,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const webdavReady = Boolean(webdav.url.trim() && webdav.username.trim() && webdav.publicUrlPrefix.trim() && (webdav.password.trim() || webdav.passwordConfigured));
-    const editingChannel = config.channels.find((channel) => channel.id === editingChannelId) || null;
     useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav") && !canManagePromptSources ? "channels" : initialTab), [canManagePromptSources, initialTab]);
     const saveConfig = (nextConfig: AiConfig) => {
         (Object.keys(nextConfig) as Array<keyof AiConfig>).forEach((key) => updateConfig(key, nextConfig[key]));
@@ -104,27 +101,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
         } finally {
             if (configInputRef.current) configInputRef.current.value = "";
         }
-    };
-
-    const updateChannels = (channels: ModelChannel[]) => saveConfig(withChannels(config, channels));
-
-    const addChannel = () => {
-        // 渠道现在只由管理员维护，新建时给空地址让他自己填。
-        const channel = createModelChannel({ name: `渠道 ${config.channels.length + 1}` });
-        updateChannels([...config.channels, channel]);
-        setEditingChannelId(channel.id);
-    };
-
-    const deleteChannel = (id: string) => {
-        if (config.channels.length <= 1) {
-            message.warning("至少保留一个渠道");
-            return;
-        }
-        updateChannels(config.channels.filter((channel) => channel.id !== id));
-    };
-
-    const saveChannel = (channel: ModelChannel) => {
-        updateChannels(config.channels.map((item) => (item.id === channel.id ? channel : item)));
     };
 
     const testWebdav = async () => {
@@ -185,43 +161,11 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                 activeKey={activeTab}
                 onChange={(key) => setActiveTab(key as ConfigTabKey)}
                 items={[
-                    // 托管模式下用户只能选模型，渠道配置改由管理员后台维护。
-                    ...(managedForUser
-                        ? []
-                        : [
-                              {
-                                  key: "channels" as ConfigTabKey,
-                                  label: "渠道",
-                                  children: (
-                                      <div>
-                                          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                                              <div className="text-xs text-fg-muted">每个渠道选择一个协议并拉取模型，为每个模型指定能力（生图/视频/文本/音频），并可自定义调用脚本。</div>
-                                              <Button type="primary" icon={<Plus className="size-4" />} onClick={addChannel}>
-                                                  新增渠道
-                                              </Button>
-                                          </div>
-                                          <div className="space-y-2">
-                                              {config.channels.map((channel) => (
-                                                  <div key={channel.id} className="flex items-center justify-between gap-3 rounded-lg border border-line px-4 py-3">
-                                                      <div className="min-w-0">
-                                                          <div className="truncate text-sm font-semibold">{channel.name || "未命名渠道"}</div>
-                                                          <div className="mt-1 truncate text-xs text-fg-muted">
-                                                              {apiFormatLabel(channel.apiFormat)} · {channel.models.length} 个模型 · {channel.baseUrl || "未填写接口地址"}
-                                                          </div>
-                                                      </div>
-                                                      <div className="flex shrink-0 gap-2">
-                                                          <Button size="small" icon={<Pencil className="size-3.5" />} onClick={() => setEditingChannelId(channel.id)}>
-                                                              编辑
-                                                          </Button>
-                                                          <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => deleteChannel(channel.id)} />
-                                                      </div>
-                                                  </div>
-                                              ))}
-                                          </div>
-                                      </div>
-                                  ),
-                              },
-                          ]),
+                    /*
+                     * 渠道由 Go 后端的 channels 表统一维护，配置弹窗不再提供渠道编辑：
+                     * 保存走的是偏好白名单，渠道改动本来就不会落库，
+                     * 留着入口只会让人改了以为生效。管理员请到「渠道管理」页维护。
+                     */
                     ...(managedForUser
                         ? [
                               {
@@ -361,7 +305,6 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                     </Button>
                 </div>
             ) : null}
-            <ChannelEditorDrawer open={Boolean(editingChannel)} channel={editingChannel} canManageUrl={canManageUrl} onSave={saveChannel} onClose={() => setEditingChannelId("")} />
         </>
     );
 }
@@ -393,42 +336,8 @@ export function AppConfigModal() {
     );
 }
 
-function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
-    const next: AiConfig = {
-        ...config,
-        channels,
-        models: modelOptionsFromChannels(channels),
-        baseUrl: channels[0]?.baseUrl || config.baseUrl,
-        apiKey: channels[0]?.apiKey || config.apiKey,
-        apiFormat: channels[0]?.apiFormat || config.apiFormat,
-        imageResponseFormat: channels[0]?.imageResponseFormat || "url",
-        referenceImageRequestFormat: channels[0]?.referenceImageRequestFormat || "json",
-    };
-    return {
-        ...next,
-        imageModel: pickDefaultModel(next, "image", config.imageModel),
-        videoModel: pickDefaultModel(next, "video", config.videoModel),
-        textModel: pickDefaultModel(next, "text", config.textModel),
-        audioModel: pickDefaultModel(next, "audio", config.audioModel),
-        fileModel: pickDefaultModel(next, "file", config.fileModel),
-    };
-}
-
-function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string) {
-    const options = selectableModelsByCapability(config, capability);
-    const normalized = normalizeModelOptionValue(current, config.channels);
-    return options.includes(normalized) ? normalized : options[0] || "";
-}
-
 function normalizeImageCount(value: string) {
     return String(Math.max(1, Math.min(500, Math.floor(Math.abs(Number(value)) || 3))));
-}
-
-function apiFormatLabel(apiFormat: ApiCallFormat) {
-    if (apiFormat === "gemini") return "Gemini";
-    if (apiFormat === "minimax") return "MiniMax H3";
-    if (apiFormat === "sd") return "SD 视频（Seedance 2.0）";
-    return "OpenAI";
 }
 
 function formatWebdavTime(value: string) {
