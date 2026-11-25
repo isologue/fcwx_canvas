@@ -3,12 +3,12 @@
 import { useEffect, useState } from "react";
 import { App, Button, Form, Input, InputNumber, Modal, Select, Switch, Tag, Tooltip, Upload } from "antd";
 import type { UploadProps } from "antd";
-import { ArrowDown, ArrowUp, ImagePlus, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ImagePlus, Images, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { uploadResourceFile } from "@/services/api/resource-upload";
-import { deleteShowcase, fetchAdminShowcase, reorderShowcase, saveShowcase, type ShowcaseItem } from "@/services/api/showcase";
+import { deleteShowcase, fetchAdminShowcase, fetchShowcaseAssets, reorderShowcase, saveShowcase, showcaseAssetPreview, type ShowcaseAsset, type ShowcaseItem } from "@/services/api/showcase";
 
 type ShowcaseForm = {
     title: string;
@@ -28,6 +28,11 @@ export default function AdminShowcasePage() {
     const [uploading, setUploading] = useState(false);
     const [editing, setEditing] = useState<ShowcaseItem | null>(null);
     const [imageUrl, setImageUrl] = useState("");
+    // 保存时用公开路径，预览时用登录态路径或本地对象 URL——新图还没保存，公开接口查不到它。
+    const [imagePreview, setImagePreview] = useState("");
+    const [assetOpen, setAssetOpen] = useState(false);
+    const [assetLoading, setAssetLoading] = useState(false);
+    const [assets, setAssets] = useState<ShowcaseAsset[]>([]);
 
     const load = async () => {
         setLoading(true);
@@ -48,12 +53,25 @@ export default function AdminShowcasePage() {
     const openItem = (item?: ShowcaseItem) => {
         setEditing(item || null);
         setImageUrl(item?.imageUrl || "");
+        setImagePreview(item?.imageUrl || "");
         form.setFieldsValue(
             item
                 ? { title: item.title, description: item.description, tags: item.tags, sortOrder: item.sortOrder, enabled: item.enabled }
                 : { title: "", description: "", tags: [], sortOrder: items.length, enabled: true },
         );
         setOpen(true);
+    };
+
+    const openAssets = async () => {
+        setAssetOpen(true);
+        setAssetLoading(true);
+        try {
+            setAssets(await fetchShowcaseAssets());
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "加载素材失败");
+        } finally {
+            setAssetLoading(false);
+        }
     };
 
     const uploadImage: UploadProps["customRequest"] = async ({ file, onSuccess, onError }) => {
@@ -65,6 +83,7 @@ export default function AdminShowcasePage() {
             // 首页对访客可见，所以用公开的作品图路由，而不是需要登录的 storage 路径。
             const publicUrl = `/go-api/showcase/images/${key}`;
             setImageUrl(publicUrl);
+            setImagePreview(URL.createObjectURL(blob));
             onSuccess?.(publicUrl);
         } catch (error) {
             const err = error instanceof Error ? error : new Error("上传失败");
@@ -210,15 +229,18 @@ export default function AdminShowcasePage() {
                         <div className="flex flex-col gap-3">
                             <div className="flex items-center gap-3">
                                 <div className="size-24 overflow-hidden rounded-lg border border-line bg-subtle">
-                                    <PromptCover src={imageUrl} alt="预览" className="h-full w-full object-cover" />
+                                    <PromptCover src={imagePreview} alt="预览" className="h-full w-full object-cover" />
                                 </div>
                                 <Upload accept="image/*" showUploadList={false} customRequest={uploadImage}>
                                     <Button icon={<ImagePlus className="size-4" />} loading={uploading}>
                                         上传图片
                                     </Button>
                                 </Upload>
+                                <Button icon={<Images className="size-4" />} onClick={() => void openAssets()}>
+                                    从素材库选择
+                                </Button>
                             </div>
-                            <Input value={imageUrl} onChange={(event) => setImageUrl(event.target.value)} placeholder="或粘贴图片地址：https://… 或 /go-api/storage/files/…" />
+                            <Input value={imageUrl} onChange={(event) => { setImageUrl(event.target.value); setImagePreview(event.target.value); }} placeholder="或粘贴图片地址：https://… 或 /go-api/storage/files/…" />
                         </div>
                     </Form.Item>
                     <Form.Item name="title" label="标题" rules={[{ required: true, message: "请输入标题" }]}>
@@ -239,6 +261,33 @@ export default function AdminShowcasePage() {
                         </Form.Item>
                     </div>
                 </Form>
+            </Modal>
+
+            <Modal open={assetOpen} title="从素材库选择" footer={null} onCancel={() => setAssetOpen(false)} width={820}>
+                {assetLoading ? (
+                    <div className="py-16 text-center text-sm text-fg-muted">加载中…</div>
+                ) : assets.length ? (
+                    <div className="grid max-h-[62vh] grid-cols-3 gap-3 overflow-y-auto pr-1 sm:grid-cols-4">
+                        {assets.map((asset) => (
+                            <button
+                                key={asset.resourceId}
+                                type="button"
+                                onClick={() => {
+                                    // 保存用公开路径，预览用素材接口（此时作品还没保存，公开接口还不认这个 key）。
+                                    setImageUrl(`/go-api/showcase/images/${asset.storageKey}`);
+                                    setImagePreview(showcaseAssetPreview(asset));
+                                    setAssetOpen(false);
+                                }}
+                                className="group overflow-hidden rounded-lg border border-line bg-surface text-left transition hover:border-line-strong"
+                            >
+                                <img src={showcaseAssetPreview(asset)} alt={asset.title} className="aspect-square w-full object-cover" loading="lazy" />
+                                <div className="truncate px-2 py-1.5 text-xs text-fg-muted">{asset.title}</div>
+                            </button>
+                        ))}
+                    </div>
+                ) : (
+                    <div className="py-16 text-center text-sm text-fg-muted">素材库里还没有图片，先上传一张吧。</div>
+                )}
             </Modal>
         </AdminRequired>
     );
