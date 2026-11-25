@@ -89,6 +89,23 @@ func (s *ProjectService) Get(userID, projectID string) (map[string]any, error) {
 	if data == nil {
 		data = map[string]any{}
 	}
+	/*
+	 * 空画布（刚建还没放节点）的 data_json 里 nodes / viewport 等字段可能是 null，
+	 * 前端会直接读 project.nodes.length 和 project.viewport.x，遇到 null 就抛错并被弹回列表。
+	 * 这里统一补齐默认结构，保证返回的字段类型稳定。
+	 */
+	if value, ok := data["nodes"]; !ok || value == nil {
+		data["nodes"] = []any{}
+	}
+	if value, ok := data["connections"]; !ok || value == nil {
+		data["connections"] = []any{}
+	}
+	if value, ok := data["chatSessions"]; !ok || value == nil {
+		data["chatSessions"] = []any{}
+	}
+	if value, ok := data["viewport"]; !ok || value == nil {
+		data["viewport"] = map[string]any{"x": 0, "y": 0, "k": 1}
+	}
 	// 以表列为准，避免 data_json 里的旧值覆盖掉真实标题和计数。
 	data["id"] = row.ProjectID
 	data["title"] = row.Title

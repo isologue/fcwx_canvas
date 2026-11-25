@@ -13,7 +13,7 @@ import { useUserStore } from "@/stores/use-user-store";
 type NavEntry = { href: string; label: string; icon: LucideIcon };
 type NavGroup = { title: string; items: NavEntry[] };
 
-export function AppSidebar() {
+export function AppSidebar({ collapsed = false }: { collapsed?: boolean } = {}) {
     const pathname = usePathname();
     const user = useUserStore((state) => state.user);
     const panelOpen = useAgentStore((state) => state.panelOpen);
@@ -60,8 +60,8 @@ export function AppSidebar() {
     const activeHref = allHrefs.find((href) => pathname === href || pathname.startsWith(`${href}/`));
 
     return (
-        <aside className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface md:flex">
-            <Link href="/" className="flex h-14 shrink-0 items-center gap-2 px-5 transition hover:opacity-70">
+        <aside className={cn("hidden shrink-0 flex-col border-r border-line bg-surface md:flex", collapsed ? "w-14" : "w-60")}>
+            <Link href="/" title={collapsed ? "方寸万象" : undefined} className={cn("flex h-14 shrink-0 items-center transition hover:opacity-70", collapsed ? "justify-center" : "gap-2 px-5")}>
                 {siteLogo ? (
                     // 管理员上传的 Logo 保留原色，不再走遮罩染色。
                     <img src={siteLogo} alt="方寸万象" className="size-[22px] shrink-0 rounded object-contain" />
@@ -74,13 +74,13 @@ export function AppSidebar() {
                         }}
                     />
                 )}
-                <span className="text-[15px] font-semibold tracking-tight text-fg">方寸万象</span>
+                {collapsed ? null : <span className="text-[15px] font-semibold tracking-tight text-fg">方寸万象</span>}
             </Link>
 
-            <nav className="hide-scrollbar min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+            <nav className={cn("hide-scrollbar min-h-0 flex-1 overflow-y-auto pb-4", collapsed ? "px-2" : "px-3")}>
                 {groups.map((group, index) => (
-                    <div key={group.title} className={index === 0 ? "" : "mt-5"}>
-                        <div className="px-2 pb-2 text-[11px] font-medium tracking-wide text-fg-faint">{group.title}</div>
+                    <div key={group.title} className={index === 0 ? "" : collapsed ? "mt-3" : "mt-5"}>
+                        {collapsed ? null : <div className="px-2 pb-2 text-[11px] font-medium tracking-wide text-fg-faint">{group.title}</div>}
                         <div className="space-y-0.5">
                             {group.items.map((item) => {
                                 const Icon = item.icon;
@@ -89,13 +89,15 @@ export function AppSidebar() {
                                     <Link
                                         key={item.href}
                                         href={item.href}
+                                        title={collapsed ? item.label : undefined}
                                         className={cn(
-                                            "flex h-9 items-center gap-2.5 rounded-md px-2 text-[13px] transition",
+                                            "flex h-9 items-center rounded-md text-[13px] transition",
+                                            collapsed ? "justify-center" : "gap-2.5 px-2",
                                             active ? "bg-subtle font-medium text-fg" : "text-fg-muted hover:bg-surface-hover hover:text-fg",
                                         )}
                                     >
                                         <Icon className="size-4 shrink-0" />
-                                        <span className="truncate">{item.label}</span>
+                                        {collapsed ? null : <span className="truncate">{item.label}</span>}
                                     </Link>
                                 );
                             })}
@@ -107,13 +109,15 @@ export function AppSidebar() {
             <button
                 type="button"
                 onClick={togglePanel}
+                title={collapsed ? "Agent 面板" : undefined}
                 className={cn(
-                    "mx-3 mb-3 flex h-9 shrink-0 items-center gap-2.5 rounded-md px-2 text-[13px] transition",
+                    "mb-3 flex h-9 shrink-0 items-center rounded-md text-[13px] transition",
+                    collapsed ? "mx-2 justify-center" : "mx-3 gap-2.5 px-2",
                     panelOpen ? "bg-subtle font-medium text-fg" : "text-fg-muted hover:bg-surface-hover hover:text-fg",
                 )}
             >
                 <Bot className="size-4 shrink-0" />
-                <span className="truncate">Agent 面板</span>
+                {collapsed ? null : <span className="truncate">Agent 面板</span>}
             </button>
         </aside>
     );

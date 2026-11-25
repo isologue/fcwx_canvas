@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Check, Group, Video, X } from "lucide-react";
+import { Check, ChevronRight, Group, Video, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { createImageGenerationTask, pollImageGenerationTask, requestImageQuestion, type ImageGenerationTask } from "@/services/api/image";
@@ -50,6 +50,7 @@ import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/componen
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
+import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -245,6 +246,9 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
 
 function InfiniteCanvasPage() {
     const { message, modal } = App.useApp();
+    // 画布内节点侧栏的展开状态，收起时在左边缘显示一个 hover 把手。
+    const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
+    const openSidePanel = useCanvasSidePanelStore((state) => state.openPanel);
     // 订阅节点注册表版本,插件动态注册/卸载后驱动画布重渲染
     const nodeRegistryVersion = useNodeRegistryVersion((state) => state.version);
     const params = useParams<{ id: string }>();
@@ -3783,9 +3787,22 @@ function InfiniteCanvasPage() {
     if (!projectLoaded) return <CanvasRefreshShell />;
 
     return (
-        <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
+        <main className="relative flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
             {referencePickerNodeId ? <button type="button" className="absolute left-1/2 top-5 z-[80] -translate-x-1/2 rounded-xl px-4 py-2 text-sm" style={{ background: theme.toolbar.panel, color: theme.node.text }} onClick={exitNodeReferenceSelection}>点击节点添加参考 · 点击完成 / Esc 退出</button> : null}
             {hoverPreviewNodeId && nodeById.get(hoverPreviewNodeId)?.type === CanvasNodeType.Image ? <div className="pointer-events-none absolute bottom-24 left-80 z-[80] max-h-[60vh] max-w-[50vw] overflow-hidden rounded-xl"><img src={nodeById.get(hoverPreviewNodeId)?.metadata?.content} alt="" className="max-h-[60vh] max-w-[50vw] object-contain" /></div> : null}
+            {/* 侧栏收起时在画布左边缘留一个把手，鼠标移上去自动展开。 */}
+            {!sidePanelOpen ? (
+                <button
+                    type="button"
+                    aria-label="展开侧栏"
+                    onMouseEnter={openSidePanel}
+                    onClick={openSidePanel}
+                    className="absolute left-0 top-1/2 z-[90] -translate-y-1/2 rounded-r-full border border-l-0 border-line px-1 py-3 shadow-sm transition hover:px-1.5"
+                    style={{ background: theme.toolbar.panel, color: theme.node.text }}
+                >
+                    <ChevronRight className="size-3.5" />
+                </button>
+            ) : null}
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} />
             <section className="relative min-w-0 flex-1 overflow-hidden">
                 <CanvasTopBar

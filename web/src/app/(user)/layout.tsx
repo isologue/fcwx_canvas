@@ -12,12 +12,13 @@ import { AppTopNav } from "@/components/layout/app-top-nav";
 export default function UserLayout({ children }: { children: ReactNode }) {
     const pathname = usePathname();
     const needAuth = pathname === "/assets" || pathname === "/image" || pathname === "/video" || pathname === "/files" || pathname === "/credits" || pathname === "/canvas" || pathname.startsWith("/canvas/");
-    // 画布编辑页要尽可能多的画布区域，隐藏全局侧栏与顶栏，由画布自己的工具栏承担导航。
+    // 画布编辑页把侧栏收成只显示图标，并把空间让给画布；顶栏交给画布自己的工具栏。
     const isCanvasEditor = pathname.startsWith("/canvas/");
 
     if (isCanvasEditor) {
         return (
             <div className="flex h-dvh overflow-hidden bg-background text-foreground">
+                <AppSidebar collapsed />
                 <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
                     <AuthRequired title="请先登录后继续使用">{children}</AuthRequired>
                 </div>
