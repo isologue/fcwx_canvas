@@ -3,14 +3,21 @@ import Script from "next/script";
 import { connection } from "next/server";
 import { AntdRegistry } from "@ant-design/nextjs-registry";
 import { AppProviders } from "@/components/layout/app-providers";
+import { readSiteLogo } from "@/lib/server/site-settings";
 import "antd/dist/reset.css";
 import "@/styles/globals.css";
 import React from "react";
 
-export const metadata: Metadata = {
-    title: "无限画布",
-    description: "一个无限画布创作工具",
-};
+export async function generateMetadata(): Promise<Metadata> {
+    const logo = await readSiteLogo();
+    const icon = logo || "/logo.svg";
+    return {
+        title: "无限画布",
+        description: "一个无限画布创作工具",
+        // favicon 跟随站点 Logo；没配置时用内置 logo.svg。
+        icons: { icon, apple: icon, shortcut: icon },
+    };
+}
 
 export default async function RootLayout({
     children,
@@ -19,6 +26,8 @@ export default async function RootLayout({
 }>) {
     // 页面 HTML / RSC 必须按请求生成，避免反向代理缓存旧页面后仍引用已被新镜像替换的静态资源。
     await connection();
+    // 服务端直接读 Logo，首屏就渲染正确图标，避免刷新时先闪一下内置图标。
+    const siteLogo = await readSiteLogo();
 
     return (
         <html lang="zh-CN" suppressHydrationWarning className="font-sans">
@@ -37,7 +46,7 @@ export default async function RootLayout({
                     }}
                 />
                 <AntdRegistry>
-                    <AppProviders>{children}</AppProviders>
+                    <AppProviders initialSiteLogo={siteLogo}>{children}</AppProviders>
                 </AntdRegistry>
             </body>
         </html>

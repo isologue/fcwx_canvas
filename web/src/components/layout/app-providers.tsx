@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 
 import { UploadProgressPanel } from "@/components/upload-progress-panel";
 import { ClientRootInit } from "@/components/layout/client-root-init";
+import { SiteLogoProvider } from "@/components/layout/site-logo-provider";
 import { getStoredAppLocale, type AppLocale } from "@/i18n";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -27,7 +28,7 @@ const queryClient = new QueryClient({
     },
 });
 
-export function AppProviders({ children }: { children: ReactNode }) {
+export function AppProviders({ children, initialSiteLogo = "" }: { children: ReactNode; initialSiteLogo?: string }) {
     const { i18n, t } = useTranslation();
     const theme = useThemeStore((state) => state.theme);
     const dark = theme === "dark";
@@ -55,7 +56,9 @@ export function AppProviders({ children }: { children: ReactNode }) {
             <ProConfigProvider dark={dark}>
                 <App>
                     <QueryClientProvider client={queryClient}>
-                        <ClientRootInit>{children}</ClientRootInit>
+                        <SiteLogoProvider initialLogoUrl={initialSiteLogo}>
+                            <ClientRootInit>{children}</ClientRootInit>
+                        </SiteLogoProvider>
                         <UploadProgressPanel />
                     </QueryClientProvider>
                 </App>

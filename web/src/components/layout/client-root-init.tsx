@@ -4,7 +4,6 @@ import { App } from "antd";
 
 import { migrateLocalDataToServer } from "@/services/local-data-migration";
 import { useConfigStore, type AiConfig, type WebdavSyncConfig } from "@/stores/use-config-store";
-import { useSiteStore } from "@/stores/use-site-store";
 import { useUserStore, type LocalUser } from "@/stores/use-user-store";
 
 type SessionResponse = { code: number; data?: { user?: LocalUser | null } };
@@ -17,7 +16,6 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     const replaceSharedConfig = useConfigStore((state) => state.replaceSharedConfig);
     const setUser = useUserStore((state) => state.setUser);
     const setUserHydrated = useUserStore((state) => state.setHydrated);
-    const setSiteLogo = useSiteStore((state) => state.setLogoUrl);
 
     usePromptSourceScheduler();
 
@@ -26,15 +24,9 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         booted.current = true;
         void (async () => {
             try {
-                const [sessionRes, configRes, siteRes] = await Promise.all([
-                    fetch("/go-api/auth/session", { cache: "no-store" }),
-                    fetch("/api/shared-config", { cache: "no-store" }),
-                    fetch("/go-api/site", { cache: "no-store" }),
-                ]);
+                const [sessionRes, configRes] = await Promise.all([fetch("/go-api/auth/session", { cache: "no-store" }), fetch("/api/shared-config", { cache: "no-store" })]);
                 const session = (await sessionRes.json()) as SessionResponse;
                 const shared = (await configRes.json()) as SharedConfigResponse;
-                const site = (await siteRes.json()) as { data?: { logoUrl?: string } };
-                setSiteLogo(site.data?.logoUrl || "");
 
                 if (session.data?.user) {
                     const migration = await migrateLocalDataToServer(session.data.user);

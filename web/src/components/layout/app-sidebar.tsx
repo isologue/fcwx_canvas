@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
 import { useAgentStore } from "@/stores/use-agent-store";
-import { useSiteStore } from "@/stores/use-site-store";
+import { useSiteLogo } from "@/components/layout/site-logo-provider";
 import { useUserStore } from "@/stores/use-user-store";
 
 type NavEntry = { href: string; label: string; icon: LucideIcon };
@@ -19,7 +19,7 @@ export function AppSidebar() {
     const panelOpen = useAgentStore((state) => state.panelOpen);
     const togglePanel = useAgentStore((state) => state.togglePanel);
     const isAdmin = user?.role === "admin";
-    const siteLogo = useSiteStore((state) => state.logoUrl);
+    const { logoUrl: siteLogo } = useSiteLogo();
 
     const groups: NavGroup[] = [
         {

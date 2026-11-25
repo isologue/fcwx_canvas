@@ -10,7 +10,7 @@ import { PromptCover } from "@/components/prompts/prompt-cover";
 import { uploadResourceFile } from "@/services/api/resource-upload";
 import { deleteShowcase, fetchAdminShowcase, reorderShowcase, saveShowcase, type ShowcaseItem } from "@/services/api/showcase";
 import { saveSiteSettings } from "@/services/api/site";
-import { useSiteStore } from "@/stores/use-site-store";
+import { useSiteLogo } from "@/components/layout/site-logo-provider";
 import { useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
 
 type ShowcaseForm = {
@@ -34,8 +34,7 @@ export default function AdminShowcasePage() {
     // 保存时用公开路径，预览时用登录态路径或本地对象 URL——新图还没保存，公开接口查不到它。
     const [imagePreview, setImagePreview] = useState("");
     const [assetOpen, setAssetOpen] = useState(false);
-    const siteLogo = useSiteStore((state) => state.logoUrl);
-    const setSiteLogo = useSiteStore((state) => state.setLogoUrl);
+    const { logoUrl: siteLogo, setLogoUrl: setSiteLogo } = useSiteLogo();
     const [logoUploading, setLogoUploading] = useState(false);
     // 只列当前用户「我的资产」里的图片，不涉及其他用户。
     // selector 必须返回稳定引用，否则 zustand 会判定每次都变化而无限重渲染。
