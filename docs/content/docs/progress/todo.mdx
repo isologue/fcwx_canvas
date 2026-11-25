@@ -6,7 +6,7 @@ description: 当前项目后续值得处理的事项
 # TODO
 
 - 模型调用脚本功能已移除：它与渠道的「协议选择」（`apiFormat`，内置 openai / gemini / minimax / sd 四套适配）高度重合，8 个内置模板恰好都是这四种协议，且库里从未有模型配过脚本。移除后渠道只走内置协议，遇到新协议应新增 `apiFormat` 分支而不是让管理员写脚本。数据库里的 `channel_models.script` 列已无代码读写（当前 0 条非空），确认无碍后可以 `ALTER TABLE channel_models DROP COLUMN script;`。
-- 素材定时清理目前仍由 Next 的 `instrumentation.ts` 每小时执行一次（依赖 `resource-db`），而管理后台的手动清理走 Go，两边用的 advisory lock 是不同的值（Next 482031949、Go 20260101），并发时不会互斥。清理逻辑本身幂等，不会损坏数据，但会重复劳动并互相覆盖 `last_run_at`。建议把定时清理也放进 Go（启动时起 goroutine），之后即可删掉 `instrumentation.ts` 与整条 `resource-db`/`user-data-db` 死链。
+- 素材定时清理已迁到 Go：`StartResourceCleanupScheduler` 启动后先补跑一次，之后每小时检查一次，与手动清理共用同一份策略与 advisory lock；Next 的 `instrumentation.ts` 与整条 `resource-db`/`user-data-db` 死链已删除，`lib/server` 只剩 4 个仍在使用的模块。
 - README 的架构描述仍写着「通过 Next.js 同源代理请求」，实际已改由 Go 服务端代理，需要同步更新。
 - 本地代理（`canvas-proxy`）与 WebDAV 前端直连链路已移除：请求统一由服务端代理，浏览器不再直连上游，这类绕 CORS 的转发不再需要。若将来要支持「用户自带密钥、浏览器直连」，才需要重新引入类似机制。`WebdavSyncConfig` 配置本身保留，WebDAV 标签页仍可维护。
 - Go 后端迁移已全部完成：所有业务接口都由 Go 提供，Next 侧只保留 3 个路由——`/api/ai-proxy` 与 `/api/prompts/resources/*` 两个转发层，以及 `/api/shared-config`（配置读写）。`web/src/lib/server` 下仍有若干已被 Go 取代的模块，属于待清理的死代码，不影响运行。
