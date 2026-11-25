@@ -121,15 +121,25 @@ func (s *PromptSyncService) SyncDue() (*PromptSyncSummary, error) {
 			continue
 		}
 		status, ok := settings.Statuses[source.ID]
-		var lastSuccess time.Time
-		if ok && status.LastSuccessAt != "" {
-			if parsed, err := time.Parse(time.RFC3339, status.LastSuccessAt); err == nil {
-				lastSuccess = parsed
+		/*
+		 * 用「上次尝试时间」而不是「上次成功时间」判断是否到期：
+		 * 上游长期失败的来源如果按 lastError 判断，会变成每次调用都重试，
+		 * 后台每次打开提示词页都要等它跑完（实测单源能拖到 25 秒以上）。
+		 * 失败也按同一间隔冷却，避免反复打上游。
+		 */
+		var lastAttempt time.Time
+		if ok {
+			for _, value := range []string{status.LastSyncAt, status.LastSuccessAt} {
+				if value == "" {
+					continue
+				}
+				if parsed, err := time.Parse(time.RFC3339, value); err == nil {
+					lastAttempt = parsed
+					break
+				}
 			}
 		}
-		// 从未成功过、上次报错、或已超过间隔的才同步。
-		due := lastSuccess.IsZero() || (ok && status.LastError != "") || time.Since(lastSuccess) >= maxAge
-		if !due {
+		if !lastAttempt.IsZero() && time.Since(lastAttempt) < maxAge {
 			continue
 		}
 		result, err := s.syncOne(source, settings)

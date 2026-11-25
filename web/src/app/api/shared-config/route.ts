@@ -2,14 +2,17 @@ import { NextRequest } from "next/server";
 
 import { readSessionUser } from "@/lib/server/auth";
 import { readManagedChannels } from "@/lib/server/managed-channels";
-import { pickPreferences, readSharedConfig, readUserConfig, redactWebdavConfig, writeSharedConfig, writeUserConfig } from "@/lib/server/shared-config-db";
+import { guestConfig, pickPreferences, readSharedConfig, readUserConfig, redactWebdavConfig, writeSharedConfig, writeUserConfig } from "@/lib/server/shared-config-db";
 
 export async function GET() {
     try {
         const user = await readSessionUser();
         const isAdmin = user?.role === "admin";
-        // 超管读写全局配置（渠道 URL/key 的权威来源）；普通用户读自己那份（渠道 URL/key 由服务端用全局回填）。
-        const shared = user && !isAdmin ? await readUserConfig(user.id) : await readSharedConfig();
+        /*
+         * 超管读写全局配置（渠道与默认模型的权威来源）；普通用户读自己那份；
+         * 未登录访客只给出厂默认，不去碰全局配置——那里面还有管理员个人的偏好设置。
+         */
+        const shared = user ? (isAdmin ? await readSharedConfig() : await readUserConfig(user.id)) : { config: guestConfig(), webdav: {} };
 
         /*
          * 渠道统一由 Go 后端的 channels 表托管：真实 apiKey 换成占位符，

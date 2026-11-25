@@ -106,37 +106,24 @@ const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 const MINIMAX_BASE_URL = "https://api.minimaxi.com";
 const SD_BASE_URL = "https://api.meaicc.com";
 
+/*
+ * 前端初始值。渠道与默认模型一律留空：真实渠道来自 channels 表，
+ * 默认模型来自管理员在渠道管理页设的默认值，读取配置后由服务端回填。
+ * 这里只保留「个人偏好」的出厂默认，避免在配置加载完成前显示并不存在的模型。
+ */
 export const defaultConfig: AiConfig = {
     channelMode: "local",
-    baseUrl: OPENAI_BASE_URL,
+    baseUrl: "",
     apiKey: "",
     apiFormat: "openai",
     imageResponseFormat: "url",
     referenceImageRequestFormat: "json",
-    channels: [
-        {
-            id: "default",
-            name: i18n.t("config.channels.defaultName"),
-            baseUrl: OPENAI_BASE_URL,
-            apiKey: "",
-            apiFormat: "openai",
-            apiFormatMode: "auto",
-            imageResponseFormat: "url",
-            referenceImageRequestFormat: "json",
-            supportsWorkflowId: false,
-            models: [
-                { name: "gpt-image-2", capabilities: ["image"] },
-                { name: "grok-imagine-video", capabilities: ["video"] },
-                { name: "gpt-5.5", capabilities: ["text"] },
-                { name: "gpt-4o-mini-tts", capabilities: ["audio"] },
-            ],
-        },
-    ],
-    model: "default::gpt-image-2",
-    imageModel: "default::gpt-image-2",
-    videoModel: "default::grok-imagine-video",
-    textModel: "default::gpt-5.5",
-    audioModel: "default::gpt-4o-mini-tts",
+    channels: [],
+    model: "",
+    imageModel: "",
+    videoModel: "",
+    textModel: "",
+    audioModel: "",
     fileModel: "",
     audioVoice: "alloy",
     audioFormat: "mp3",
@@ -151,7 +138,7 @@ export const defaultConfig: AiConfig = {
     videoMode: "reference",
     systemPrompt: "",
     reasoningEffort: "auto",
-    models: ["default::gpt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
+    models: [],
     quality: "auto",
     resolution: "1K",
     size: "auto",

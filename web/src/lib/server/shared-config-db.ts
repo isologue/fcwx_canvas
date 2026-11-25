@@ -208,6 +208,26 @@ async function ensureUserConfigSchema() {
     await db.query(`ALTER TABLE user_configs ADD COLUMN IF NOT EXISTS webdav_json JSONB NOT NULL DEFAULT '{}'::jsonb`);
 }
 
+/**
+ * 未登录访客的配置：只给出厂默认偏好。
+ *
+ * 不读全局配置——那里面还有管理员个人的 systemPrompt、分辨率等设置，
+ * 不该在未登录状态下暴露出去。
+ */
+export function guestConfig(): Record<string, unknown> {
+    return {
+        ...defaultConfig,
+        channels: [],
+        baseUrl: "",
+        apiKey: "",
+        models: [],
+        imageModels: [],
+        videoModels: [],
+        textModels: [],
+        audioModels: [],
+    };
+}
+
 // 普通用户首次进来的空白配置：渠道与密钥一律为空，由服务端的托管渠道回填。
 // 只继承「默认模型」——那是全站层面的选择，在渠道管理页维护；
 // 其余偏好（分辨率、音色等）属于个人设置，一律用代码默认值，不继承管理员的个人偏好。
