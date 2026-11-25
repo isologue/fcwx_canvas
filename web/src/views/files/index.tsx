@@ -1,15 +1,16 @@
 "use client";
 
-import { App, Button, Drawer, Input, Segmented, Select, Spin, Tag, Upload } from "antd";
+import { App, Button, Drawer, Input, Segmented, Spin, Tag, Upload } from "antd";
 import type { UploadFile, UploadProps } from "antd";
 import { Archive, Download, FileImage, FileStack, FileText, History, Plus, RefreshCw, Sparkles, Trash2, UploadCloud } from "lucide-react";
 import { nanoid } from "nanoid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { ModelPicker } from "@/components/model-picker";
 import { WorkbenchLogList, type WorkbenchLogRow } from "@/components/workbench-log-list";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask, storeEditableFileResources } from "@/services/api/editable-files";
-import { useConfigStore, useEffectiveConfig, modelOptionLabel, selectableModelsByCapability } from "@/stores/use-config-store";
+import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { EditableFileKind, EditableFileLog, EditableFileTask, StoredEditableFile } from "@/types/file-generation";
 
@@ -28,11 +29,11 @@ export default function FilesWorkbench() {
     const config = useEffectiveConfig();
     const configured = useConfigStore((state) => state.config);
     const ready = useConfigStore((state) => state.isAiConfigReady);
-    const configReady = useConfigStore((state) => state.configLoaded);
     const openConfig = useSharedConfigGate();
-    const modelOptions = useMemo(() => selectableModelsByCapability(configured, "file").map((value) => ({ label: modelOptionLabel(configured, value), value })), [configured]);
+    const updateConfig = useConfigStore((state) => state.updateConfig);
+    // 模型直接读全局配置，选完即持久化，和生图工作台保持一致。
+    const model = configured.fileModel;
     const [kind, setKind] = useState<EditableFileKind>("ppt");
-    const [model, setModel] = useState(configured.fileModel);
     const [prompt, setPrompt] = useState("");
     const [referenceFiles, setReferenceFiles] = useState<File[]>([]);
     const [logs, setLogs] = useState<EditableFileLog[]>([]);
@@ -218,10 +219,14 @@ export default function FilesWorkbench() {
                                 <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openConfig(false)}>模型</Button>
                             </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-3">
+                        <div>
+                            <label className="mb-2 block text-sm font-medium">类型</label>
                             <Segmented value={kind} onChange={(value) => setKind(value as EditableFileKind)} options={KIND_OPTIONS} />
-                            <Select className="min-w-40 flex-1" value={model || undefined} placeholder="选择文件模型" options={modelOptions} onChange={setModel} notFoundContent="请在渠道设置中添加「文件」能力模型" loading={!configReady} showSearch optionFilterProp="label" />
                         </div>
+                        <label className="block">
+                            <span className="mb-2 block text-sm font-medium">模型</span>
+                            <ModelPicker config={config} value={model} onChange={(value) => updateConfig("fileModel", value)} capability="file" fullWidth onMissingConfig={() => openConfig(false)} />
+                        </label>
                         <div>
                             <label className="mb-2 block text-sm font-medium">生成需求</label>
                             <Input.TextArea value={prompt} onChange={(event) => setPrompt(event.target.value)} autoSize={{ minRows: 7, maxRows: 18 }} maxLength={131072} showCount placeholder={FILE_INFO[kind].prompt} className="!resize-y" />
