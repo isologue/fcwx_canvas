@@ -60,6 +60,11 @@
 - 做 canvas 前端 UI 时必须遵循当前画布主题。
 - 优先使用 `canvasThemes`、`useThemeStore` 或 Ant Design `ConfigProvider` token。
 - 不要硬编码黑白、stone、slate 等颜色导致浅色/深色主题不一致。
+- 全站色值只有 `web/src/lib/design-tokens.ts` 一个来源；新增颜色先加到那里，再通过 CSS 变量、antd token 或 `canvasThemes` 使用，不要在组件里写十六进制色值或 `dark:` 双写。
+- 主题语义类统一用 `bg-surface`、`bg-surface-hover`、`bg-subtle`、`bg-accent-solid`、`text-fg`、`text-fg-muted`、`text-fg-faint`、`text-accent-solid-fg`、`border-line`、`border-line-strong`；不要再用 `stone-*`、`neutral-*`、`zinc-*`。
+- 状态语义色（成功、警告、错误）可以使用 Tailwind 颜色，例如 `text-emerald-600`、`text-red-600`，这些不属于主题色。
+- antd 会注入未分层的 `:where(.css-xxx) a { color: var(--ant-color-link) }`，它优先于 Tailwind 工具类和 `@layer base`；需要改链接颜色时写在 layer 之外，或用 antd token。
+- 验证主题切换必须在页面加载前写入主题（例如 Playwright 的 `addInitScript`）；页面加载后再改 class 只会改 CSS 变量，antd 组件仍停留在旧主题。
 - 新增画布按钮、弹窗、浮层时，尽量复用已有工具栏、节点面板、Modal 的视觉风格。
 - 节点设置通过 Portal 挂载的浮层必须标记 `data-canvas-node-panel`，避免被画布的外部点击监听误关闭；修改关闭逻辑时同时验证浮层内部选项可操作和点击空白处可关闭。
 - 画布顶部工具栏和状态信息优先采用极简扁平风格：无边框、无阴影、无胶囊背景，融入整体背景，弱化按钮感，仅保留轻微 hover 反馈，保持简洁现代、低视觉重量。
@@ -108,3 +113,12 @@
 - Agent 对话消息必须同时按 `threadId`、`turnId` 和 `itemId` 归属；实时事件只用于补充未物化的 turn，历史快照成为权威后不得重复合并同一条消息。
 - Agent 通信协议版本与消息存储版本必须独立管理；消息存储格式升级时必须先备份再迁移，遇到未知版本、损坏清单或冲突备份时拒绝覆盖原文件，不得按记录数量或文件大小静默裁剪历史元数据。
 - 本地启动或浏览器验收时不要关闭用户已经打开的浏览器窗口或标签页；需要自动化验证时使用独立测试页面，避免打断用户当前页面和对话状态。
+- 画布视口（平移/缩放）性能已有实测基线，优化前先确认瓶颈再动手：
+  - 常规使用（可见节点 6～42 个）平移中位帧约 16.7～20ms，已经满帧，不要为此重构视口。
+  - 极端场景（200 个节点同时可见、缩放到 0.05）中位帧约 51ms，瓶颈是浏览器光栅化（CPU profile 里 `(program)` 占 65%），不是 React 重渲染。
+  - 已证伪的方案不要重复尝试：给视口容器加 `contain: paint` 必须配合缩小容器尺寸才有收益，但会裁掉画布外节点导致命中测试失效；容器放大到 10000x10000 反而更慢；给节点加 `content-visibility: auto` 会让可见节点多付判断成本，实测更慢。
+  - 画布节点的命中测试依赖完整的绘制区域，任何 `contain`/`content-visibility`/裁剪类优化都必须实测「点击节点能否选中」，用 `document.elementFromPoint` 校验 `closest("[data-node-id]")` 命中，不能只看帧率。
+
+- 用 PowerShell 处理本项目路径时必须加 `-LiteralPath`：Next 的动态路由目录名带方括号（如 `app/api/prompts/resources/[id]/content`），不加 `-LiteralPath` 时 `[id]` 会被当成通配符，导致 `Test-Path`／`Get-ChildItem`／`Remove-Item` 匹配不到真实文件。清理目录前尤其要确认，否则可能把「判定为空」的生产代码目录误删。判断目录是否为空请用 `Get-ChildItem -LiteralPath <路径> -Recurse -File`。
+
+- 验证「写」类接口（PUT/PATCH/DELETE）时，必须使用专门的测试账号，不要用 `admin` 或其他承载真实数据的账号，也不要直接对自己的账号调用会整体覆盖数据的接口（如 `PUT /user/assets` 会把素材库整份替换）。这类接口没有版本回滚，本地库也没有备份与 WAL 归档，误覆盖后无法恢复。确需用真实账号验证时，先导出相关表数据。
