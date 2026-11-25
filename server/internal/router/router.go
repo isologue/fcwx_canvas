@@ -159,7 +159,8 @@ func Register(router *gin.Engine, deps Deps) {
 		admin.GET("/channels", channelHandler.AdminList)
 		admin.POST("/channels", channelHandler.Save)
 		admin.DELETE("/channels/:id", channelHandler.Delete)
-		admin.POST("/channels/models", channelHandler.SaveModel)
+		admin.POST("/channels/:id/models/fetch", channelHandler.FetchModels)
+	admin.POST("/channels/models", channelHandler.SaveModel)
 		admin.DELETE("/channels/models/:id", channelHandler.DeleteModel)
 
 		// 点数运营：给用户增减点数、查看某个用户的流水

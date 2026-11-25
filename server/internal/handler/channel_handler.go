@@ -70,6 +70,16 @@ func (h *ChannelHandler) SaveModel(c *gin.Context) {
 	response.OK(c, gin.H{"ok": true})
 }
 
+// FetchModels 用渠道自己的密钥拉取上游模型列表，供后台添加模型时挑选。
+func (h *ChannelHandler) FetchModels(c *gin.Context) {
+	models, err := h.service.FetchModels(c.Param("id"))
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"models": models})
+}
+
 func (h *ChannelHandler) DeleteModel(c *gin.Context) {
 	if err := h.service.DeleteModel(c.Param("id")); err != nil {
 		response.Fail(c, 500, err.Error())

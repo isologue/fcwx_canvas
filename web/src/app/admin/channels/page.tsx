@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { App, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip } from "antd";
+import { App, AutoComplete, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
+import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 type ChannelModel = {
     id: string;
@@ -56,6 +57,15 @@ type ModelForm = {
     sortOrder: number;
 };
 
+// 每个能力在全局配置里对应的默认模型字段。设为默认就是写这几个键。
+const MODEL_KEY_BY_CAPABILITY: Record<string, keyof AiConfig> = {
+    text: "textModel",
+    image: "imageModel",
+    video: "videoModel",
+    audio: "audioModel",
+    file: "fileModel",
+};
+
 const CAPABILITY_OPTIONS = [
     { value: "text", label: "语言" },
     { value: "image", label: "生图" },
@@ -83,6 +93,11 @@ export default function AdminChannelsPage() {
     const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
     const [editingModel, setEditingModel] = useState<ChannelModel | null>(null);
     const [modelChannelId, setModelChannelId] = useState("");
+    // 拉取到的上游模型名，按渠道缓存，添加模型时作为下拉候选。
+    const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
+    const [fetchingId, setFetchingId] = useState("");
+    const config = useConfigStore((state) => state.config);
+    const replaceSharedConfig = useConfigStore((state) => state.replaceSharedConfig);
 
     const load = async () => {
         setLoading(true);
@@ -159,6 +174,52 @@ export default function AdminChannelsPage() {
         }
     };
 
+    // 用渠道自己的密钥去上游拉一次模型列表，添加模型时就能直接选。
+    const fetchModels = async (channel: Channel) => {
+        setFetchingId(channel.id);
+        try {
+            const payload = (await fetch(`/go-api/admin/channels/${channel.id}/models/fetch`, { method: "POST" }).then((res) => res.json())) as {
+                code: number;
+                msg?: string;
+                data?: { models?: string[] };
+            };
+            if (payload.code !== 0) throw new Error(payload.msg || "拉取失败");
+            const models = payload.data?.models || [];
+            setFetchedModels((prev) => ({ ...prev, [channel.id]: models }));
+            message.success(`拉到 ${models.length} 个模型`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "拉取模型失败");
+        } finally {
+            setFetchingId("");
+        }
+    };
+
+    const capabilityLabel = (value: string) => CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value;
+
+    // 把某个模型设成某能力的默认模型（写全局配置里对应的 *Model 字段），再点一次取消。
+    const setDefaultModel = async (channel: Channel, model: ChannelModel, capability: string) => {
+        const key = MODEL_KEY_BY_CAPABILITY[capability];
+        if (!key) return;
+        const value = `${channel.id}::${model.modelName}`;
+        const nextValue = String(config[key] || "") === value ? "" : value;
+        try {
+            const webdav = useConfigStore.getState().webdav;
+            const response = await fetch("/api/shared-config", {
+                method: "PUT",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ config: { ...config, [key]: nextValue }, webdav }),
+            });
+            const payload = (await response.json()) as { code?: number; msg?: string; data?: { config?: AiConfig } };
+            if (!response.ok || payload.code !== 0) throw new Error(payload.msg || "保存失败");
+            if (payload.data?.config) {
+                replaceSharedConfig({ config: payload.data.config, webdav, canManage: true, canManageUrl: true });
+            }
+            message.success(nextValue ? `已设为${capabilityLabel(capability)}默认模型` : `已取消${capabilityLabel(capability)}默认`);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "设置默认模型失败");
+        }
+    };
+
     const openModel = (channel: Channel, model?: ChannelModel) => {
         setEditingModel(model || null);
         setModelChannelId(channel.id);
@@ -226,14 +287,18 @@ export default function AdminChannelsPage() {
         {
             title: "能力",
             dataIndex: "capabilities",
-            width: 170,
-            render: (values: string[]) => (
+            width: 190,
+            render: (values: string[], row) => (
                 <span className="flex flex-wrap gap-1">
-                    {(values || []).map((value) => (
-                        <Tag key={value} color="blue">
-                            {CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value}
-                        </Tag>
-                    ))}
+                    {(values || []).map((value) => {
+                        const key = MODEL_KEY_BY_CAPABILITY[value];
+                        const isDefault = Boolean(key) && String(config[key] || "") === `${row.channelId}::${row.modelName}`;
+                        return (
+                            <Tag key={value} color={isDefault ? "gold" : "blue"} icon={isDefault ? <Star className="size-3" /> : undefined}>
+                                {CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value}
+                            </Tag>
+                        );
+                    })}
                 </span>
             ),
         },
@@ -252,14 +317,33 @@ export default function AdminChannelsPage() {
         {
             title: "",
             key: "actions",
-            width: 96,
+            width: 130,
             align: "right",
-            render: (_, row) => (
-                <Space size={4}>
-                    <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openModel(channels.find((item) => item.id === row.channelId)!, row)} />
-                    <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => void deleteModel(row)} />
-                </Space>
-            ),
+            render: (_, row) => {
+                const channel = channels.find((item) => item.id === row.channelId);
+                return (
+                    <Space size={4}>
+                        <Dropdown
+                            disabled={!channel || !row.capabilities.length}
+                            menu={{
+                                items: (row.capabilities || []).map((capability) => {
+                                    const key = MODEL_KEY_BY_CAPABILITY[capability];
+                                    const isDefault = Boolean(key) && String(config[key] || "") === `${row.channelId}::${row.modelName}`;
+                                    return {
+                                        key: capability,
+                                        label: `${isDefault ? "取消" : "设为"}${capabilityLabel(capability)}默认`,
+                                        onClick: () => channel && void setDefaultModel(channel, row, capability),
+                                    };
+                                }),
+                            }}
+                        >
+                            <Button type="text" size="small" icon={<Star className="size-3.5" />} />
+                        </Dropdown>
+                        <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openModel(channels.find((item) => item.id === row.channelId)!, row)} />
+                        <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => void deleteModel(row)} />
+                    </Space>
+                );
+            },
         },
     ];
 
@@ -313,10 +397,13 @@ export default function AdminChannelsPage() {
                         {
                             title: "",
                             key: "actions",
-                            width: 180,
+                            width: 250,
                             align: "right",
                             render: (_, row) => (
                                 <Space size={4}>
+                                    <Button size="small" icon={<RefreshCw className={fetchingId === row.id ? "size-3.5 animate-spin" : "size-3.5"} />} loading={fetchingId === row.id} onClick={() => void fetchModels(row)}>
+                                        拉取模型
+                                    </Button>
                                     <Button size="small" onClick={() => openModel(row)}>
                                         加模型
                                     </Button>
@@ -406,8 +493,12 @@ export default function AdminChannelsPage() {
                     destroyOnHidden
                 >
                     <Form form={modelForm} layout="vertical" className="mt-4">
-                        <Form.Item name="modelName" label="模型名称" rules={[{ required: true, message: "请输入模型名称" }]} extra="需与上游接口接受的 model 字段一致">
-                            <Input placeholder="例如：gpt-image-2" />
+                        <Form.Item name="modelName" label="模型名称" rules={[{ required: true, message: "请选择或输入模型名称" }]} extra="先点渠道的「拉取模型」可直接选，也能手动输入">
+                            <AutoComplete
+                                options={(fetchedModels[modelChannelId] || []).map((name) => ({ value: name, label: name }))}
+                                filterOption={(input, option) => String(option?.value || "").toLowerCase().includes(input.toLowerCase())}
+                                placeholder={fetchedModels[modelChannelId]?.length ? "从拉取到的模型里选，或直接输入" : "例如：gpt-image-2（建议先拉取模型列表）"}
+                            />
                         </Form.Item>
                         <Form.Item name="displayName" label="显示名称" extra="留空则与模型名称一致">
                             <Input placeholder="用户看到的名称" />
