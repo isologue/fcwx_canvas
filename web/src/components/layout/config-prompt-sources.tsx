@@ -98,12 +98,12 @@ export function ConfigPromptSources() {
                 {sources.map((source) => {
                     const status = settings?.statuses[source.id];
                     return (
-                        <div key={source.id} className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+                        <div key={source.id} className="rounded-lg border border-line p-3">
                             <div className="flex flex-wrap items-start justify-between gap-3">
                                 <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-2"><span className="truncate font-medium">{source.name}</span>{status?.lastError ? <Tag color="error" className="m-0">同步失败</Tag> : status?.lastSuccessAt ? <Tag color="success" className="m-0">已同步</Tag> : <Tag className="m-0">未同步</Tag>}</div>
-                                    <div className="mt-1 truncate text-xs text-stone-500">{source.url}</div>
-                                    <div className="mt-1 text-xs text-stone-500">{status ? `${status.count} 条 · ${status.lastSuccessAt ? new Date(status.lastSuccessAt).toLocaleString(i18n.language) : "暂无成功同步"}` : "暂无同步记录"}</div>
+                                    <div className="mt-1 truncate text-xs text-fg-muted">{source.url}</div>
+                                    <div className="mt-1 text-xs text-fg-muted">{status ? `${status.count} 条 · ${status.lastSuccessAt ? new Date(status.lastSuccessAt).toLocaleString(i18n.language) : "暂无成功同步"}` : "暂无同步记录"}</div>
                                     {status?.lastError ? <div className="mt-1 line-clamp-2 text-xs text-red-500">{status.lastError}</div> : null}
                                 </div>
                                 <Switch checked={source.enabled} onChange={async (enabled) => { try { await togglePromptSource(source.id, enabled); await invalidateAll(); } catch (error) { message.error(error instanceof Error ? error.message : "保存失败"); } }} />
@@ -118,10 +118,10 @@ export function ConfigPromptSources() {
                     );
                 })}
             </div>
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 pt-4 dark:border-stone-800">
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
                 <div>
                     <div className="text-sm font-medium">{t("config.promptSources.schedule")}</div>
-                    <div className="mt-0.5 text-xs text-stone-500">{schedule.lastFetchedAt ? t("config.promptSources.lastFetched", { time: new Date(schedule.lastFetchedAt).toLocaleString(i18n.language) }) : t("config.promptSources.neverFetched")}</div>
+                    <div className="mt-0.5 text-xs text-fg-muted">{schedule.lastFetchedAt ? t("config.promptSources.lastFetched", { time: new Date(schedule.lastFetchedAt).toLocaleString(i18n.language) }) : t("config.promptSources.neverFetched")}</div>
                 </div>
                 <div className="flex items-center gap-2">
                     <Select className="w-36" value={schedule.intervalMinutes} options={intervalOptions} onChange={async (value) => { await updatePromptSourceSchedule(value); await invalidateAll(); }} />

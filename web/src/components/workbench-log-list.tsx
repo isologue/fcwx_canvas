@@ -86,7 +86,7 @@ const LogRow = memo(function LogRow({ log, selected, active, selectedIds, onSele
     return (
         <button
             type="button"
-            className={`flex min-h-[68px] w-full items-center gap-2 border-b px-1.5 py-1 text-left transition-colors hover:bg-stone-50 dark:hover:bg-stone-900 ${active ? "workbench-log-row-active" : ""}`}
+            className={`flex min-h-[68px] w-full items-center gap-2 border-b px-1.5 py-1 text-left transition-colors hover:bg-surface-hover ${active ? "workbench-log-row-active" : ""}`}
             onClick={() => onSelect(log.id)}
         >
             <Checkbox checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => toggleSelected(event.target.checked)} />

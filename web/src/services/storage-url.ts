@@ -1,5 +1,5 @@
 export function storageFileUrl(storageKey: string) {
-    return `/api/storage/files/${encodeURIComponent(storageKey)}`;
+    return `/go-api/storage/files/${encodeURIComponent(storageKey)}`;
 }
 
 export function storageImagePreviewUrl(storageKey: string) {

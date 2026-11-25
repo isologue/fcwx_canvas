@@ -5,7 +5,7 @@ const writeQueues = new Map<LogKind, Promise<unknown>>();
 
 export function createUserLogStore<T extends { id: string }>(kind: LogKind) {
     const request = async (method: string, body?: unknown) => {
-        const response = await fetch(`/api/user/logs/${kind}`, {
+        const response = await fetch(`/go-api/user/logs/${kind}`, {
             method, cache: "no-store",
             ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
         });

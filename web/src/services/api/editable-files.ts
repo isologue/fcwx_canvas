@@ -33,7 +33,7 @@ export async function pollEditableFileTask(config: AiConfig, model: string, task
 }
 
 export async function storeEditableFileResources(logId: string): Promise<EditableFileLog> {
-    const response = await axios.post<{ code: number; msg?: string; data?: { log: EditableFileLog } }>("/api/storage/editable-files/import", { logId });
+    const response = await axios.post<{ code: number; msg?: string; data?: { log: EditableFileLog } }>("/go-api/storage/editable-files/import", { logId });
     if (response.data?.code !== 0 || !response.data.data?.log) throw new Error(response.data?.msg || "文件资源转存失败");
     return response.data.data.log;
 }
@@ -41,7 +41,7 @@ export async function storeEditableFileResources(logId: string): Promise<Editabl
 export async function downloadEditableFile(config: AiConfig, model: string, fileUrl: string, filename: string, stored?: StoredEditableFile) {
     let downloadUrl: string;
     if (stored?.storageKey) {
-        downloadUrl = `/api/storage/files/${encodeURIComponent(stored.storageKey)}`;
+        downloadUrl = `/go-api/storage/files/${encodeURIComponent(stored.storageKey)}`;
     } else {
         const base = new URL(resolveFileRequestConfig(config, model).baseUrl);
         const url = new URL(fileUrl, base);

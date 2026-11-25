@@ -1,0 +1,428 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { App, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { Pencil, Plus, Trash2 } from "lucide-react";
+
+import { AdminRequired } from "@/components/layout/admin-required";
+
+type ChannelModel = {
+    id: string;
+    channelId: string;
+    modelName: string;
+    displayName: string;
+    capability: string;
+    creditCost: number;
+    enabled: boolean;
+    sortOrder: number;
+};
+
+type Channel = {
+    id: string;
+    name: string;
+    baseUrl: string;
+    apiFormat: string;
+    apiFormatMode: string;
+    imageResponseFormat: string;
+    referenceImageRequestFormat: string;
+    enabled: boolean;
+    sortOrder: number;
+    hasApiKey: boolean;
+    models: ChannelModel[];
+};
+
+type ChannelForm = {
+    id?: string;
+    name: string;
+    baseUrl: string;
+    apiKey?: string;
+    apiFormat: string;
+    apiFormatMode: string;
+    imageResponseFormat: string;
+    referenceImageRequestFormat: string;
+    enabled: boolean;
+    sortOrder: number;
+};
+
+type ModelForm = {
+    id?: string;
+    channelId: string;
+    modelName: string;
+    displayName?: string;
+    capability: string;
+    creditCost: number;
+    enabled: boolean;
+    sortOrder: number;
+};
+
+const CAPABILITY_OPTIONS = [
+    { value: "text", label: "语言" },
+    { value: "image", label: "生图" },
+    { value: "video", label: "视频" },
+    { value: "audio", label: "音频" },
+    { value: "file", label: "文件" },
+];
+
+const API_FORMAT_OPTIONS = [
+    { value: "openai", label: "OpenAI 兼容" },
+    { value: "gemini", label: "Gemini" },
+    { value: "minimax", label: "MiniMax" },
+    { value: "sd", label: "Stable Diffusion" },
+];
+
+export default function AdminChannelsPage() {
+    const { message } = App.useApp();
+    const [channelForm] = Form.useForm<ChannelForm>();
+    const [modelForm] = Form.useForm<ModelForm>();
+    const [channels, setChannels] = useState<Channel[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [channelOpen, setChannelOpen] = useState(false);
+    const [modelOpen, setModelOpen] = useState(false);
+    const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
+    const [editingModel, setEditingModel] = useState<ChannelModel | null>(null);
+    const [modelChannelId, setModelChannelId] = useState("");
+
+    const load = async () => {
+        setLoading(true);
+        try {
+            const payload = (await fetch("/go-api/admin/channels", { cache: "no-store" }).then((res) => res.json())) as {
+                code: number;
+                msg?: string;
+                data?: { channels?: Channel[] };
+            };
+            if (payload.code !== 0) throw new Error(payload.msg || "加载失败");
+            setChannels(payload.data?.channels || []);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "加载渠道失败");
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        void load();
+    }, []);
+
+    const openChannel = (channel?: Channel) => {
+        setEditingChannel(channel || null);
+        channelForm.setFieldsValue(
+            channel
+                ? { ...channel, apiKey: "" }
+                : {
+                      name: "",
+                      baseUrl: "",
+                      apiKey: "",
+                      apiFormat: "openai",
+                      apiFormatMode: "auto",
+                      imageResponseFormat: "url",
+                      referenceImageRequestFormat: "json",
+                      enabled: true,
+                      sortOrder: channels.length,
+                  },
+        );
+        setChannelOpen(true);
+    };
+
+    const submitChannel = async () => {
+        const values = await channelForm.validateFields();
+        setSaving(true);
+        try {
+            const payload = (await fetch("/go-api/admin/channels", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ...values, id: editingChannel?.id || "" }),
+            }).then((res) => res.json())) as { code: number; msg?: string };
+            if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
+            message.success("渠道已保存");
+            setChannelOpen(false);
+            await load();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const deleteChannel = async (channel: Channel) => {
+        try {
+            const payload = (await fetch(`/go-api/admin/channels/${encodeURIComponent(channel.id)}`, { method: "DELETE" }).then((res) => res.json())) as {
+                code: number;
+                msg?: string;
+            };
+            if (payload.code !== 0) throw new Error(payload.msg || "删除失败");
+            message.success("渠道已删除");
+            await load();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "删除失败");
+        }
+    };
+
+    const openModel = (channel: Channel, model?: ChannelModel) => {
+        setEditingModel(model || null);
+        setModelChannelId(channel.id);
+        modelForm.setFieldsValue(
+            model
+                ? { ...model }
+                : {
+                      channelId: channel.id,
+                      modelName: "",
+                      displayName: "",
+                      capability: "image",
+                      creditCost: 0,
+                      enabled: true,
+                      sortOrder: channel.models.length,
+                  },
+        );
+        setModelOpen(true);
+    };
+
+    const submitModel = async () => {
+        const values = await modelForm.validateFields();
+        setSaving(true);
+        try {
+            const payload = (await fetch("/go-api/admin/channels/models", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ...values, channelId: modelChannelId, id: editingModel?.id || "" }),
+            }).then((res) => res.json())) as { code: number; msg?: string };
+            if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
+            message.success("模型已保存");
+            setModelOpen(false);
+            await load();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const deleteModel = async (model: ChannelModel) => {
+        try {
+            const payload = (await fetch(`/go-api/admin/channels/models/${encodeURIComponent(model.id)}`, { method: "DELETE" }).then((res) => res.json())) as {
+                code: number;
+                msg?: string;
+            };
+            if (payload.code !== 0) throw new Error(payload.msg || "删除失败");
+            message.success("模型已删除");
+            await load();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "删除失败");
+        }
+    };
+
+    const modelColumns: ColumnsType<ChannelModel> = [
+        {
+            title: "模型",
+            dataIndex: "modelName",
+            render: (value: string, row) => (
+                <div className="min-w-0">
+                    <div className="truncate font-medium text-fg">{row.displayName || value}</div>
+                    {row.displayName && row.displayName !== value ? <div className="truncate text-xs text-fg-faint">{value}</div> : null}
+                </div>
+            ),
+        },
+        {
+            title: "能力",
+            dataIndex: "capability",
+            width: 96,
+            render: (value: string) => <Tag color="blue">{CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value}</Tag>,
+        },
+        {
+            title: "点数",
+            dataIndex: "creditCost",
+            width: 88,
+            render: (value: number) => (value > 0 ? <span className="text-fg">{value}</span> : <span className="text-fg-faint">免费</span>),
+        },
+        {
+            title: "状态",
+            dataIndex: "enabled",
+            width: 88,
+            render: (value: boolean) => (value ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+        },
+        {
+            title: "",
+            key: "actions",
+            width: 96,
+            align: "right",
+            render: (_, row) => (
+                <Space size={4}>
+                    <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openModel(channels.find((item) => item.id === row.channelId)!, row)} />
+                    <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => void deleteModel(row)} />
+                </Space>
+            ),
+        },
+    ];
+
+    return (
+        <AdminRequired>
+            <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+                <div className="flex items-center justify-between">
+                    <div>
+                        <h1 className="text-lg font-semibold text-fg">渠道管理</h1>
+                        <p className="mt-1 text-sm text-fg-muted">配置上游渠道、密钥与可选模型。密钥只保存在服务端，保存后不再回显。</p>
+                    </div>
+                    <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openChannel()}>
+                        新建渠道
+                    </Button>
+                </div>
+
+                <Table<Channel>
+                    rowKey="id"
+                    loading={loading}
+                    dataSource={channels}
+                    pagination={false}
+                    columns={[
+                        {
+                            title: "渠道",
+                            dataIndex: "name",
+                            render: (value: string, row) => (
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                        <span className="truncate font-medium text-fg">{value}</span>
+                                        {row.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>}
+                                    </div>
+                                    <div className="truncate text-xs text-fg-faint">{row.baseUrl}</div>
+                                </div>
+                            ),
+                        },
+                        {
+                            title: "密钥",
+                            dataIndex: "hasApiKey",
+                            width: 110,
+                            render: (value: boolean) =>
+                                value ? (
+                                    <Tag color="green">已配置</Tag>
+                                ) : (
+                                    <Tooltip title="该渠道尚未填写密钥，代理调用上游会被拒绝">
+                                        <Tag color="orange">未配置</Tag>
+                                    </Tooltip>
+                                ),
+                        },
+                        { title: "格式", dataIndex: "apiFormat", width: 110 },
+                        { title: "模型", width: 76, render: (_, row) => <span className="text-fg-muted">{row.models.length}</span> },
+                        {
+                            title: "",
+                            key: "actions",
+                            width: 180,
+                            align: "right",
+                            render: (_, row) => (
+                                <Space size={4}>
+                                    <Button size="small" onClick={() => openModel(row)}>
+                                        加模型
+                                    </Button>
+                                    <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openChannel(row)} />
+                                    <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => void deleteChannel(row)} />
+                                </Space>
+                            ),
+                        },
+                    ]}
+                    expandable={{
+                        expandedRowRender: (row) =>
+                            row.models.length ? (
+                                <Table<ChannelModel> rowKey="id" size="small" pagination={false} dataSource={row.models} columns={modelColumns} />
+                            ) : (
+                                <div className="px-2 py-3 text-sm text-fg-faint">该渠道还没有模型，用户端不会出现可选项。</div>
+                            ),
+                        rowExpandable: () => true,
+                    }}
+                />
+
+                <Modal
+                    title={editingChannel ? "编辑渠道" : "新建渠道"}
+                    open={channelOpen}
+                    onCancel={() => setChannelOpen(false)}
+                    onOk={() => void submitChannel()}
+                    confirmLoading={saving}
+                    okText="保存"
+                    cancelText="取消"
+                    width={560}
+                    destroyOnHidden
+                >
+                    <Form form={channelForm} layout="vertical" className="mt-4">
+                        <Form.Item name="name" label="渠道名称" rules={[{ required: true, message: "请输入渠道名称" }]}>
+                            <Input placeholder="例如：主渠道" />
+                        </Form.Item>
+                        <Form.Item name="baseUrl" label="Base URL" rules={[{ required: true, message: "请输入 Base URL" }]}>
+                            <Input placeholder="https://api.example.com" />
+                        </Form.Item>
+                        <Form.Item
+                            name="apiKey"
+                            label="API Key"
+                            extra={editingChannel?.hasApiKey ? "已配置密钥。留空表示不修改，填写则覆盖。" : "密钥使用 AES-256-GCM 加密存储，保存后不再回显。"}
+                        >
+                            <Input.Password placeholder={editingChannel?.hasApiKey ? "留空保持原密钥" : "请输入渠道密钥"} autoComplete="new-password" />
+                        </Form.Item>
+                        <div className="grid grid-cols-2 gap-3">
+                            <Form.Item name="apiFormat" label="接口格式">
+                                <Select options={API_FORMAT_OPTIONS} />
+                            </Form.Item>
+                            <Form.Item name="apiFormatMode" label="格式识别">
+                                <Select
+                                    options={[
+                                        { value: "auto", label: "自动" },
+                                        { value: "manual", label: "手动" },
+                                    ]}
+                                />
+                            </Form.Item>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <Form.Item name="imageResponseFormat" label="图片返回格式">
+                                <Select
+                                    options={[
+                                        { value: "url", label: "URL" },
+                                        { value: "b64_json", label: "Base64" },
+                                    ]}
+                                />
+                            </Form.Item>
+                            <Form.Item name="sortOrder" label="排序">
+                                <InputNumber className="w-full" min={0} />
+                            </Form.Item>
+                        </div>
+                        <Form.Item name="enabled" label="启用" valuePropName="checked">
+                            <Switch />
+                        </Form.Item>
+                    </Form>
+                </Modal>
+
+                <Modal
+                    title={editingModel ? "编辑模型" : "新增模型"}
+                    open={modelOpen}
+                    onCancel={() => setModelOpen(false)}
+                    onOk={() => void submitModel()}
+                    confirmLoading={saving}
+                    okText="保存"
+                    cancelText="取消"
+                    width={520}
+                    destroyOnHidden
+                >
+                    <Form form={modelForm} layout="vertical" className="mt-4">
+                        <Form.Item name="modelName" label="模型名称" rules={[{ required: true, message: "请输入模型名称" }]} extra="需与上游接口接受的 model 字段一致">
+                            <Input placeholder="例如：gpt-image-2" />
+                        </Form.Item>
+                        <Form.Item name="displayName" label="显示名称" extra="留空则与模型名称一致">
+                            <Input placeholder="用户看到的名称" />
+                        </Form.Item>
+                        <div className="grid grid-cols-2 gap-3">
+                            <Form.Item name="capability" label="能力" rules={[{ required: true }]}>
+                                <Select options={CAPABILITY_OPTIONS} />
+                            </Form.Item>
+                            <Form.Item name="creditCost" label="每次消耗点数" extra="0 表示免费">
+                                <InputNumber className="w-full" min={0} />
+                            </Form.Item>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                            <Form.Item name="sortOrder" label="排序">
+                                <InputNumber className="w-full" min={0} />
+                            </Form.Item>
+                            <Form.Item name="enabled" label="启用" valuePropName="checked">
+                                <Switch />
+                            </Form.Item>
+                        </div>
+                    </Form>
+                </Modal>
+            </div>
+        </AdminRequired>
+    );
+}

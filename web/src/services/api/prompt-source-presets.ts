@@ -9,6 +9,20 @@ export type PromptSource = {
     builtIn: boolean;
 };
 
+// 同步计划与各来源状态。定义放在前端，避免从服务端模块引类型。
+export type PromptSourceSchedule = {
+    intervalMinutes: number;
+    lastFetchedAt: string;
+};
+
+export type PromptSourceStatus = {
+    sourceId: string;
+    count: number;
+    lastSuccessAt: string;
+    lastSyncAt: string;
+    lastError: string;
+};
+
 export const PROMPT_REGISTRY_HOMEPAGE = "https://github.com/yukkcat/image-prompts";
 const PROMPT_REGISTRY_SOURCE_BASE = "https://raw.githubusercontent.com/yukkcat/image-prompts/main/dist/sources";
 

@@ -74,11 +74,11 @@ export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onIn
                     <div className="mb-2 text-xs font-medium text-blue-700 dark:text-blue-300">本次上传（{localPayloads.length}）</div>
                     <div className="grid grid-cols-4 gap-3">
                         {localPayloads.map((payload, index) => (
-                            <div key={`${payload.storageKey || payload.title}-${index}`} className="relative overflow-hidden rounded-lg border border-blue-300 bg-white dark:border-blue-800 dark:bg-stone-900">
+                            <div key={`${payload.storageKey || payload.title}-${index}`} className="relative overflow-hidden rounded-lg border border-blue-300 bg-white dark:border-blue-800">
                                 <img src={payload.dataUrl} alt={payload.title} className="aspect-[4/3] w-full object-cover" />
                                 <div className="flex items-center justify-between gap-1 p-2">
-                                    <span className="line-clamp-1 text-xs text-stone-700 dark:text-stone-200">{payload.title}</span>
-                                    <button type="button" aria-label="移除本地图片" className="shrink-0 rounded p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700 dark:hover:bg-stone-800 dark:hover:text-stone-200" onClick={() => setLocalPayloads((current) => current.filter((_, currentIndex) => currentIndex !== index))}>
+                                    <span className="line-clamp-1 text-xs text-fg-muted">{payload.title}</span>
+                                    <button type="button" aria-label="移除本地图片" className="shrink-0 rounded p-1 text-fg-faint hover:bg-subtle hover:text-fg-muted dark:hover:bg-surface-hover dark:hover:text-fg-faint" onClick={() => setLocalPayloads((current) => current.filter((_, currentIndex) => currentIndex !== index))}>
                                         <X className="size-3.5" />
                                     </button>
                                 </div>
@@ -107,24 +107,24 @@ function PickerCard({ title, kind, cover, deleted, selected, disabled = false, o
     return (
         <button
             type="button"
-            className={cn("group relative overflow-hidden rounded-lg border border-stone-200 bg-white text-left transition dark:border-stone-700 dark:bg-stone-900", selected && "border-blue-500 ring-2 ring-blue-500/30", deleted || disabled ? "cursor-not-allowed opacity-65" : "cursor-pointer hover:border-stone-400 hover:shadow-md dark:hover:border-stone-500")}
+            className={cn("group relative overflow-hidden rounded-lg border border-line bg-white text-left transition", selected && "border-blue-500 ring-2 ring-blue-500/30", deleted || disabled ? "cursor-not-allowed opacity-65" : "cursor-pointer hover:border-line-strong hover:shadow-md dark:hover:border-line-strong")}
             onClick={onClick}
             disabled={deleted || disabled}
         >
             {deleted ? (
-                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-3 text-center text-xs text-stone-500 dark:bg-stone-800">资源已删除</div>
+                <div className="flex aspect-[4/3] items-center justify-center bg-subtle p-3 text-center text-xs text-fg-muted">资源已删除</div>
             ) : cover ? (
                 <img src={cover} alt={title} className="aspect-[4/3] w-full object-cover" />
             ) : (
-                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-3 text-center text-xs leading-5 text-stone-500 dark:bg-stone-800 dark:text-stone-400">{title}</div>
+                <div className="flex aspect-[4/3] items-center justify-center bg-subtle p-3 text-center text-xs leading-5 text-fg-muted">{title}</div>
             )}
             <div className="p-2.5">
                 <div className="flex items-center justify-between gap-2">
-                    <span className="line-clamp-1 text-xs font-medium text-stone-800 dark:text-stone-200">{title}</span>
+                    <span className="line-clamp-1 text-xs font-medium text-fg">{title}</span>
                     <Tag className="m-0 shrink-0 text-[10px]">{kind === "image" ? "图片" : kind === "video" ? "视频" : kind === "audio" ? "音频" : kind === "group" ? "组" : "文本"}</Tag>
                 </div>
             </div>
-            {!deleted ? <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-stone-950/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-stone-950/55 group-hover:opacity-100">插入</div> : null}
+            {!deleted ? <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-accent-solid/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-accent-solid/55 group-hover:opacity-100">插入</div> : null}
         </button>
     );
 }
@@ -187,7 +187,7 @@ function MyAssetsTab({ onInsert, selectionLimit, externalSelectedCount = 0, onSe
                 <Input
                     className="w-56"
                     size="small"
-                    prefix={<Search className="size-3.5 text-stone-400" />}
+                    prefix={<Search className="size-3.5 text-fg-faint" />}
                     placeholder="搜索资产"
                     value={keyword}
                     allowClear

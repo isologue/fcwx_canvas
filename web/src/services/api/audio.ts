@@ -4,13 +4,13 @@ import axios from "axios";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
-import { buildAiProxyUrl, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { runModelPlugin } from "./model-plugin";
 
 type RequestOptions = { signal?: AbortSignal };
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path));
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
 }
 
 function aiHeaders(config: AiConfig) {

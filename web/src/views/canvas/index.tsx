@@ -78,15 +78,15 @@ function CanvasPageContent() {
         })();
     }, [createProject, loadProjects, mode]);
 
-    if (hydrated && (mode === "new" || mode === "recent")) return <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">正在打开画布...</main>;
+    if (hydrated && (mode === "new" || mode === "recent")) return <main className="flex h-full items-center justify-center bg-background text-sm text-fg-muted">正在打开画布...</main>;
 
     return (
-        <main className="h-full overflow-auto bg-background text-stone-950 dark:text-stone-100">
-            <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-6 py-10">
-                <header className="flex flex-wrap items-end justify-between gap-4 border-b border-stone-200 pb-6 dark:border-stone-800">
+        <main className="h-full overflow-auto bg-background text-fg">
+            <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-8 py-8">
+                <header className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <p className="text-xs text-stone-500">画布库</p>
-                        <h1 className="mt-3 text-3xl font-semibold">我的画布</h1>
+                        <h1 className="text-[22px] font-semibold tracking-tight">我的画布</h1>
+                        <p className="mt-1 text-[13px] text-fg-muted">{projects.length ? `共 ${projects.length} 个画布` : "还没有画布"}</p>
                     </div>
                     <div className="flex items-center gap-2">
                         {selectedIds.length ? (
@@ -114,7 +114,7 @@ function CanvasPageContent() {
                 </header>
 
                 {!hydrated ? (
-                    <section className="flex min-h-[360px] items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">正在加载画布...</section>
+                    <section className="flex min-h-[360px] items-center justify-center border-y border-line text-sm text-fg-muted">正在加载画布...</section>
                 ) : projects.length ? (
                     <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
                         {projects.map((project) => (
@@ -122,9 +122,9 @@ function CanvasPageContent() {
                         ))}
                     </div>
                 ) : (
-                    <section className="flex min-h-[360px] flex-col items-center justify-center border-y border-stone-200 text-center dark:border-stone-800">
+                    <section className="flex min-h-[360px] flex-col items-center justify-center border-y border-line text-center">
                         <h2 className="text-xl font-medium">还没有画布</h2>
-                        <p className="mt-3 text-sm text-stone-500">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
+                        <p className="mt-3 text-sm text-fg-muted">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
                         <Button type="primary" className="mt-6" icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
                             新建画布
                         </Button>
@@ -141,7 +141,7 @@ function CanvasPageContent() {
 export default function CanvasPage() {
     return (
         <AuthRequired title="请先登录后使用我的画布">
-            <Suspense fallback={<main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">正在加载画布...</main>}>
+            <Suspense fallback={<main className="flex h-full items-center justify-center bg-background text-sm text-fg-muted">正在加载画布...</main>}>
                 <CanvasPageContent />
             </Suspense>
         </AuthRequired>

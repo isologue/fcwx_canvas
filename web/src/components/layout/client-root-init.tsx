@@ -7,7 +7,7 @@ import { useConfigStore, type AiConfig, type WebdavSyncConfig } from "@/stores/u
 import { useUserStore, type LocalUser } from "@/stores/use-user-store";
 
 type SessionResponse = { code: number; data?: { user?: LocalUser | null } };
-type SharedConfigResponse = { code: number; data?: { config?: AiConfig; webdav?: WebdavSyncConfig; canManage?: boolean; canManageUrl?: boolean; lockedBaseUrl?: string; lockedBaseUrls?: string[] } };
+type SharedConfigResponse = { code: number; data?: { config?: AiConfig; webdav?: WebdavSyncConfig; canManage?: boolean; canManageUrl?: boolean } };
 import { usePromptSourceScheduler } from "@/hooks/use-prompt-source-scheduler";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
@@ -24,7 +24,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
         booted.current = true;
         void (async () => {
             try {
-                const [sessionRes, configRes] = await Promise.all([fetch("/api/auth/session", { cache: "no-store" }), fetch("/api/shared-config", { cache: "no-store" })]);
+                const [sessionRes, configRes] = await Promise.all([fetch("/go-api/auth/session", { cache: "no-store" }), fetch("/api/shared-config", { cache: "no-store" })]);
                 const session = (await sessionRes.json()) as SessionResponse;
                 const shared = (await configRes.json()) as SharedConfigResponse;
 
@@ -40,8 +40,6 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
                         webdav: shared.data.webdav,
                         canManage: Boolean(shared.data.canManage),
                         canManageUrl: Boolean(shared.data.canManageUrl),
-                        lockedBaseUrl: shared.data.lockedBaseUrl,
-                        lockedBaseUrls: shared.data.lockedBaseUrls,
                     });
                 }
             } catch {

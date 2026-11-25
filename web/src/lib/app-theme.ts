@@ -1,35 +1,37 @@
 import type { ThemeConfig } from "antd";
 import { theme as antdTheme } from "antd";
 
-const neutral = {
-    light: {
-        primary: "#171717",
-        primaryHover: "#000000",
-        primaryText: "#ffffff",
-        elevatedBg: "#ffffff",
-        itemHoverBg: "rgba(23, 23, 23, 0.06)",
-        itemSelectedBg: "rgba(23, 23, 23, 0.1)",
-        itemSelectedHoverBg: "rgba(23, 23, 23, 0.14)",
-        itemText: "#171717",
-        tableSelectedBg: "rgba(17, 17, 17, 0.05)",
-        tableSelectedHoverBg: "rgba(17, 17, 17, 0.08)",
-    },
-    dark: {
-        primary: "#fafafa",
-        primaryHover: "#ffffff",
-        primaryText: "#171717",
-        elevatedBg: "#1c1917",
-        itemHoverBg: "rgba(250, 250, 249, 0.08)",
-        itemSelectedBg: "rgba(250, 250, 249, 0.12)",
-        itemSelectedHoverBg: "rgba(250, 250, 249, 0.16)",
-        itemText: "#fafafa",
-        tableSelectedBg: "rgba(255, 255, 255, 0.08)",
-        tableSelectedHoverBg: "rgba(255, 255, 255, 0.12)",
-    },
-};
+import { palette } from "@/lib/design-tokens";
+
+/**
+ * antd 主题 —— 色值全部取自 lib/design-tokens.ts，不要在这里重新定义颜色。
+ * 弹层（Dropdown / Menu / Select / Table）的悬停与选中态统一在此配置。
+ */
+function antdColors(dark: boolean) {
+    const c = dark ? palette.dark : palette.light;
+    return {
+        primary: c.accent,
+        primaryHover: c.accentHover,
+        primaryText: c.accentFg,
+        elevatedBg: c.surface,
+        itemHoverBg: dark ? "rgba(244,244,246,.08)" : "rgba(17,17,19,.05)",
+        itemSelectedBg: dark ? "rgba(244,244,246,.12)" : "rgba(17,17,19,.08)",
+        itemSelectedHoverBg: dark ? "rgba(244,244,246,.16)" : "rgba(17,17,19,.12)",
+        itemText: c.fg,
+        tableSelectedBg: dark ? "rgba(244,244,246,.08)" : "rgba(17,17,19,.04)",
+        tableSelectedHoverBg: dark ? "rgba(244,244,246,.12)" : "rgba(17,17,19,.07)",
+        border: c.line,
+        text: c.fg,
+        textSecondary: c.fgMuted,
+        bgLayout: c.bg,
+        bgContainer: c.surface,
+    };
+}
 
 export function getAntThemeConfig(dark: boolean): ThemeConfig {
-    const color = dark ? neutral.dark : neutral.light;
+    const color = antdColors(dark);
+    const base = dark ? palette.dark : palette.light;
+    const darkColor = antdColors(true);
 
     return {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
@@ -42,6 +44,13 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
             colorLinkActive: color.primary,
             colorTextLightSolid: color.primaryText,
             colorBgElevated: color.elevatedBg,
+            colorBgLayout: color.bgLayout,
+            colorBgContainer: color.bgContainer,
+            colorBorder: color.border,
+            colorBorderSecondary: color.border,
+            colorText: color.text,
+            colorTextSecondary: color.textSecondary,
+            borderRadius: 8,
             controlItemBgHover: color.itemHoverBg,
             controlItemBgActive: color.itemSelectedBg,
             controlItemBgActiveHover: color.itemSelectedHoverBg,
@@ -49,6 +58,8 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
         components: {
             Button: {
                 primaryShadow: "none",
+                defaultShadow: "none",
+                fontWeight: 500,
             },
             Dropdown: {
                 colorBgElevated: color.elevatedBg,
@@ -63,10 +74,10 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
                 itemHoverBg: color.itemHoverBg,
                 itemSelectedBg: color.itemSelectedBg,
                 itemSelectedColor: color.itemText,
-                darkPopupBg: neutral.dark.elevatedBg,
-                darkItemHoverBg: neutral.dark.itemHoverBg,
-                darkItemSelectedBg: neutral.dark.itemSelectedBg,
-                darkItemSelectedColor: neutral.dark.itemText,
+                darkPopupBg: darkColor.elevatedBg,
+                darkItemHoverBg: darkColor.itemHoverBg,
+                darkItemSelectedBg: darkColor.itemSelectedBg,
+                darkItemSelectedColor: darkColor.itemText,
             },
             Select: {
                 optionActiveBg: color.itemHoverBg,
@@ -74,8 +85,23 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
                 optionSelectedColor: color.itemText,
             },
             Table: {
+                headerBg: base.subtle,
                 rowSelectedBg: color.tableSelectedBg,
                 rowSelectedHoverBg: color.tableSelectedHoverBg,
+            },
+            Modal: {
+                contentBg: base.surface,
+                headerBg: base.surface,
+            },
+            Drawer: {
+                colorBgElevated: base.surface,
+            },
+            Card: {
+                colorBgContainer: base.surface,
+            },
+            Input: {
+                activeBorderColor: base.lineStrong,
+                hoverBorderColor: base.lineStrong,
             },
         },
     };

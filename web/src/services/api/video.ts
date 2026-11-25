@@ -10,7 +10,7 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { ensurePublicMediaUrl, getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, generationDurationSeconds, prepareAiLogValue, reportAiCall } from "@/services/ai-call-log";
-import { buildAiProxyUrl, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { runModelPlugin } from "./model-plugin";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -41,7 +41,7 @@ export function videoTaskPollInterval(task: Pick<VideoGenerationTask, "provider"
 }
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path));
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
 }
 
 function aiHeaders(config: AiConfig, contentType?: string) {
@@ -716,13 +716,13 @@ function geminiVideoBaseUrl(config: Pick<AiConfig, "baseUrl">) {
 }
 
 
-function geminiVideoUrl(config: Pick<AiConfig, "baseUrl">, model: string, action: string) {
-    return buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/models/${encodeURIComponent(modelOptionName(model).replace(/^models\//, ""))}:${action}`);
+function geminiVideoUrl(config: Pick<AiConfig, "baseUrl" | "managedKey" | "channelId">, model: string, action: string) {
+    return buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/models/${encodeURIComponent(modelOptionName(model).replace(/^models\//, ""))}:${action}`, proxyChannelId(config));
 }
 
 
-function geminiOperationUrl(config: Pick<AiConfig, "baseUrl">, name: string) {
-    return buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/${name.replace(/^\//, "")}`);
+function geminiOperationUrl(config: Pick<AiConfig, "baseUrl" | "managedKey" | "channelId">, name: string) {
+    return buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/${name.replace(/^\//, "")}`, proxyChannelId(config));
 }
 
 

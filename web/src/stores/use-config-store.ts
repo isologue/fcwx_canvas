@@ -28,6 +28,11 @@ export type ModelChannel = {
     imageResponseFormat: ImageResponseFormat;
     referenceImageRequestFormat: ReferenceImageRequestFormat;
     supportsWorkflowId: boolean;
+    /**
+     * 密钥由服务端托管：浏览器里的 apiKey 只是占位符，
+     * 真正调用上游时由 Go 后端按 channelId 取库里的加密密钥注入鉴权头。
+     */
+    managedKey?: boolean;
     models: ChannelModel[];
 };
 
@@ -65,10 +70,14 @@ export type AiConfig = {
     background: string;
     count: string;
     canvasImageCount: string;
-    proxyEnabled: boolean;
-    proxyUrl: string;
     nodeRegenerateBehavior: "new-node" | "overwrite";
     autoFocusOnSelect: boolean;
+    /**
+     * 当前请求解析出的渠道标识与密钥托管标记。
+     * 只在 resolveModelRequestConfig 的返回值里出现，不参与持久化。
+     */
+    channelId?: string;
+    managedKey?: boolean;
 };
 
 export type WebdavSyncConfig = {
@@ -83,7 +92,7 @@ export type WebdavSyncConfig = {
     passwordConfigured?: boolean;
     lastSyncedAt: string;
 };
-export type ConfigTabKey = "channels" | "local-proxy" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
+export type ConfigTabKey = "channels" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
 
 export type ChannelCredentialsImportResult = {
     status: "created" | "updated" | "missing-base-url" | "invalid-base-url";
@@ -96,8 +105,6 @@ const OPENAI_BASE_URL = "https://api.openai.com";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 const MINIMAX_BASE_URL = "https://api.minimaxi.com";
 const SD_BASE_URL = "https://api.meaicc.com";
-export const LOCAL_PROXY_PACKAGE = "@basketikun/canvas-proxy";
-export const DEFAULT_LOCAL_PROXY_URL = "http://127.0.0.1:23210";
 
 export const defaultConfig: AiConfig = {
     channelMode: "local",
@@ -151,8 +158,6 @@ export const defaultConfig: AiConfig = {
     background: "",
     count: "1",
     canvasImageCount: "3",
-    proxyEnabled: false,
-    proxyUrl: DEFAULT_LOCAL_PROXY_URL,
     nodeRegenerateBehavior: "overwrite",
     autoFocusOnSelect: false,
 };
@@ -178,12 +183,10 @@ type ConfigStore = {
     configLoaded: boolean;
     canManageConfig: boolean;
     canManageUrl: boolean;
-    lockedBaseUrl: string;
-    lockedBaseUrls: string[];
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null }) => ChannelCredentialsImportResult;
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
-    replaceSharedConfig: (payload: { config: AiConfig; webdav: WebdavSyncConfig; canManage: boolean; canManageUrl?: boolean; lockedBaseUrl?: string; lockedBaseUrls?: string[] }) => void;
+    replaceSharedConfig: (payload: { config: AiConfig; webdav: WebdavSyncConfig; canManage: boolean; canManageUrl?: boolean }) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
@@ -259,8 +262,6 @@ export const useConfigStore = create<ConfigStore>()(
             configLoaded: false,
             canManageConfig: false,
             canManageUrl: false,
-            lockedBaseUrl: "",
-            lockedBaseUrls: [],
             updateConfig: (key, value) =>
                 set((state) => ({
                     config: {
@@ -281,15 +282,13 @@ export const useConfigStore = create<ConfigStore>()(
                         [key]: value,
                     },
                 })),
-            replaceSharedConfig: ({ config, webdav, canManage, canManageUrl, lockedBaseUrl, lockedBaseUrls }) =>
+            replaceSharedConfig: ({ config, webdav, canManage, canManageUrl }) =>
                 set({
                     config: normalizeConfig({ ...defaultConfig, ...config }),
                     webdav: { ...defaultWebdavSyncConfig, ...webdav },
                     configLoaded: true,
                     canManageConfig: canManage,
                     canManageUrl: Boolean(canManageUrl),
-                    lockedBaseUrl: lockedBaseUrl || "",
-                    lockedBaseUrls: lockedBaseUrls || [],
                 }),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
             openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => {
@@ -309,8 +308,6 @@ export const useConfigStore = create<ConfigStore>()(
                 configLoaded: false,
                 canManageConfig: false,
                 canManageUrl: false,
-                lockedBaseUrl: "",
-                lockedBaseUrls: [],
             }),
         },
     ),
@@ -319,6 +316,14 @@ export const useConfigStore = create<ConfigStore>()(
 export function useEffectiveConfig() {
     const config = useConfigStore((state) => state.config);
     return useMemo(() => ({ ...config, channelMode: "local" as const }), [config]);
+}
+
+/**
+ * 当前是否处于「平台托管密钥」模式：渠道由管理员在后台维护，
+ * 普通用户只能选模型，看不到渠道地址、密钥与自定义脚本。
+ */
+export function useManagedMode() {
+    return useConfigStore((state) => state.config.channels.some((channel) => channel.managedKey));
 }
 
 /** Normalize a mixed list of raw model names or model objects into deduped ChannelModel entries. */
@@ -391,6 +396,9 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
         imageResponseFormat: normalizeImageResponseFormat(channel?.imageResponseFormat),
         referenceImageRequestFormat: apiFormat === "sd" ? "json" : normalizeReferenceImageRequestFormat(channel?.referenceImageRequestFormat),
         supportsWorkflowId: channel?.supportsWorkflowId === true,
+        // 保留服务端下发的托管标记，否则 normalize 会把密钥托管模式丢掉，
+        // 导致代理请求不带 channelId、拿不到真实密钥。
+        managedKey: channel?.managedKey === true,
         models,
     };
 }
@@ -525,7 +533,15 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
         imageResponseFormat: channel.imageResponseFormat,
         referenceImageRequestFormat: channel.referenceImageRequestFormat,
         supportsWorkflowId: channel.supportsWorkflowId,
+        // 供代理层定位渠道：托管密钥时浏览器只有占位符，真实密钥由服务端按此 ID 取。
+        channelId: channel.id,
+        managedKey: Boolean(channel.managedKey),
     };
+}
+
+/** 从已解析的请求配置里取代理要用的渠道标识；用户自填密钥时不带渠道。 */
+export function proxyChannelId(config: { managedKey?: boolean; channelId?: string }) {
+    return config.managedKey ? config.channelId : undefined;
 }
 
 function normalizeConfig(config: AiConfig) {
@@ -595,8 +611,22 @@ function normalizeDefaultModel(value: string, options: string[]) {
     return value || options[0] || "";
 }
 
-export function buildAiProxyUrl(targetUrl: string) {
-    if (useConfigStore.getState().config.proxyEnabled) return withLocalProxy(targetUrl);
+/**
+ * 托管密钥占位符，必须与 Go 侧 service.ManagedKeyPlaceholder 保持一致。
+ * 脚本里照常写 Authorization: Bearer ${apiKey}，浏览器只会把占位符发出去，
+ * Go 代理在转发前替换成数据库里的真实密钥。
+ */
+export const MANAGED_KEY_PLACEHOLDER = "__CANVAS_MANAGED_KEY__";
+
+export function buildAiProxyUrl(targetUrl: string, channelId?: string) {
+    /*
+     * 托管密钥必须走本站 /api/ai-proxy 由 Go 注入真实密钥。
+     * 此时忽略本地转发代理：那条路径会把请求直连上游，
+     * 而浏览器手里只有占位符，密钥注入就不会发生。
+     */
+    if (channelId) {
+        return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}&channel=${encodeURIComponent(channelId)}`;
+    }
     return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}`;
 }
 
@@ -607,17 +637,4 @@ export function buildApiUrl(baseUrl: string, path: string) {
     return `${apiBaseUrl}${path}`;
 }
 
-export function normalizeLocalProxyUrl(value: string) {
-    const trimmed = value.trim().replace(/\/+$/, "");
-    if (!trimmed) return "";
-    return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-}
 
-/** Prefix an outgoing request with the local forwarding proxy so the browser is not blocked by CORS. */
-export function withLocalProxy(url: string) {
-    const { proxyEnabled, proxyUrl } = useConfigStore.getState().config;
-    if (!proxyEnabled || !/^https?:\/\//i.test(url)) return url;
-    const base = normalizeLocalProxyUrl(proxyUrl);
-    if (!base || url.startsWith(`${base}/`)) return url;
-    return `${base}/${url}`;
-}

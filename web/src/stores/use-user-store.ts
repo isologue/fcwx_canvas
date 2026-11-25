@@ -28,7 +28,7 @@ export const useUserStore = create<UserStore>()((set) => ({
     // 从 session 端点重新拉取登录态。
     refreshSession: async () => {
         try {
-            const res = await fetch("/api/auth/session", { cache: "no-store" });
+            const res = await fetch("/go-api/auth/session", { cache: "no-store" });
             if (!res.ok) return false;
             const payload = (await res.json()) as { data?: { user?: LocalUser | null } };
             set({ user: payload.data?.user || null });

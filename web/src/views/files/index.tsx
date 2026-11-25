@@ -30,7 +30,6 @@ export default function FilesWorkbench() {
     const ready = useConfigStore((state) => state.isAiConfigReady);
     const configReady = useConfigStore((state) => state.configLoaded);
     const openConfig = useSharedConfigGate();
-    const dark = useThemeStore((state) => state.theme === "dark");
     const modelOptions = useMemo(() => selectableModelsByCapability(configured, "file").map((value) => ({ label: modelOptionLabel(configured, value), value })), [configured]);
     const [kind, setKind] = useState<EditableFileKind>("ppt");
     const [model, setModel] = useState(configured.fileModel);
@@ -66,7 +65,7 @@ export default function FilesWorkbench() {
     }, [message]);
 
     const saveLog = useCallback(async (log: EditableFileLog) => {
-        const response = await fetch("/api/user/file-generation-logs", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ log }) });
+        const response = await fetch("/go-api/user/file-generation-logs", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ log }) });
         const payload = await response.json().catch(() => null);
         if (!response.ok || payload?.code !== 0) throw new Error(payload?.msg || `文件生成记录保存失败（HTTP ${response.status}）`);
         setLogs((current) => [log, ...current.filter((item) => item.id !== log.id)].sort((a, b) => b.createdAt - a.createdAt));
@@ -108,7 +107,7 @@ export default function FilesWorkbench() {
 
     useEffect(() => {
         let disposed = false;
-        void fetch("/api/user/file-generation-logs", { cache: "no-store" }).then(async (response) => {
+        void fetch("/go-api/user/file-generation-logs", { cache: "no-store" }).then(async (response) => {
             const payload = await response.json();
             if (!response.ok || payload?.code !== 0 || !Array.isArray(payload?.data?.logs)) throw new Error(payload?.msg || "文件生成记录读取失败");
             if (!disposed) {
@@ -182,7 +181,7 @@ export default function FilesWorkbench() {
     const startNew = () => { setActiveId(""); setPrompt(""); setReferenceFiles([]); setKind("ppt"); };
     const deleteSelected = async () => {
         if (!selectedIds.length) return;
-        const response = await fetch("/api/user/file-generation-logs", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: selectedIds }) });
+        const response = await fetch("/go-api/user/file-generation-logs", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: selectedIds }) });
         const payload = await response.json().catch(() => null);
         if (!response.ok || payload?.code !== 0) { message.error(payload?.msg || "删除记录失败"); return; }
         selectedIds.forEach((id) => { const timer = pollTimers.current.get(id); if (timer !== undefined) window.clearTimeout(timer); pollTimers.current.delete(id); });
@@ -199,7 +198,7 @@ export default function FilesWorkbench() {
     })), [logs]);
 
     return (
-        <main className={`flex h-full min-h-0 flex-col overflow-hidden ${dark ? "bg-neutral-950 text-neutral-100" : "bg-neutral-50 text-neutral-900"}`}>
+        <main className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-fg">
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-[300px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[320px_minmax(0,1fr)]">
                 <aside className="hidden min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card p-3 lg:flex">
                     <WorkbenchLogList logs={rows} selectedIds={selectedIds} activeId={activeId} onSelectedIdsChange={setSelectedIds} onCreate={startNew} onDelete={() => void deleteSelected()} onSelect={setActiveId} />

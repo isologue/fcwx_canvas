@@ -10,6 +10,17 @@
     --color-foreground: var(--foreground);
     --color-border: var(--border);
     --color-ring: var(--ring);
+    /* 极简白 / 暗夜黑 语义色 —— 与 lib/design-tokens.ts 一一对应 */
+    --color-surface: var(--surface);
+    --color-surface-hover: var(--surface-hover);
+    --color-subtle: var(--subtle);
+    --color-line: var(--line);
+    --color-line-strong: var(--line-strong);
+    --color-fg: var(--fg);
+    --color-fg-muted: var(--fg-muted);
+    --color-fg-faint: var(--fg-faint);
+    --color-accent-solid: var(--accent-solid);
+    --color-accent-solid-fg: var(--accent-solid-fg);
     --radius-sm: calc(var(--radius) - 4px);
     --radius-md: calc(var(--radius) - 2px);
     --radius-lg: var(--radius);
@@ -50,71 +61,93 @@
 
 :root {
     --radius: 0.625rem;
-    --border: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --input: oklch(0.922 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    /* 极简白：与 lib/design-tokens.ts 的 palette.light 一致 */
+    --background: #fafafa;
+    --foreground: #111113;
+    --surface: #ffffff;
+    --surface-hover: #f4f4f5;
+    --subtle: #f0f0f2;
+    --line: #e8e8ec;
+    --line-strong: #d6d6dc;
+    --fg: #111113;
+    --fg-muted: #6c6c74;
+    --fg-faint: #9b9ba3;
+    --accent-solid: #111113;
+    --accent-solid-fg: #ffffff;
+    --border: #e8e8ec;
+    --ring: #9b9ba3;
+    --card: #ffffff;
+    --card-foreground: #111113;
+    --popover: #ffffff;
+    --popover-foreground: #111113;
+    --primary: #111113;
+    --primary-foreground: #ffffff;
+    --secondary: #f4f4f5;
+    --secondary-foreground: #111113;
+    --muted: #f4f4f5;
+    --muted-foreground: #6c6c74;
+    --accent: #f4f4f5;
+    --accent-foreground: #111113;
+    --destructive: #dc2626;
+    --input: #d6d6dc;
+    --chart-1: #e4e4e7;
+    --chart-2: #a1a1aa;
+    --chart-3: #71717a;
+    --chart-4: #52525b;
+    --chart-5: #27272a;
+    --sidebar: #ffffff;
+    --sidebar-foreground: #111113;
+    --sidebar-primary: #111113;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #f4f4f5;
+    --sidebar-accent-foreground: #111113;
+    --sidebar-border: #e8e8ec;
+    --sidebar-ring: #9b9ba3;
 }
 
 .dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --border: oklch(1 0 0 / 10%);
-    --ring: oklch(0.556 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --input: oklch(1 0 0 / 15%);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
+    /* 暗夜黑：与 lib/design-tokens.ts 的 palette.dark 一致 */
+    --background: #0a0a0b;
+    --foreground: #f4f4f6;
+    --surface: #141416;
+    --surface-hover: #1c1c1f;
+    --subtle: #1c1c1f;
+    --line: #26262a;
+    --line-strong: #3a3a40;
+    --fg: #f4f4f6;
+    --fg-muted: #9a9aa3;
+    --fg-faint: #6c6c74;
+    --accent-solid: #f4f4f6;
+    --accent-solid-fg: #141416;
+    --border: #26262a;
+    --ring: #6c6c74;
+    --card: #141416;
+    --card-foreground: #f4f4f6;
+    --popover: #141416;
+    --popover-foreground: #f4f4f6;
+    --primary: #f4f4f6;
+    --primary-foreground: #141416;
+    --secondary: #1c1c1f;
+    --secondary-foreground: #f4f4f6;
+    --muted: #1c1c1f;
+    --muted-foreground: #9a9aa3;
+    --accent: #1c1c1f;
+    --accent-foreground: #f4f4f6;
+    --destructive: #f87171;
+    --input: #3a3a40;
+    --chart-1: #e4e4e7;
+    --chart-2: #a1a1aa;
+    --chart-3: #71717a;
+    --chart-4: #52525b;
+    --chart-5: #27272a;
+    --sidebar: #141416;
+    --sidebar-foreground: #f4f4f6;
+    --sidebar-primary: #f4f4f6;
+    --sidebar-primary-foreground: #141416;
+    --sidebar-accent: #1c1c1f;
+    --sidebar-accent-foreground: #f4f4f6;
+    --sidebar-border: #26262a;
+    --sidebar-ring: #6c6c74;
 }
 
 @layer base {
@@ -138,6 +171,15 @@
     html {
         @apply font-sans;
     }
+}
+
+/*
+ * antd 会注入 `:where(.css-xxx) a { color: var(--ant-color-link) }`，它位于未分层样式里，
+ * 优先级高于 @layer base，会盖掉 Tailwind 的 text-* 工具类，导致暗色下导航文字仍是深色。
+ * 所以这条覆盖也必须写在 layer 之外，并让链接默认继承自身文字色。
+ */
+a {
+    color: inherit;
 }
 
 @layer utilities {
@@ -183,7 +225,7 @@
         border: 1px solid transparent;
         border-radius: 6px;
         padding: 5px 10px;
-        color: #57534e;
+        color: var(--fg-muted);
         font-size: 14px;
         line-height: 1;
         transition:
@@ -194,36 +236,16 @@
     }
 
     .prompt-filter-tag.ant-tag-checkable:hover {
-        background: rgba(28, 25, 23, 0.06);
-        color: #1c1917;
+        background: var(--surface-hover);
+        color: var(--fg);
     }
 
     .prompt-filter-tag.ant-tag-checkable.is-active,
     .prompt-filter-tag.ant-tag-checkable-checked {
-        background: #111111;
-        border-color: #111111;
-        color: #ffffff;
+        background: var(--accent-solid);
+        border-color: var(--accent-solid);
+        color: var(--accent-solid-fg);
         font-weight: 600;
-    }
-
-    .dark .prompt-filter-tag.ant-tag-checkable {
-        color: #e7e5e4;
-    }
-
-    .dark .prompt-filter-tag.ant-tag-checkable:hover {
-        background: rgba(255, 255, 255, 0.1);
-        color: #ffffff;
-    }
-
-    .dark .prompt-filter-tag.ant-tag-checkable.is-active,
-    .dark .prompt-filter-tag.ant-tag-checkable-checked {
-        background: rgba(250, 250, 249, 0.96);
-        border-color: rgba(255, 255, 255, 0.88);
-        box-shadow:
-            0 0 0 1px rgba(255, 255, 255, 0.18),
-            0 6px 18px rgba(0, 0, 0, 0.22);
-        color: #0c0a09 !important;
-        font-weight: 700;
     }
 
     .thin-scrollbar {

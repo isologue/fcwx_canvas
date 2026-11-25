@@ -30,7 +30,7 @@ export function markUploadProcessing(id: string | undefined) {
 export async function uploadResourceFile(storageKey: string, blob: Blob, options: ResourceUploadOptions | undefined, uploadId: string | undefined) {
     const update = useUploadStore.getState().update;
     if (uploadId) update(uploadId, { status: "uploading", bytes: blob.size });
-    const response = await axios.post<{ code?: number; msg?: string; data?: { url?: string } }>("/api/storage/files", blob, {
+    const response = await axios.post<{ code?: number; msg?: string; data?: { url?: string } }>("/go-api/storage/files", blob, {
         adapter: "xhr",
         headers: {
             "content-type": "application/octet-stream",

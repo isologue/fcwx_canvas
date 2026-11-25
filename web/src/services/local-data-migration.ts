@@ -39,10 +39,10 @@ export async function migrateLocalDataToServer(user: LocalUser): Promise<Migrati
     ]);
     // 只查询确实有本地数据需要迁移的类型，避免登录被整份服务端历史阻塞。
     const [serverProjects, serverAssets, serverImageLogs, serverVideoLogs] = await Promise.all([
-        localProjects.length ? readRemoteArray<unknown>("/api/user/projects", "projects") : [],
-        localAssets.length ? readRemoteArray<Asset>("/api/user/assets", "assets") : [],
-        localImageLogs.length ? readRemoteArray<StoredLog>("/api/user/logs/image", "logs") : [],
-        localVideoLogs.length ? readRemoteArray<StoredLog>("/api/user/logs/video", "logs") : [],
+        localProjects.length ? readRemoteArray<unknown>("/go-api/user/projects", "projects") : [],
+        localAssets.length ? readRemoteArray<Asset>("/go-api/user/assets", "assets") : [],
+        localImageLogs.length ? readRemoteArray<StoredLog>("/go-api/user/logs/image", "logs") : [],
+        localVideoLogs.length ? readRemoteArray<StoredLog>("/go-api/user/logs/video", "logs") : [],
     ]);
 
     const nextProjects = !serverProjects.length && localProjects.length ? sanitizeProjects(localProjects) : [];
@@ -75,9 +75,9 @@ export async function migrateLocalDataToServer(user: LocalUser): Promise<Migrati
     const uploadedFiles = await uploadLegacyFiles(imageKeys, mediaKeys);
     const writeResults = await Promise.all([
         nextProjects.length ? writeRemoteProjects(nextProjects) : Promise.resolve(true),
-        nextAssets.length ? writeRemoteArray("/api/user/assets", "assets", nextAssets) : Promise.resolve(true),
-        nextImageLogs.length ? writeRemoteArray("/api/user/logs/image", "logs", nextImageLogs) : Promise.resolve(true),
-        nextVideoLogs.length ? writeRemoteArray("/api/user/logs/video", "logs", nextVideoLogs) : Promise.resolve(true),
+        nextAssets.length ? writeRemoteArray("/go-api/user/assets", "assets", nextAssets) : Promise.resolve(true),
+        nextImageLogs.length ? writeRemoteArray("/go-api/user/logs/image", "logs", nextImageLogs) : Promise.resolve(true),
+        nextVideoLogs.length ? writeRemoteArray("/go-api/user/logs/video", "logs", nextVideoLogs) : Promise.resolve(true),
     ]);
 
     if (uploadedFiles.success && writeResults.every(Boolean)) window.localStorage.setItem(marker, "1");
@@ -120,7 +120,7 @@ async function writeRemoteArray(url: string, field: string, value: unknown[]) {
 }
 
 async function writeRemoteProjects(projects: CanvasProject[]) {
-    const results = await Promise.all(projects.map((project) => fetch("/api/user/projects", {
+    const results = await Promise.all(projects.map((project) => fetch("/go-api/user/projects", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ project }),

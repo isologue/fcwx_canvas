@@ -1,63 +1,48 @@
-export type CanvasColorTheme = "light" | "dark";
+import { canvasPalette, palette, type ThemeName } from "@/lib/design-tokens";
+
+export type CanvasColorTheme = ThemeName;
 export type CanvasBackgroundMode = "dots" | "lines" | "blank";
 
+/**
+ * 画布主题 —— 色值来自 lib/design-tokens.ts 的 canvasPalette / palette。
+ * 极简白与暗夜黑是同一套版式的两次渲染，不要在这里加分支色。
+ */
+function build(theme: ThemeName) {
+    const c = canvasPalette[theme];
+    const p = palette[theme];
+    return {
+        canvas: {
+            background: c.bg,
+            dot: c.dot,
+            line: c.line,
+            selectionStroke: c.selectionStroke,
+            selectionFill: c.selectionFill,
+        },
+        node: {
+            label: c.nodeLabel,
+            fill: c.nodeFill,
+            panel: c.panel,
+            stroke: c.nodeStroke,
+            activeStroke: c.nodeActive,
+            placeholder: p.fgFaint,
+            text: p.fg,
+            muted: p.fgMuted,
+            faint: p.fgFaint,
+        },
+        toolbar: {
+            panel: theme === "dark" ? "rgba(20,20,22,.92)" : "rgba(255,255,255,.92)",
+            border: p.line,
+            item: p.fgMuted,
+            itemHover: p.surfaceHover,
+            activeBg: p.subtle,
+            activeText: p.fg,
+        },
+    };
+}
+
 export const canvasThemes = {
-    light: {
-        canvas: {
-            background: "#f4f2ed",
-            dot: "rgba(68,64,60,.28)",
-            line: "rgba(68,64,60,.12)",
-            selectionStroke: "#1c1917",
-            selectionFill: "rgba(28,25,23,.06)",
-        },
-        node: {
-            label: "#57534e",
-            fill: "#e7e5df",
-            panel: "#fbfaf7",
-            stroke: "#d6d3ca",
-            activeStroke: "#1c1917",
-            placeholder: "#8a8479",
-            text: "#292524",
-            muted: "#78716c",
-            faint: "#a8a29e",
-        },
-        toolbar: {
-            panel: "rgba(251,250,247,.96)",
-            border: "#d6d3ca",
-            item: "#57534e",
-            itemHover: "#e7e5df",
-            activeBg: "#e7e5df",
-            activeText: "#292524",
-        },
-    },
-    dark: {
-        canvas: {
-            background: "#181715",
-            dot: "rgba(245,245,244,.24)",
-            line: "rgba(245,245,244,.10)",
-            selectionStroke: "#fafaf9",
-            selectionFill: "rgba(250,250,249,.10)",
-        },
-        node: {
-            label: "#d6d3d1",
-            fill: "#292524",
-            panel: "#1f1d1a",
-            stroke: "#44403c",
-            activeStroke: "#fafaf9",
-            placeholder: "#a8a29e",
-            text: "#f5f5f4",
-            muted: "#d6d3d1",
-            faint: "#78716c",
-        },
-        toolbar: {
-            panel: "rgba(31,29,26,.96)",
-            border: "#44403c",
-            item: "#d6d3d1",
-            itemHover: "#292524",
-            activeBg: "#3a3631",
-            activeText: "#f5f5f4",
-        },
-    },
+    light: build("light"),
+    dark: build("dark"),
 } as const;
 
 export type CanvasTheme = (typeof canvasThemes)[CanvasColorTheme];

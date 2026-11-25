@@ -15,6 +15,7 @@ export type SessionUser = {
 
 export type DbUser = SessionUser & {
     passwordHash: string;
+    creditBalance?: number;
 };
 
 function secret() {
@@ -112,7 +113,7 @@ export async function createAdminUserIfMissing() {
     );
 }
 
-type UserRow = { id: string; username: string; display_name: string; avatar_url: string; role: "admin" | "user"; password_hash: string };
+type UserRow = { id: string; username: string; display_name: string; avatar_url: string; role: "admin" | "user"; password_hash: string; credit_balance: string | number | null };
 
 function mapUser(row?: UserRow | null): DbUser | null {
     if (!row) return null;
@@ -123,10 +124,12 @@ function mapUser(row?: UserRow | null): DbUser | null {
         avatarUrl: row.avatar_url,
         role: row.role,
         passwordHash: row.password_hash,
+        // pg 把 bigint 当字符串返回，这里统一转成数字给前端用。
+        creditBalance: Number(row.credit_balance ?? 0),
     };
 }
 
-const USER_COLUMNS = `id, username, display_name, avatar_url, role, password_hash`;
+const USER_COLUMNS = `id, username, display_name, avatar_url, role, password_hash, credit_balance`;
 
 export async function findUserByUsername(username: string) {
     await createAdminUserIfMissing();
@@ -242,5 +245,7 @@ export function publicUser(user: SessionUser | DbUser) {
         displayName: user.displayName,
         avatarUrl: user.avatarUrl,
         role: user.role,
+        // 管理后台的用户列表需要展示余额；普通会话里没有该字段时按 0 显示。
+        creditBalance: "creditBalance" in user ? user.creditBalance : 0,
     };
 }

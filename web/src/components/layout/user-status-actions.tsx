@@ -1,8 +1,8 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import { Keyboard, LogIn, LogOut, Puzzle, Settings2 } from "lucide-react";
-import { useState } from "react";
+import { Coins, Keyboard, LogIn, LogOut, Puzzle, Settings2 } from "lucide-react";
+import { useEffect, useState } from "react";
 import { App } from "antd";
 
 import { AboutModal } from "@/components/layout/about-modal";
@@ -32,12 +32,32 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const openConfigDialog = useSharedConfigGate();
     const canManageConfig = useConfigStore((state) => state.canManageConfig);
     const canvasTheme = canvasThemes[theme];
-    const naturalIconClass = "inline-flex size-7 shrink-0 items-center justify-center text-stone-600 transition hover:text-stone-950 dark:text-stone-300 dark:hover:text-white [&_svg]:size-4";
+    const [balance, setBalance] = useState<number | null>(null);
+    // 管理员不消耗点数，没必要展示余额。
+    const showBalance = Boolean(user) && user?.role !== "admin";
+
+    useEffect(() => {
+        if (!showBalance) {
+            setBalance(null);
+            return;
+        }
+        let cancelled = false;
+        void fetch("/go-api/credits/balance", { cache: "no-store" })
+            .then((res) => res.json() as Promise<{ code: number; data?: { balance?: number } }>)
+            .then((payload) => {
+                if (!cancelled && payload.code === 0) setBalance(payload.data?.balance ?? 0);
+            })
+            .catch(() => null);
+        return () => {
+            cancelled = true;
+        };
+    }, [showBalance, user?.id]);
+    const naturalIconClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted transition hover:bg-surface-hover hover:text-fg [&_svg]:size-4";
     const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
 
     const reloadSharedConfig = async () => {
         const shared = await fetch("/api/shared-config", { cache: "no-store" })
-            .then((res) => res.json() as Promise<{ data?: { config?: unknown; webdav?: unknown; canManage?: boolean; canManageUrl?: boolean; lockedBaseUrl?: string; lockedBaseUrls?: string[] } }>)
+            .then((res) => res.json() as Promise<{ data?: { config?: unknown; webdav?: unknown; canManage?: boolean; canManageUrl?: boolean } }>)
             .catch(() => null);
         if (shared?.data?.config && shared.data.webdav) {
             useConfigStore.getState().replaceSharedConfig({
@@ -45,8 +65,6 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                 webdav: shared.data.webdav as never,
                 canManage: Boolean(shared.data.canManage),
                 canManageUrl: Boolean(shared.data.canManageUrl),
-                lockedBaseUrl: shared.data.lockedBaseUrl,
-                lockedBaseUrls: shared.data.lockedBaseUrls,
             });
         }
     };
@@ -54,7 +72,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const logout = async () => {
         // 先把待保存的画布刷到服务端（此时 cookie 仍在），再清 cookie，避免丢掉最后一笔编辑。
         await flushPendingUserData();
-        await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
+        await fetch("/go-api/auth/logout", { method: "POST" }).catch(() => null);
         clearSession();
         await reloadUserScopedData();
         await reloadSharedConfig();
@@ -64,6 +82,16 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     return (
         <>
             <div className="inline-flex shrink-0 items-center gap-1">
+                {showBalance && balance !== null ? (
+                    <span
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 text-xs tabular-nums text-fg-muted"
+                        style={iconStyle}
+                        title="剩余点数"
+                    >
+                        <Coins className="size-3.5" />
+                        {balance}
+                    </span>
+                ) : null}
                 {onOpenPlugins ? (
                     <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenPlugins} aria-label="节点插件" title="节点插件">
                         <Puzzle className="size-4" />

@@ -28,12 +28,12 @@ type SaveState = { timer: ReturnType<typeof setTimeout> | null; queued: CanvasPr
 const saveStates = new Map<string, SaveState>();
 
 export async function fetchCanvasProjects() {
-    const payload = await apiRequest<ApiPayload<{ projects: CanvasProjectSummary[] }>>("/api/user/projects");
+    const payload = await apiRequest<ApiPayload<{ projects: CanvasProjectSummary[] }>>("/go-api/user/projects");
     return payload.data?.projects || [];
 }
 
 export async function fetchCanvasProject(id: string) {
-    const payload = await apiRequest<ApiPayload<{ project: CanvasProject }>>(`/api/user/projects/${encodeURIComponent(id)}`);
+    const payload = await apiRequest<ApiPayload<{ project: CanvasProject }>>(`/go-api/user/projects/${encodeURIComponent(id)}`);
     if (!payload.data?.project) throw new Error(payload.msg || "画布不存在");
     return payload.data.project;
 }
@@ -44,20 +44,20 @@ export async function fetchAllCanvasProjects() {
 }
 
 export async function createCanvasProject(project: CanvasProject) {
-    const payload = await apiRequest<ApiPayload<{ project: CanvasProject }>>("/api/user/projects", { method: "POST", body: JSON.stringify({ project: sanitizeCanvasProject(project) }) });
+    const payload = await apiRequest<ApiPayload<{ project: CanvasProject }>>("/go-api/user/projects", { method: "POST", body: JSON.stringify({ project: sanitizeCanvasProject(project) }) });
     if (!payload.data?.project) throw new Error(payload.msg || "创建画布失败");
     return payload.data.project;
 }
 
 export async function renameCanvasProject(id: string, title: string) {
-    const payload = await apiRequest<ApiPayload<{ project: CanvasProjectSummary }>>(`/api/user/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ title }) });
+    const payload = await apiRequest<ApiPayload<{ project: CanvasProjectSummary }>>(`/go-api/user/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ title }) });
     if (!payload.data?.project) throw new Error(payload.msg || "重命名失败");
     return payload.data.project;
 }
 
 export async function deleteCanvasProjects(ids: string[]) {
     await Promise.all(ids.map((id) => flushCanvasProjectSaves(id)));
-    await apiRequest("/api/user/projects", { method: "DELETE", body: JSON.stringify({ ids }) });
+    await apiRequest("/go-api/user/projects", { method: "DELETE", body: JSON.stringify({ ids }) });
     ids.forEach((id) => saveStates.delete(id));
 }
 
@@ -94,7 +94,7 @@ function runSave(id: string, state: SaveState) {
     const project = state.queued;
     let failed = false;
     state.queued = null;
-    state.active = apiRequest(`/api/user/projects/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ project }) })
+    state.active = apiRequest(`/go-api/user/projects/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ project }) })
         .then(() => undefined)
         .catch((error) => {
             failed = true;

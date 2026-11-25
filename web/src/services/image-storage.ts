@@ -60,7 +60,7 @@ export async function uploadImage(input: string | Blob, options?: ResourceUpload
 }
 
 async function importImageFromServer(url: string, options?: ResourceUploadOptions): Promise<UploadedImage> {
-    const response = await fetch("/api/storage/images/import", {
+    const response = await fetch("/go-api/storage/images/import", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url, title: options?.title, source: options?.source, metadata: options?.metadata }),
@@ -116,7 +116,7 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
 
 export async function ensurePublicImageUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
     if (image.storageKey) {
-        const response = await fetch("/api/storage/images/public-url", {
+        const response = await fetch("/go-api/storage/files/public-url", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ storageKey: image.storageKey }),
@@ -208,7 +208,7 @@ async function uploadFile(storageKey: string, blob: Blob, options: ResourceUploa
 }
 
 async function downloadFile(storageKey: string) {
-    const response = await fetch(`/api/storage/files/${encodeURIComponent(storageKey)}`, { cache: "no-store" }).catch(() => null);
+    const response = await fetch(`/go-api/storage/files/${encodeURIComponent(storageKey)}`, { cache: "no-store" }).catch(() => null);
     if (!response || !response.ok) return null;
     return response.blob();
 }

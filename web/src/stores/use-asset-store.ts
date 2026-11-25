@@ -62,7 +62,7 @@ const assetStorage: PersistStorage<AssetStore> = {
     getItem: async () => {
         if (typeof window === "undefined") return null;
         try {
-            const payload = (await fetch("/api/user/assets", { cache: "no-store" }).then((res) => (res.ok ? res.json() : null))) as { data?: { assets?: Asset[] } } | null;
+            const payload = (await fetch("/go-api/user/assets", { cache: "no-store" }).then((res) => (res.ok ? res.json() : null))) as { data?: { assets?: Asset[] } } | null;
             const assets = await Promise.all(((payload?.data?.assets || []) as Asset[]).map(hydrateAsset));
             return { state: { assets }, version: 0 } as StorageValue<AssetStore>;
         } catch {
@@ -72,14 +72,14 @@ const assetStorage: PersistStorage<AssetStore> = {
     setItem: async (_name, value) => {
         if (assetPersistSuspended) return;
         const assets = ((value.state as StorageValue<AssetStore>["state"]).assets || []) as Asset[];
-        await fetch("/api/user/assets", {
+        await fetch("/go-api/user/assets", {
             method: "PUT",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ assets: assets.map(serializeAsset) }),
         }).catch(() => null);
     },
     removeItem: async () => {
-        await fetch("/api/user/assets", {
+        await fetch("/go-api/user/assets", {
             method: "PUT",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ assets: [] }),

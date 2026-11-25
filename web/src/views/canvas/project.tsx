@@ -799,6 +799,14 @@ function InfiniteCanvasPage() {
             setBackgroundMode(project.backgroundMode);
             setShowImageInfo(project.showImageInfo || false);
             setViewport(project.viewport);
+            /*
+             * 只有全新建的空画布才在容器尺寸就绪后自动居中。
+             * 已有节点或保存过视口的项目必须沿用上次的视口，否则下面的
+             * updateSize 会用居中默认值把它覆盖掉，重新打开画布就跳回原位。
+             */
+            if (project.nodes.length > 0 || project.viewport.x !== 0 || project.viewport.y !== 0 || project.viewport.k !== 1) {
+                didInitialCenterRef.current = true;
+            }
             historyRef.current = { past: [], future: [] };
             if (historyCommitTimerRef.current) {
                 clearTimeout(historyCommitTimerRef.current);

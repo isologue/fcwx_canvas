@@ -9,8 +9,8 @@ export default function ConfigPage() {
         <main className="h-full overflow-y-auto bg-background">
             <div className="mx-auto max-w-6xl px-6 py-6">
                 <div className="mb-5">
-                    <h1 className="text-xl font-semibold text-stone-950 dark:text-stone-100">{t("config.title")}</h1>
-                    <p className="mt-1 text-sm text-stone-500">{t("config.description")}</p>
+                    <h1 className="text-xl font-semibold text-fg">{t("config.title")}</h1>
+                    <p className="mt-1 text-sm text-fg-muted">{t("config.description")}</p>
                 </div>
                 <AppConfigPanel />
             </div>

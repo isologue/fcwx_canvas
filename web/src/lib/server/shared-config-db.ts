@@ -41,8 +41,6 @@ const defaultConfig = {
     videoMode: "reference",
     nodeRegenerateBehavior: "overwrite",
     autoFocusOnSelect: false,
-    proxyEnabled: false,
-    proxyUrl: "http://127.0.0.1:23210",
     systemPrompt: "",
     models: ["default::gpt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
     imageModels: ["default::gpt-image-2"],
@@ -156,7 +154,6 @@ export async function writeSharedConfig(record: SharedConfigRecord) {
 // 全局配置是渠道 URL/key 的唯一权威来源；普通用户各存一份自己的配置，
 // 但渠道的 baseUrl/apiKey 始终被服务端用全局值回填，普通用户改不了（只能走超管配的中转）。
 
-type ChannelLike = { id?: unknown; baseUrl?: unknown; apiKey?: unknown; [key: string]: unknown };
 
 async function ensureUserConfigSchema() {
     const db = pool();
@@ -171,39 +168,15 @@ async function ensureUserConfigSchema() {
     await db.query(`ALTER TABLE user_configs ADD COLUMN IF NOT EXISTS webdav_json JSONB NOT NULL DEFAULT '{}'::jsonb`);
 }
 
-// 普通用户渠道 baseUrl 的默认/锁定值，可用 env 配置。
- export function lockedChannelBaseUrls(): string[] {
-     const raw = process.env.LOCKED_CHANNEL_BASE_URLS?.trim() || process.env.LOCKED_CHANNEL_BASE_URL?.trim() || process.env.NEXT_PUBLIC_LOCKED_CHANNEL_BASE_URLS?.trim() || process.env.NEXT_PUBLIC_LOCKED_CHANNEL_BASE_URL?.trim() || "https://moai.wiki";
-     return raw.split(",").map((s) => s.trim()).filter(Boolean);
- }
- 
- // 向后兼容：取第一个锁定 URL，或 https://moai.wiki
- export function lockedChannelBaseUrl() {
-     return lockedChannelBaseUrls()[0] || "https://moai.wiki";
- }
-
-// 普通用户所有渠道的 baseUrl 一律强制成锁定的中转地址；apiKey/模型等归用户自己。
-// 只锁 URL，绝不读取或下发全局的 key（普通用户看不到 admin 的任何配置）。
- function enforceLockedBaseUrl(userConfig: Record<string, unknown>) {
-     const lockedUrls = lockedChannelBaseUrls();
-     const defaultLocked = lockedUrls[0] || "https://moai.wiki";
-     const userChannels = Array.isArray(userConfig.channels) ? (userConfig.channels as ChannelLike[]) : [];
-     const mergedChannels = userChannels.map((channel) => ({
-         ...channel,
-         baseUrl: lockedUrls.includes(channel.baseUrl as string) ? channel.baseUrl : defaultLocked,
-     }));
-     const result: Record<string, unknown> = { ...userConfig, channels: mergedChannels };
-     result.baseUrl = defaultLocked;
-     return result;
- }
-
-// 普通用户首次进来的空白配置：一个渠道（URL 锁定、key 空、无模型），其余取代码默认。
-// 绝不包含 admin 全局配置的任何内容。
+// 普通用户首次进来的空白配置：渠道与密钥一律为空，由服务端的托管渠道回填，
+// 其余偏好取代码默认值。绝不包含 admin 全局配置的任何内容。
  function emptyUserConfig(): Record<string, unknown> {
-     const locked = lockedChannelBaseUrls()[0] || "https://moai.wiki";
      return {
         ...defaultConfig,
-        channels: [{ id: "default", name: "默认渠道", baseUrl: locked, apiKey: "", apiFormat: "openai", imageResponseFormat: "url", referenceImageRequestFormat: "json", models: [] }],
+        // 渠道、密钥、模型清单都来自 channels 表，这里不造默认渠道。
+        channels: [],
+        baseUrl: "",
+        apiKey: "",
         model: "",
         imageModel: "",
         videoModel: "",
@@ -230,7 +203,7 @@ export async function readUserConfig(userId: string): Promise<SharedConfigRecord
     // 存过就用自己的；没存过给空白默认（绝不用全局配置当模板，避免泄露 admin 的渠道/key）。
     const base = row?.config_json ? mergeStoredConfig(row.config_json) : emptyUserConfig();
     return {
-        config: enforceLockedBaseUrl(base),
+        config: base,
         webdav: { ...defaultWebdavConfig, ...(row?.webdav_json || {}) },
     };
 }
@@ -239,8 +212,8 @@ export async function writeUserConfig(userId: string, config: Record<string, unk
     await ensureSchema();
     await ensureUserConfigSchema();
     const db = pool();
-    // 保存前强制把所有渠道 baseUrl 锁成中转地址，丢弃用户对 URL 的任何改动（绕过前端也无效）。WebDAV 仅由超级管理员维护。
-    const safeConfig = enforceLockedBaseUrl(config);
+    // 渠道由服务端托管，用户配置里只保留偏好与模型选择。WebDAV 仅由超级管理员维护。
+    const safeConfig = config;
     const safeWebdav = defaultWebdavConfig;
     await db.query(
         `

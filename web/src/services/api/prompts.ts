@@ -1,6 +1,6 @@
 import type { RawPrompt } from "./prompt-source-runtime";
 import type { PromptSource } from "./prompt-source-presets";
-import type { PromptSourceSchedule, PromptSourceStatus } from "@/lib/server/prompt-source-db";
+import type { PromptSourceSchedule, PromptSourceStatus } from "./prompt-source-presets";
 
 export type Prompt = RawPrompt & {
     sourceId: string;
@@ -28,50 +28,50 @@ export async function fetchPrompts({ keyword = "", tag = [], category = ALL_PROM
     if (keyword.trim()) params.set("keyword", keyword.trim());
     if (category && category !== ALL_PROMPTS_OPTION && category !== "all") params.set("category", category);
     tag.filter((value) => value && value !== ALL_PROMPTS_OPTION && value !== "all").forEach((value) => params.append("tag", value));
-    return api<PromptListResponse>(`/api/prompts?${params}`);
+    return api<PromptListResponse>(`/go-api/prompts?${params}`);
 }
 
 export async function fetchSourcePrompts(sourceId: string): Promise<Prompt[]> {
     const params = new URLSearchParams({ sourceId, page: "1", pageSize: "1000" });
-    return (await api<PromptListResponse>(`/api/prompts?${params}`)).items;
+    return (await api<PromptListResponse>(`/go-api/prompts?${params}`)).items;
 }
 
 export function fetchPublicPromptSources() {
-    return api<{ sources: Array<{ id: string; name: string }> }>("/api/prompts/sources");
+    return api<{ sources: Array<{ id: string; name: string }> }>("/go-api/prompts/sources");
 }
 export function fetchPromptSourceSettings() {
-    return api<PromptSourceSettings>("/api/admin/prompt-sources");
+    return api<PromptSourceSettings>("/go-api/admin/prompt-sources");
 }
 
 export async function savePromptSource(source: PromptSource) {
-    return api<{ source: PromptSource }>("/api/admin/prompt-sources", { method: "PUT", body: JSON.stringify({ source }) });
+    return api<{ source: PromptSource }>("/go-api/admin/prompt-sources", { method: "PUT", body: JSON.stringify({ source }) });
 }
 
 export function replacePromptSourceSettings(settings: Pick<PromptSourceSettings, "sources" | "schedule">) {
-    return api<PromptSourceSettings>("/api/admin/prompt-sources", { method: "POST", body: JSON.stringify({ settings }) });
+    return api<PromptSourceSettings>("/go-api/admin/prompt-sources", { method: "POST", body: JSON.stringify({ settings }) });
 }
 export function togglePromptSource(id: string, enabled: boolean) {
-    return api<PromptSourceSettings>("/api/admin/prompt-sources", { method: "PATCH", body: JSON.stringify({ id, enabled }) });
+    return api<PromptSourceSettings>("/go-api/admin/prompt-sources", { method: "PATCH", body: JSON.stringify({ id, enabled }) });
 }
 
 export function updatePromptSourceSchedule(intervalMinutes: number) {
-    return api<PromptSourceSettings>("/api/admin/prompt-sources", { method: "PATCH", body: JSON.stringify({ intervalMinutes }) });
+    return api<PromptSourceSettings>("/go-api/admin/prompt-sources", { method: "PATCH", body: JSON.stringify({ intervalMinutes }) });
 }
 
 export function deletePromptSource(id: string) {
-    return api<void>(`/api/admin/prompt-sources/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return api<void>(`/go-api/admin/prompt-sources/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function refreshSource(sourceId: string) {
-    return api<PromptSourceRefreshResult>(`/api/admin/prompt-sources/${encodeURIComponent(sourceId)}/sync`, { method: "POST" });
+    return api<PromptSourceRefreshResult>(`/go-api/admin/prompt-sources/${encodeURIComponent(sourceId)}/sync`, { method: "POST" });
 }
 
 export function refreshAllSources() {
-    return api<PromptSourceRefreshSummary>("/api/admin/prompt-sources/sync-all", { method: "POST" });
+    return api<PromptSourceRefreshSummary>("/go-api/admin/prompt-sources/sync-all", { method: "POST" });
 }
 
 export function refreshDueSources() {
-    return api<PromptSourceRefreshSummary>("/api/admin/prompt-sources/sync-due", { method: "POST" });
+    return api<PromptSourceRefreshSummary>("/go-api/admin/prompt-sources/sync-due", { method: "POST" });
 }
 
 export function formatPromptDate(value: string, locale?: string) {

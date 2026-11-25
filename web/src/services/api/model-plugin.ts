@@ -1,5 +1,5 @@
 import i18n from "@/i18n";
-import { buildAiProxyUrl } from "@/stores/use-config-store";
+import { buildAiProxyUrl, MANAGED_KEY_PLACEHOLDER, proxyChannelId } from "@/stores/use-config-store";
 import axios, { type AxiosRequestConfig } from "axios";
 
 import { buildApiUrl, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
@@ -42,8 +42,9 @@ function pluginHeaders(extra?: Record<string, string>, hasJsonBody = false): Rec
 }
 
 function pluginUrl(config: AiConfig, path: string) {
-    if (/^https?:/i.test(path)) return buildAiProxyUrl(path);
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`));
+    const channelId = proxyChannelId(config);
+    if (/^https?:/i.test(path)) return buildAiProxyUrl(path, channelId);
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path.startsWith("/") ? path : `/${path}`), channelId);
 }
 
 function createPluginHttp(config: AiConfig, options?: RequestOptions): PluginHttp {
@@ -117,8 +118,15 @@ function createPoll(signal?: AbortSignal) {
  */
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
     const { config } = args;
-    const http = createPluginHttp(config, { signal: args.signal });
-    const request = createPluginRequest(config, { signal: args.signal });
+    /*
+     * 托管密钥模式下，脚本拿到的 apiKey 只是占位符。
+     * 脚本照常写 Authorization: Bearer ${apiKey}，浏览器发出去的也是占位符，
+     * Go 代理在转发到上游前才会替换成数据库里的真实密钥。
+     * 这样无需改动任何已有脚本，密钥也不会进入浏览器内存。
+     */
+    const scriptApiKey = config.managedKey ? MANAGED_KEY_PLACEHOLDER : config.apiKey;
+    const http = createPluginHttp({ ...config, apiKey: scriptApiKey }, { signal: args.signal });
+    const request = createPluginRequest({ ...config, apiKey: scriptApiKey }, { signal: args.signal });
     const poll = createPoll(args.signal);
     const runner = new Function(
         "prompt",
@@ -150,7 +158,7 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
             args.params || {},
             config.model,
             config.baseUrl,
-            config.apiKey,
+            scriptApiKey,
             config.systemPrompt || "",
             config.reasoningEffort,
             http,

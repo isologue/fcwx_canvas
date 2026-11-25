@@ -66,7 +66,7 @@ export default function AdminAiLogsPage() {
             if (kind) query.set("kind", kind);
             if (status) query.set("status", status);
             if (keyword.trim()) query.set("keyword", keyword.trim());
-            const payload = (await fetch(`/api/admin/ai-logs?${query.toString()}`, { cache: "no-store" }).then((res) => res.json())) as {
+            const payload = (await fetch(`/go-api/admin/ai-logs?${query.toString()}`, { cache: "no-store" }).then((res) => res.json())) as {
                 code: number;
                 msg?: string;
                 data?: { logs?: AiCallLog[]; total?: number };
@@ -95,7 +95,7 @@ export default function AdminAiLogsPage() {
             width: 90,
             render: (value: AiCallKind, log: AiCallLog) => <Tag color={KIND_META[value].color}>{callKindLabel(log)}</Tag>,
         },
-        { title: "模型", dataIndex: "model", key: "model", ellipsis: true, render: (value: string) => value || <span className="text-stone-400">—</span> },
+        { title: "模型", dataIndex: "model", key: "model", ellipsis: true, render: (value: string) => value || <span className="text-fg-faint">—</span> },
         {
             title: "状态",
             dataIndex: "status",
@@ -131,13 +131,13 @@ export default function AdminAiLogsPage() {
 
     return (
         <AdminRequired>
-            <main className="h-full overflow-auto bg-background text-stone-950 dark:text-stone-100">
+            <main className="h-full overflow-auto bg-background text-fg">
                 <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-10">
-                    <div className="flex flex-wrap items-end justify-between gap-4 border-b border-stone-200 pb-6 dark:border-stone-800">
+                    <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-6">
                         <div>
-                            <div className="text-xs text-stone-500">超级管理员</div>
+                            <div className="text-xs text-fg-muted">超级管理员</div>
                             <h1 className="mt-3 text-3xl font-semibold">AI 调用日志</h1>
-                            <p className="mt-2 text-sm text-stone-500">查看所有用户的 AI 生成调用记录，方便管理与排查。</p>
+                            <p className="mt-2 text-sm text-fg-muted">查看所有用户的 AI 生成调用记录，方便管理与排查。</p>
                         </div>
                     </div>
 
@@ -217,7 +217,7 @@ export default function AdminAiLogsPage() {
                             <DetailBlock label="请求参数" value={detail.requestParams} />
                             <DetailBlock label="返回结果" value={detail.responseResult} />
                             {detail.requestParams === null && detail.responseResult === null ? (
-                                <div className="rounded-lg border border-dashed border-stone-200 px-3 py-3 text-xs text-stone-500 dark:border-stone-800">
+                                <div className="rounded-lg border border-dashed border-line px-3 py-3 text-xs text-fg-muted">
                                     该记录没有请求参数和返回结果（可能是早期记录，或该次调用未上报）。
                                 </div>
                             ) : null}
@@ -238,7 +238,7 @@ function ImageRequestSettings({ requestParams }: { requestParams: unknown }) {
     const aspectRatio = nestedParams.aspectRatio ?? params.aspectRatio ?? imageConfig.aspectRatio ?? imageRatioFromSize(size);
     return (
         <div className="flex flex-col gap-2">
-            <div className="text-stone-500">生图配置</div>
+            <div className="text-fg-muted">生图配置</div>
             <DetailRow label="尺寸" value={displayRequestParam(size)} />
             <DetailRow label="宽高比" value={displayRequestParam(aspectRatio)} />
             <DetailRow label="质量" value={displayRequestParam(quality)} />
@@ -274,7 +274,7 @@ function displayRequestParam(value: unknown) {
 function DetailRow({ label, value }: { label: string; value: string }) {
     return (
         <div className="flex gap-3">
-            <div className="w-20 shrink-0 text-stone-500">{label}</div>
+            <div className="w-20 shrink-0 text-fg-muted">{label}</div>
             <div className="min-w-0 break-words">{value}</div>
         </div>
     );
@@ -289,14 +289,14 @@ function DetailBlock({ label, value }: { label: string; value: unknown }) {
     return (
         <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-3">
-                <div className="text-stone-500">{label}</div>
+                <div className="text-fg-muted">{label}</div>
                 {canExpand ? (
                     <Button type="text" size="small" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => setExpanded((current) => !current)}>
                         {expanded ? "收起" : "展开全部"}
                     </Button>
                 ) : null}
             </div>
-            <pre className={`${expanded ? "max-h-[65vh]" : "max-h-64"} overflow-auto whitespace-pre-wrap break-all rounded-lg bg-stone-100 p-3 text-xs dark:bg-stone-800`}>{displayed}</pre>
+            <pre className={`${expanded ? "max-h-[65vh]" : "max-h-64"} overflow-auto whitespace-pre-wrap break-all rounded-lg bg-subtle p-3 text-xs-hover`}>{displayed}</pre>
         </div>
     );
 }
@@ -313,13 +313,13 @@ function MediaPreview({ userId, kind, result }: { userId: string; kind: AiCallKi
     const keys = extractStorageKeys(result);
     if (!keys.length) {
         if (kind === "audio") {
-            return <div className="rounded-lg border border-dashed border-stone-200 px-3 py-2 text-xs text-stone-500 dark:border-stone-800">音频调用未记录可回放文件，仅有下方元信息。</div>;
+            return <div className="rounded-lg border border-dashed border-line px-3 py-2 text-xs text-fg-muted">音频调用未记录可回放文件，仅有下方元信息。</div>;
         }
         return null;
     }
     return (
         <div className="flex flex-col gap-2">
-            <div className="text-stone-500">生成结果预览</div>
+            <div className="text-fg-muted">生成结果预览</div>
             <div className="flex flex-wrap gap-3">
                 {keys.map((key) => (
                     <MediaItem key={key} userId={userId} storageKey={key} kind={kind} />
@@ -338,7 +338,7 @@ function MediaItem({ userId, storageKey, kind }: { userId: string; storageKey: s
         let objectUrl = "";
         void (async () => {
             try {
-                const res = await fetch(`/api/admin/storage?userId=${encodeURIComponent(userId)}&key=${encodeURIComponent(storageKey)}`, { cache: "no-store" });
+                const res = await fetch(`/go-api/admin/storage?userId=${encodeURIComponent(userId)}&key=${encodeURIComponent(storageKey)}`, { cache: "no-store" });
                 if (!res.ok) throw new Error("not found");
                 const blob = await res.blob();
                 if (revoked) return;
@@ -355,10 +355,10 @@ function MediaItem({ userId, storageKey, kind }: { userId: string; storageKey: s
     }, [userId, storageKey]);
 
     if (failed) {
-        return <div className="flex h-24 w-24 items-center justify-center rounded-lg border border-dashed border-stone-200 text-center text-xs text-stone-400 dark:border-stone-800">文件已删除</div>;
+        return <div className="flex h-24 w-24 items-center justify-center rounded-lg border border-dashed border-line text-center text-xs text-fg-faint">文件已删除</div>;
     }
     if (!url) {
-        return <div className="flex h-24 w-24 items-center justify-center rounded-lg bg-stone-100 text-xs text-stone-400 dark:bg-stone-800">加载中…</div>;
+        return <div className="flex h-24 w-24 items-center justify-center rounded-lg bg-subtle text-xs text-fg-faint">加载中…</div>;
     }
     if (kind === "video") {
         return <video src={url} controls className="max-h-64 max-w-full rounded-lg" />;
@@ -368,7 +368,7 @@ function MediaItem({ userId, storageKey, kind }: { userId: string; storageKey: s
     }
     return (
         <a href={url} target="_blank" rel="noreferrer">
-            <img src={url} alt="生成结果" className="max-h-48 rounded-lg border border-stone-200 object-contain dark:border-stone-800" />
+            <img src={url} alt="生成结果" className="max-h-48 rounded-lg border border-line object-contain" />
         </a>
     );
 }

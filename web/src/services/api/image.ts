@@ -2,7 +2,7 @@ import { assertModelAvailable } from "@/stores/use-config-store";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
 import axios from "axios";
 
-import { buildAiProxyUrl, buildApiUrl, inferModelApiFormat, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, inferModelApiFormat, modelOptionName, proxyChannelId, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
@@ -700,12 +700,12 @@ function withSystemPrompt(config: AiConfig, prompt: string) {
 }
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path));
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
 }
 
 async function requestImageTaskStatus(config: AiConfig, task: ImageGenerationTask, options?: RequestOptions) {
     if (task.pollUrl) {
-        return axios.get<unknown>(buildAiProxyUrl(task.pollUrl), {
+        return axios.get<unknown>(buildAiProxyUrl(task.pollUrl, proxyChannelId(config)), {
             headers: config.apiFormat === "gemini" ? geminiHeaders(config) : aiHeaders(config),
             signal: options?.signal,
         });
@@ -736,9 +736,9 @@ function imageTaskApiUrl(config: AiConfig, taskId: string) {
     const baseUrl = config.baseUrl.trim().replace(/\/+$/, "").replace(/\/(?:v1beta|v1)$/i, "");
     if (/^(?:v1beta\/)?operations\//i.test(taskId)) {
         const operation = taskId.replace(/^v1beta\//i, "");
-        return buildAiProxyUrl(`${baseUrl}/v1beta/${operation}`);
+        return buildAiProxyUrl(`${baseUrl}/v1beta/${operation}`, proxyChannelId(config));
     }
-    return buildAiProxyUrl(`${baseUrl}/v1/images/tasks/${encodeURIComponent(taskId)}`);
+    return buildAiProxyUrl(`${baseUrl}/v1/images/tasks/${encodeURIComponent(taskId)}`, proxyChannelId(config));
 }
 
 function aiHeaders(config: AiConfig, contentType?: string) {
@@ -797,10 +797,10 @@ function geminiModelName(model: string) {
     return model.trim().replace(/^models\//, "");
 }
 
-function geminiApiUrl(config: Pick<AiConfig, "baseUrl" | "model">, action?: "generateContent" | "streamGenerateContent", search = "") {
+function geminiApiUrl(config: Pick<AiConfig, "baseUrl" | "model" | "managedKey" | "channelId">, action?: "generateContent" | "streamGenerateContent", search = "") {
     const baseUrl = geminiBaseUrl(config);
     const targetUrl = action ? `${baseUrl}/models/${encodeURIComponent(geminiModelName(config.model))}:${action}${search}` : `${baseUrl}/models${search}`;
-    return buildAiProxyUrl(targetUrl);
+    return buildAiProxyUrl(targetUrl, proxyChannelId(config));
 }
 
 function geminiHeaders(config: Pick<AiConfig, "apiKey">) {
@@ -1469,7 +1469,7 @@ export async function requestToolResponse(config: AiConfig, messages: ResponseIn
     }, buildReferenceAssetLogParams({ images: countMessageReferenceImages(messages) }));
 }
 
-export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat">) {
+export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat" | "managedKey" | "channelId">) {
     try {
         if (config.apiFormat === "gemini") {
             const response = await axios.get<GeminiPayload>(geminiApiUrl({ ...defaultGeminiConfig, ...config }), { headers: geminiHeaders({ ...defaultGeminiConfig, ...config }) });
@@ -1479,7 +1479,7 @@ export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKe
                 .filter((id): id is string => Boolean(id))
                 .sort((a, b) => a.localeCompare(b));
         }
-        const response = await axios.get<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(buildAiProxyUrl(buildApiUrl(config.baseUrl, "/models")), {
+        const response = await axios.get<{ data?: Array<{ id?: string }>; error?: { message?: string } }>(buildAiProxyUrl(buildApiUrl(config.baseUrl, "/models"), proxyChannelId(config)), {
             headers: {
                 Authorization: `Bearer ${config.apiKey}`,
             },

@@ -12,11 +12,11 @@ export function AdminRequired({ children }: { children: ReactNode }) {
     return (
         <AuthRequired title="请先登录后继续使用">
             {!hydrated ? (
-                <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">正在加载...</main>
+                <main className="flex h-full items-center justify-center bg-background text-sm text-fg-muted">正在加载...</main>
             ) : user?.role === "admin" ? (
                 children
             ) : (
-                <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">只有超级管理员可以访问此页面。</main>
+                <main className="flex h-full items-center justify-center bg-background text-sm text-fg-muted">只有超级管理员可以访问此页面。</main>
             )}
         </AuthRequired>
     );

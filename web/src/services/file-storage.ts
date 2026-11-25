@@ -4,7 +4,6 @@ import { nanoid } from "nanoid";
 import { storageFileUrl } from "@/services/storage-url";
 import { markUploadProcessing, trackResourceUpload, uploadResourceFile, type ResourceUploadOptions } from "@/services/api/resource-upload";
 
-import { withLocalProxy } from "@/stores/use-config-store";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
@@ -31,7 +30,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", opt
 }
 
 async function importMediaFromServer(url: string, kind: "video" | "audio", options?: ResourceUploadOptions): Promise<UploadedFile> {
-    const response = await fetch(`/api/storage/${kind}s/import`, {
+    const response = await fetch(`/go-api/storage/${kind}s/import`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url, title: options?.title, source: options?.source }),
@@ -62,7 +61,7 @@ export async function ensurePublicMediaUrl(media: { storageKey?: string; url?: s
     if (media.storageKey) {
         const cached = publicUrls.get(media.storageKey);
         if (cached) return cached;
-        const response = await fetch("/api/storage/files/public-url", {
+        const response = await fetch("/go-api/storage/files/public-url", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ storageKey: media.storageKey }),
@@ -103,7 +102,7 @@ export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()
 }
 
 async function downloadFile(storageKey: string) {
-    const response = await fetch(`/api/storage/files/${encodeURIComponent(storageKey)}`, { cache: "no-store" }).catch(() => null);
+    const response = await fetch(`/go-api/storage/files/${encodeURIComponent(storageKey)}`, { cache: "no-store" }).catch(() => null);
     if (!response || !response.ok) return null;
     return response.blob();
 }

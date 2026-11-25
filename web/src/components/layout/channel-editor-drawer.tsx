@@ -33,7 +33,7 @@ const referenceImageRequestFormatOptions: Array<{ label: string; value: Referenc
 
 type ScriptTarget = { name: string; capability: ModelCapability; value: string };
 
-export function ChannelEditorDrawer({ open, channel, canManageUrl = true, lockedBaseUrlOptions = [], onSave, onClose }: { open: boolean; channel: ModelChannel | null; canManageUrl?: boolean; lockedBaseUrlOptions?: string[]; onSave: (channel: ModelChannel) => void; onClose: () => void }) {
+export function ChannelEditorDrawer({ open, channel, canManageUrl = true, onSave, onClose }: { open: boolean; channel: ModelChannel | null; canManageUrl?: boolean; onSave: (channel: ModelChannel) => void; onClose: () => void }) {
     const [draft, setDraft] = useState<ModelChannel | null>(channel);
     const [selectOpen, setSelectOpen] = useState(false);
     const [scriptTarget, setScriptTarget] = useState<ScriptTarget | null>(null);
@@ -89,7 +89,7 @@ export function ChannelEditorDrawer({ open, channel, canManageUrl = true, locked
     const removeModel = (name: string) => setModels(draft.models.filter((model) => model.name !== name));
 
     const save = () => {
-        onSave({ ...draft, name: draft.name.trim() || "未命名渠道", baseUrl: canManageUrl || lockedBaseUrlOptions.includes(draft.baseUrl) ? draft.baseUrl : lockedBaseUrlOptions[0] || draft.baseUrl, models: normalizeChannelModels(draft.models) });
+        onSave({ ...draft, name: draft.name.trim() || "未命名渠道", baseUrl: draft.baseUrl, models: normalizeChannelModels(draft.models) });
         onClose();
     };
 
@@ -120,7 +120,7 @@ export function ChannelEditorDrawer({ open, channel, canManageUrl = true, locked
                 </label>
                 <label className="block md:col-span-2">
                     <span className="mb-1 block text-sm font-medium">接口地址</span>
-                    {canManageUrl ? <Input value={draft.baseUrl} onChange={(event) => patch({ baseUrl: event.target.value })} placeholder="https://api.example.com" /> : <Select className="w-full" value={draft.baseUrl || lockedBaseUrlOptions[0]} options={lockedBaseUrlOptions.map((value) => ({ label: value, value }))} onChange={(baseUrl) => patch({ baseUrl })} />}
+                    <Input value={draft.baseUrl} disabled={!canManageUrl} onChange={(event) => patch({ baseUrl: event.target.value })} placeholder="https://api.example.com" />
                 </label>
                 <label className="block md:col-span-2">
                     <span className="mb-1 block text-sm font-medium">API Key</span>
@@ -129,33 +129,33 @@ export function ChannelEditorDrawer({ open, channel, canManageUrl = true, locked
                 <label className="block md:col-span-2">
                     <span className="mb-1 block text-sm font-medium">图片返回格式</span>
                     <Select className="w-full" value={draft.imageResponseFormat} options={imageResponseFormatOptions} onChange={(imageResponseFormat: ImageResponseFormat) => patch({ imageResponseFormat })} />
-                    <span className="mt-1 block text-xs text-stone-500">图片接口默认发送 response_format=url。</span>
+                    <span className="mt-1 block text-xs text-fg-muted">图片接口默认发送 response_format=url。</span>
                 </label>
-                {draft.apiFormat === "minimax" ? <label className="flex items-center justify-between gap-3 border-y border-stone-200 py-3 dark:border-stone-800 md:col-span-2">
+                {draft.apiFormat === "minimax" ? <label className="flex items-center justify-between gap-3 border-y border-line py-3 md:col-span-2">
                     <span className="text-sm font-medium">支持工作流（workflow_id）</span>
                     <Switch checked={draft.supportsWorkflowId} onChange={(supportsWorkflowId) => patch({ supportsWorkflowId })} />
                 </label> : null}
                 {draft.apiFormat === "openai" || draft.apiFormat === "minimax" || draft.apiFormat === "sd" ? <label className="block md:col-span-2">
                     <span className="mb-1 block text-sm font-medium">参考素材请求格式</span>
                     <Select className="w-full" value={draft.apiFormat === "sd" ? "json" : draft.referenceImageRequestFormat} options={draft.apiFormat === "sd" ? referenceImageRequestFormatOptions.filter((item) => item.value === "json") : referenceImageRequestFormatOptions} onChange={(referenceImageRequestFormat: ReferenceImageRequestFormat) => patch({ referenceImageRequestFormat })} />
-                    <span className="mt-1 block text-xs text-stone-500">{draft.apiFormat === "sd" ? "SD 视频协议仅支持 JSON；参考图片、视频和音频会转存为 WebDAV 公网 URL。" : "适用于 OpenAI 图生图、视频与 MiniMax 视频；JSON 模式会将参考图片、视频和音频转存为 WebDAV 公网 URL。"}</span>
+                    <span className="mt-1 block text-xs text-fg-muted">{draft.apiFormat === "sd" ? "SD 视频协议仅支持 JSON；参考图片、视频和音频会转存为 WebDAV 公网 URL。" : "适用于 OpenAI 图生图、视频与 MiniMax 视频；JSON 模式会将参考图片、视频和音频转存为 WebDAV 公网 URL。"}</span>
                 </label> : null}
             </div>
 
             <div className="mt-6 mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                     <div className="text-sm font-semibold">渠道模型</div>
-                    <div className="mt-0.5 text-xs text-stone-500">已选 {draft.models.length} 个；为每个模型指定能力并可自定义调用脚本。</div>
+                    <div className="mt-0.5 text-xs text-fg-muted">已选 {draft.models.length} 个；为每个模型指定能力并可自定义调用脚本。</div>
                 </div>
                 <Button type="primary" icon={<ListPlus className="size-4" />} onClick={() => setSelectOpen(true)}>
                     选择模型
                 </Button>
             </div>
 
-            <div className="space-y-2 rounded-lg border border-stone-200 p-2 dark:border-stone-800">
+            <div className="space-y-2 rounded-lg border border-line p-2">
                 {draft.models.length ? (
                     draft.models.map((model) => (
-                        <div key={model.name} className="flex flex-wrap items-center gap-3 rounded-md px-2 py-1.5 hover:bg-stone-50 dark:hover:bg-stone-900/40">
+                        <div key={model.name} className="flex flex-wrap items-center gap-3 rounded-md px-2 py-1.5 hover:bg-surface-hover/40">
                             <span className="min-w-0 flex-1 truncate text-sm" title={model.name}>
                                 {model.name}
                             </span>
@@ -169,7 +169,7 @@ export function ChannelEditorDrawer({ open, channel, canManageUrl = true, locked
                         </div>
                     ))
                 ) : (
-                    <div className="px-2 py-8 text-center text-sm text-stone-500">点击「选择模型」拉取或手动增加模型。</div>
+                    <div className="px-2 py-8 text-center text-sm text-fg-muted">点击「选择模型」拉取或手动增加模型。</div>
                 )}
             </div>
 

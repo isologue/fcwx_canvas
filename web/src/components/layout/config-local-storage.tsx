@@ -44,14 +44,14 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
 
     return (
         <div className="space-y-3">
-            <section className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
+            <section className="rounded-lg border border-line p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                         <div className="flex items-center gap-2 text-sm font-semibold">
                             <Database className="size-4" />
                             {t("config.localStorage.title")}
                         </div>
-                        <div className="mt-1 text-xs text-stone-500">{t("config.localStorage.description")}</div>
+                        <div className="mt-1 text-xs text-fg-muted">{t("config.localStorage.description")}</div>
                     </div>
                     <Button icon={<RefreshCw className="size-4" />} loading={loading} onClick={() => void refresh()}>
                         {t("config.localStorage.refresh")}
@@ -69,7 +69,7 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
                         </div>
                         {usage.quota ? (
                             <div className="mt-4">
-                                <div className="mb-1 flex justify-between text-xs text-stone-500">
+                                <div className="mb-1 flex justify-between text-xs text-fg-muted">
                                     <span>{t("config.localStorage.quotaProgress")}</span>
                                     <span className="tabular-nums">{percent.toFixed(2)}%</span>
                                 </div>
@@ -80,22 +80,22 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
                 ) : null}
             </section>
             {usage?.databases.map((database) => (
-                <section key={database.name} className="overflow-hidden rounded-lg border border-stone-200 dark:border-stone-800">
-                    <div className="flex items-center justify-between gap-3 border-b border-stone-200 px-4 py-3 dark:border-stone-800">
+                <section key={database.name} className="overflow-hidden rounded-lg border border-line">
+                    <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
                         <div className="min-w-0">
                             <div className="truncate text-sm font-semibold">{t("config.localStorage.mainDatabase")}</div>
-                            <div className="mt-0.5 truncate font-mono text-[11px] text-stone-500">{database.name} · v{database.version}</div>
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-fg-muted">{database.name} · v{database.version}</div>
                         </div>
                         <div className="shrink-0 text-sm font-medium tabular-nums">{formatStorageBytes(database.bytes)}</div>
                     </div>
-                    <div className="divide-y divide-stone-200 dark:divide-stone-800">
+                    <div className="divide-y divide-line">
                         {database.stores.map((store) => (
                             <div key={store.name} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-4 px-4 py-3 text-sm">
                                 <div className="min-w-0">
                                     <div className="truncate font-medium">{storeLabel(store.name, t)}</div>
-                                    <div className="mt-0.5 truncate font-mono text-[11px] text-stone-500">{store.name}</div>
+                                    <div className="mt-0.5 truncate font-mono text-[11px] text-fg-muted">{store.name}</div>
                                 </div>
-                                <div className="text-right text-xs text-stone-500 tabular-nums">{t("config.localStorage.records", { count: store.records })}</div>
+                                <div className="text-right text-xs text-fg-muted tabular-nums">{t("config.localStorage.records", { count: store.records })}</div>
                                 <div className="w-20 text-right font-medium tabular-nums">{formatStorageBytes(store.bytes)}</div>
                             </div>
                         ))}
@@ -108,10 +108,10 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
 
 function StorageMetric({ icon, label, value, hint }: { icon: ReactNode; label: string; value: string; hint: string }) {
     return (
-        <div className="rounded-lg bg-stone-100/70 p-3 dark:bg-stone-900/70">
-            <div className="flex items-center gap-2 text-xs text-stone-500">{icon}{label}</div>
+        <div className="rounded-lg bg-subtle/70 p-3/70">
+            <div className="flex items-center gap-2 text-xs text-fg-muted">{icon}{label}</div>
             <div className="mt-2 text-xl font-semibold tabular-nums">{value}</div>
-            <div className="mt-1 text-[11px] text-stone-500">{hint}</div>
+            <div className="mt-1 text-[11px] text-fg-muted">{hint}</div>
         </div>
     );
 }

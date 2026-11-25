@@ -11,7 +11,7 @@ export function PromptCover({ src, alt, className }: { src: string; alt: string;
 
     if (!initialSrc || failed) {
         return (
-            <div className={`flex items-center justify-center bg-stone-100 text-stone-400 dark:bg-stone-900 dark:text-stone-600 ${className || ""}`}>
+            <div className={`flex items-center justify-center bg-subtle text-fg-faint ${className || ""}`}>
                 <ImageOff className="size-8" />
             </div>
         );

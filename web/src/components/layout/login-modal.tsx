@@ -34,7 +34,7 @@ export function LoginModal({ open, onClose }: { open: boolean; onClose: () => vo
         const values = await form.validateFields();
         setLoading(true);
         try {
-            const response = await fetch(mode === "login" ? "/api/auth/login" : "/api/auth/register", {
+            const response = await fetch(mode === "login" ? "/go-api/auth/login" : "/go-api/auth/register", {
                 method: "POST",
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify(values),
@@ -49,15 +49,13 @@ export function LoginModal({ open, onClose }: { open: boolean; onClose: () => vo
             // 换账号后重新拉取该用户的画布/素材，否则会残留上一个账号的数据。
             await reloadUserScopedData();
 
-            const shared = await fetch("/api/shared-config", { cache: "no-store" }).then((res) => res.json() as Promise<{ data?: { config?: unknown; webdav?: unknown; canManage?: boolean; canManageUrl?: boolean; lockedBaseUrl?: string; lockedBaseUrls?: string[] } }>);
+            const shared = await fetch("/api/shared-config", { cache: "no-store" }).then((res) => res.json() as Promise<{ data?: { config?: unknown; webdav?: unknown; canManage?: boolean; canManageUrl?: boolean } }>);
             if (shared.data?.config && shared.data?.webdav) {
                 replaceSharedConfig({
                     config: shared.data.config as never,
                     webdav: shared.data.webdav as never,
                     canManage: Boolean(shared.data.canManage),
                     canManageUrl: Boolean(shared.data.canManageUrl),
-                    lockedBaseUrl: shared.data.lockedBaseUrl,
-                    lockedBaseUrls: shared.data.lockedBaseUrls,
                 });
             }
 
@@ -98,7 +96,7 @@ export function LoginModal({ open, onClose }: { open: boolean; onClose: () => vo
                     <Input.Password autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder="请输入密码" />
                 </Form.Item>
             </Form>
-            <div className="text-xs text-stone-500">登录后可编辑个人配置并使用画布、素材和生成记录；超级管理员还可管理全局渠道地址。</div>
+            <div className="text-xs text-fg-muted">登录后可编辑个人配置并使用画布、素材和生成记录；超级管理员还可管理全局渠道地址。</div>
         </Modal>
     );
 }
