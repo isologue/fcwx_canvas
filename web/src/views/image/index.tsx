@@ -370,7 +370,7 @@ export default function ImagePage() {
         clearImageCommand();
         if (typeof imageCommand.prompt === "string") setPrompt(imageCommand.prompt);
         if (imageCommand.run && running) {
-            if (imageCommand.taskId) updateAgentTask(imageCommand.taskId, { status: "failed", error: "生图工作台已有任务正在运行" });
+            if (imageCommand.taskId) updateAgentTask(imageCommand.taskId, { status: "failed", error: "图片创作已有任务正在运行" });
             return;
         }
         if (imageCommand.run) {
@@ -412,7 +412,7 @@ export default function ImagePage() {
             title: `生成结果 ${index + 1}`,
             coverUrl: stored.url,
             tags: [],
-            source: "生图工作台",
+            source: "图片创作",
             data: { dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType },
             metadata: { source: "image-page", prompt },
         });
@@ -435,7 +435,7 @@ export default function ImagePage() {
                 }
             }
         } else {
-            message.warning("生图工作台只能使用文本或图片资产");
+            message.warning("图片创作只能使用文本或图片资产");
         }
         setAssetPickerOpen(false);
     };
@@ -538,7 +538,7 @@ export default function ImagePage() {
                                         <ImagePlus className="size-5" />
                                     </span>
                                     <div className="min-w-0">
-                                        <h1 className="text-lg font-semibold text-fg">生图工作台</h1>
+                                        <h1 className="text-lg font-semibold text-fg">图片创作</h1>
                                         <p className="mt-1 text-xs text-fg-muted">生成、编辑与拼合图片</p>
                                     </div>
                                 </div>

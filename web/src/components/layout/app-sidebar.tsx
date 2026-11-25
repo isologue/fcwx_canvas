@@ -26,9 +26,9 @@ export function AppSidebar() {
             title: "项目",
             items: [
                 { href: "/canvas", label: "画布", icon: Maximize2 },
-                { href: "/image", label: "生图工作台", icon: ImagePlus },
-                { href: "/video", label: "视频创作台", icon: Video },
-                { href: "/files", label: "文件工作台", icon: FileStack },
+                { href: "/image", label: "图片创作", icon: ImagePlus },
+                { href: "/video", label: "视频创作", icon: Video },
+                { href: "/files", label: "PPT/PSD", icon: FileStack },
             ],
         },
         {

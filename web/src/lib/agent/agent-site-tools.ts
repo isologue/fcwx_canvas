@@ -35,9 +35,9 @@ export const SITE_TOOL_LABELS: Record<SiteToolName, string> = {
     canvas_list_projects: "画布列表",
     generation_get_status: "生成任务状态",
     workbench_image_get_config: "生图配置",
-    workbench_image_generate: "生图工作台生成",
+    workbench_image_generate: "图片创作生成",
     workbench_video_get_config: "视频配置",
-    workbench_video_generate: "视频创作台生成",
+    workbench_video_generate: "视频创作生成",
     prompts_search: "搜索提示词",
     assets_list: "资产列表",
     assets_add: "添加资产",
@@ -183,7 +183,7 @@ function runImageWorkbench(input: SiteToolInput, navigate: NavigateFunction) {
     const run = input.run !== false;
     navigate("/image");
     const taskId = useWorkbenchAgentStore.getState().dispatchImage({ prompt, run });
-    return { ok: true, navigated: "/image", prompt, run, taskId, applied, note: run ? "已跳转生图工作台并触发生成，可用 generation_get_status 查询任务" : "已跳转生图工作台并填入参数，未触发生成" };
+    return { ok: true, navigated: "/image", prompt, run, taskId, applied, note: run ? "已跳转图片创作并触发生成，可用 generation_get_status 查询任务" : "已跳转图片创作并填入参数，未触发生成" };
 }
 
 function getVideoConfig() {
@@ -248,7 +248,7 @@ function runVideoWorkbench(input: SiteToolInput, navigate: NavigateFunction) {
     const run = input.run !== false;
     navigate("/video");
     const taskId = useWorkbenchAgentStore.getState().dispatchVideo({ prompt, run });
-    return { ok: true, navigated: "/video", prompt, run, taskId, applied, note: run ? "已跳转视频创作台并触发生成，可用 generation_get_status 查询任务" : "已跳转视频创作台并填入参数，未触发生成" };
+    return { ok: true, navigated: "/video", prompt, run, taskId, applied, note: run ? "已跳转视频创作并触发生成，可用 generation_get_status 查询任务" : "已跳转视频创作并填入参数，未触发生成" };
 }
 
 async function searchPrompts(input: SiteToolInput) {

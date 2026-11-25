@@ -550,8 +550,8 @@ export default {
             domains: {
                 canvas: "Canvases",
                 assets: "My Assets",
-                imageWorkbench: "Image Studio",
-                videoWorkbench: "Video Studio",
+                imageWorkbench: "Image Creation",
+                videoWorkbench: "Video Creation",
             },
             stages: {
                 waiting: "Waiting",

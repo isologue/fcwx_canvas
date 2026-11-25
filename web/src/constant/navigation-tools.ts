@@ -8,12 +8,12 @@ export const navigationTools = [
     },
     {
         slug: "image",
-        label: "生图工作台",
+        label: "图片创作",
         icon: ImagePlus,
     },
     {
         slug: "video",
-        label: "视频创作台",
+        label: "视频创作",
         icon: Video,
     },
     {

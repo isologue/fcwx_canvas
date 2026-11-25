@@ -31,7 +31,7 @@ export default function FilesWorkbench() {
     const ready = useConfigStore((state) => state.isAiConfigReady);
     const openConfig = useSharedConfigGate();
     const updateConfig = useConfigStore((state) => state.updateConfig);
-    // 模型直接读全局配置，选完即持久化，和生图工作台保持一致。
+    // 模型直接读全局配置，选完即持久化，和图片创作保持一致。
     const model = configured.fileModel;
     const [kind, setKind] = useState<EditableFileKind>("ppt");
     const [prompt, setPrompt] = useState("");
@@ -204,13 +204,13 @@ export default function FilesWorkbench() {
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:overflow-hidden">
 
                 <section className="grid gap-3 lg:min-h-0 lg:overflow-hidden xl:grid-cols-[420px_minmax(0,1fr)]">
-                    {/* 参数区：与生图工作台一致，始终可见，不再和结果二选一。 */}
+                    {/* 参数区：与图片创作一致，始终可见，不再和结果二选一。 */}
                     <div className="thin-scrollbar flex flex-col gap-4 rounded-lg border border-border bg-card p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
                         <div className="flex items-start justify-between gap-3">
                             <div className="flex min-w-0 items-center gap-3">
                                 <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"><FileStack className="size-5" /></span>
                                 <div className="min-w-0">
-                                    <h1 className="text-lg font-semibold">文件工作台</h1>
+                                    <h1 className="text-lg font-semibold">PPT/PSD</h1>
                                     <p className="mt-1 text-xs text-muted-foreground">生成演示文稿、分层设计稿与矢量文件</p>
                                 </div>
                             </div>

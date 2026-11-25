@@ -7,12 +7,12 @@ import { cn } from "@/lib/utils";
 import { useUserStore } from "@/stores/use-user-store";
 
 const groups = [
-    { title: "项目", items: [{ href: "/canvas", label: "画布", icon: Maximize2 }, { href: "/files", label: "文件工作台", icon: FileStack }] },
+    { title: "项目", items: [{ href: "/canvas", label: "画布", icon: Maximize2 }, { href: "/files", label: "PPT/PSD", icon: FileStack }] },
     {
         title: "资产",
         items: [
-            { href: "/image", label: "生图工作台", icon: ImagePlus },
-            { href: "/video", label: "视频创作台", icon: Video },
+            { href: "/image", label: "图片创作", icon: ImagePlus },
+            { href: "/video", label: "视频创作", icon: Video },
             { href: "/prompts", label: "提示词库", icon: FileText },
             { href: "/assets", label: "我的资产", icon: Images },
         ],

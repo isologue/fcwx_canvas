@@ -308,7 +308,7 @@ export default function VideoPage() {
             title: "生成视频",
             coverUrl: "",
             tags: [],
-            source: "视频创作台",
+            source: "视频创作",
             data: { url: video.url, storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType },
             metadata: { source: "video-page", prompt },
         });
@@ -538,7 +538,7 @@ export default function VideoPage() {
                                     <VideoIcon className="size-5" />
                                 </span>
                                 <div className="min-w-0">
-                                    <h1 className="text-lg font-semibold text-fg">视频创作台</h1>
+                                    <h1 className="text-lg font-semibold text-fg">视频创作</h1>
                                     <p className="mt-1 text-xs text-fg-muted">用参考图与提示词生成视频</p>
                                 </div>
                             </div>
