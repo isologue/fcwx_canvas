@@ -1,8 +1,8 @@
 "use client";
 
-import { App, Button, Input, Segmented, Select, Spin, Tag, Upload } from "antd";
+import { App, Button, Drawer, Input, Segmented, Select, Spin, Tag, Upload } from "antd";
 import type { UploadFile, UploadProps } from "antd";
-import { Archive, Download, FileImage, FileStack, FileText, Plus, RefreshCw, Sparkles, Trash2, UploadCloud } from "lucide-react";
+import { Archive, Download, FileImage, FileStack, FileText, History, Plus, RefreshCw, Sparkles, Trash2, UploadCloud } from "lucide-react";
 import { nanoid } from "nanoid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -39,6 +39,7 @@ export default function FilesWorkbench() {
     const [activeId, setActiveId] = useState("");
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [busy, setBusy] = useState(false);
+    const [logsOpen, setLogsOpen] = useState(false);
     const [pollingIds, setPollingIds] = useState<string[]>([]);
     const [storingIds, setStoringIds] = useState<string[]>([]);
     const pollTimers = useRef(new Map<string, number>());
@@ -199,10 +200,8 @@ export default function FilesWorkbench() {
 
     return (
         <main className="flex h-full min-h-0 flex-col overflow-hidden bg-background text-fg">
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-[300px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[320px_minmax(0,1fr)]">
-                <aside className="hidden min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card p-3 lg:flex">
-                    <WorkbenchLogList logs={rows} selectedIds={selectedIds} activeId={activeId} onSelectedIdsChange={setSelectedIds} onCreate={startNew} onDelete={() => void deleteSelected()} onSelect={setActiveId} />
-                </aside>
+            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:overflow-hidden">
+
                 <section className="grid gap-3 lg:min-h-0 lg:overflow-hidden xl:grid-cols-[420px_minmax(0,1fr)]">
                     {/* 参数区：与生图工作台一致，始终可见，不再和结果二选一。 */}
                     <div className="thin-scrollbar flex flex-col gap-4 rounded-lg border border-border bg-card p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
@@ -214,7 +213,10 @@ export default function FilesWorkbench() {
                                     <p className="mt-1 text-xs text-muted-foreground">生成演示文稿、分层设计稿与矢量文件</p>
                                 </div>
                             </div>
-                            <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openConfig(false)}>模型</Button>
+                            <div className="flex shrink-0 gap-2">
+                                <Button size="small" icon={<History className="size-3.5" />} onClick={() => setLogsOpen(true)}>记录</Button>
+                                <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openConfig(false)}>模型</Button>
+                            </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
                             <Segmented value={kind} onChange={(value) => setKind(value as EditableFileKind)} options={KIND_OPTIONS} />
@@ -243,6 +245,24 @@ export default function FilesWorkbench() {
                     </div>
                 </section>
             </div>
+
+            <Drawer placement="left" width={380} closable open={logsOpen} onClose={() => setLogsOpen(false)}>
+                <WorkbenchLogList
+                    logs={rows}
+                    selectedIds={selectedIds}
+                    activeId={activeId}
+                    onSelectedIdsChange={setSelectedIds}
+                    onCreate={() => {
+                        startNew();
+                        setLogsOpen(false);
+                    }}
+                    onDelete={() => void deleteSelected()}
+                    onSelect={(id) => {
+                        setActiveId(id);
+                        setLogsOpen(false);
+                    }}
+                />
+            </Drawer>
         </main>
     );
 }
