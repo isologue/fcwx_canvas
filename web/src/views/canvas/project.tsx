@@ -1663,32 +1663,6 @@ function InfiniteCanvasPage() {
         applyHistory(next);
     }, [applyHistory]);
 
-    const createAndOpenProject = useCallback(async () => {
-        await flushCanvasProjectSaves(projectId);
-        const id = await createProject(`方寸万象 ${useCanvasStore.getState().projects.length + 1}`);
-        router.push(`/canvas/${id}`);
-    }, [createProject, projectId, router]);
-
-    const deleteCurrentProject = useCallback(async () => {
-        await deleteProjects([projectId]);
-        await cleanupAssetImages();
-        router.push("/canvas");
-    }, [cleanupAssetImages, deleteProjects, projectId, router]);
-    const exportCurrentProject = useCallback(async () => {
-        const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
-        if (!project) return message.error("未找到当前画布");
-        const hide = message.loading("正在导出当前画布…", 0);
-        try {
-            await exportCanvasProjects([project], project.title || "方寸万象");
-            message.success("已导出当前画布");
-        } catch (error) {
-            console.error(error);
-            message.error("导出失败，请重试");
-        } finally {
-            hide();
-        }
-    }, [message, projectId]);
-
     const handleBatchDownload = useCallback(() => {
         if (batchDownloadMode) {
             exitSelectionMode();
@@ -3813,17 +3787,7 @@ function InfiniteCanvasPage() {
                     onStartTitleEditing={startTitleEditing}
                     onFinishTitleEditing={finishTitleEditing}
                     onCancelTitleEditing={() => setTitleEditing(false)}
-                    canUndo={historyState.canUndo}
-                    canRedo={historyState.canRedo}
-                    onHome={() => void flushCanvasProjectSaves(projectId).then(() => router.push("/"))}
-                    onProjects={() => void flushCanvasProjectSaves(projectId).then(() => router.push("/canvas"))}
-                    onCreateProject={() => void createAndOpenProject()}
-                    onDeleteProject={() => void deleteCurrentProject()}
-                    onExportProject={exportCurrentProject}
-                    onImportImage={() => handleUploadRequest()}
                     onOpenPlugins={() => setPluginManagerOpen(true)}
-                    onUndo={undoCanvas}
-                    onRedo={redoCanvas}
                     agentOpen={agentPanelOpen}
                     compactAgentStatus={{ connected: localAgentConnected, enabled: localAgentEnabled, activity: localAgentActivity }}
                     onToggleAgent={toggleAgentPanel}
