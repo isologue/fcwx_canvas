@@ -546,9 +546,6 @@ export default function VideoPage() {
                                 <Button icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>
                                     记录
                                 </Button>
-                                <Button className="lg:hidden" icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
-                                    参数
-                                </Button>
                             </div>
                         </div>
 
