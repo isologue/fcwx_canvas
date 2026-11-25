@@ -41,6 +41,8 @@ func Register(router *gin.Engine, deps Deps) {
 	webdavService := service.NewWebdavService(deps.DB)
 	storageService := service.NewStorageService(deps.DB, webdavService)
 	storageHandler := handler.NewStorageHandler(storageService, webdavService)
+	showcaseService := service.NewShowcaseService(deps.DB, storageService)
+	showcaseHandler := handler.NewShowcaseHandler(showcaseService)
 
 	redeemService := service.NewRedeemService(deps.DB, creditService)
 	redeemHandler := handler.NewRedeemHandler(redeemService)
@@ -89,6 +91,9 @@ func Register(router *gin.Engine, deps Deps) {
 	api.POST("/auth/register", authHandler.Register)
 	api.POST("/auth/logout", authHandler.Logout)
 	api.GET("/auth/session", middleware.OptionalSession(deps.Sessions), authHandler.Session)
+	// 首页作品展示，访客可见
+	api.GET("/showcase", showcaseHandler.Public)
+	api.GET("/showcase/images/:key", showcaseHandler.Image)
 
 	// 需要登录
 	authorized := api.Group("", middleware.RequireSession(deps.Sessions))
@@ -156,7 +161,11 @@ func Register(router *gin.Engine, deps Deps) {
 	// 管理员
 	admin := api.Group("/admin", middleware.RequireSession(deps.Sessions), middleware.RequireAdmin())
 	{
-		admin.GET("/channels", channelHandler.AdminList)
+		admin.GET("/showcase", showcaseHandler.AdminList)
+	admin.POST("/showcase", showcaseHandler.Save)
+	admin.POST("/showcase/reorder", showcaseHandler.Reorder)
+	admin.DELETE("/showcase/:id", showcaseHandler.Delete)
+	admin.GET("/channels", channelHandler.AdminList)
 		admin.POST("/channels", channelHandler.Save)
 		admin.DELETE("/channels/:id", channelHandler.Delete)
 		admin.POST("/channels/:id/models/fetch", channelHandler.FetchModels)

@@ -45,6 +45,13 @@ description: 当前项目的 Postgres 持久化结构
   - `enabled`、`sort_order`
   - 写入时必须自己把能力数组序列化成 JSON 字符串：`Updates(map)` 不会应用字段上的 `serializer:json`，直接传 `[]string` 会被静默丢弃
 
+- `showcase_items`
+  - 首页「作品展示」的内容，全部由管理后台维护
+  - `title`、`description`、`image_url`：展示用的文本与图片地址
+  - `tags`：`jsonb` 数组，首页取前两个展示
+  - `sort_order`：越小越靠前；`enabled=false` 时首页不展示
+  - 作品图通过 `GET /api/showcase/images/:key` 公开读取，该接口只放行被启用作品引用的 key，站内其它文件仍需登录
+
 首次启动时，Go 后端会把 `shared_configs.global` 里的渠道一次性迁移到这两张表并对密钥加密；`channels` 表非空时跳过迁移，因此重复启动安全。旧的 `config_json` 不做删除，保留以兼容尚未切换的 Next 接口。
 
 ### 2.2 密钥托管与代理调用

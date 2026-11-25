@@ -147,6 +147,31 @@ func (s *StorageService) Read(userID, storageKey string, offset, length int64) (
 	return &StoredFile{MimeType: result.MimeType, Bytes: result.Bytes, Content: result.Content}, nil
 }
 
+// ReadAny 按 storage_key 读文件，不限制所属用户。
+//
+// 只给首页作品展示这类公开资源用：调用方必须先确认该 key 确实被公开内容引用，
+// 不能直接暴露成通用读取入口。
+func (s *StorageService) ReadAny(storageKey string) (*StoredFile, error) {
+	var result struct {
+		MimeType string
+		Bytes    int64
+		Content  []byte
+	}
+	err := s.db.Model(&model.UserFile{}).
+		Select("mime_type, bytes, content").
+		Where("storage_key = ?", storageKey).
+		Order("updated_at DESC").
+		Limit(1).
+		Scan(&result).Error
+	if err != nil {
+		return nil, err
+	}
+	if result.Content == nil {
+		return nil, ErrFileNotFound
+	}
+	return &StoredFile{MimeType: result.MimeType, Bytes: result.Bytes, Content: result.Content}, nil
+}
+
 // Info 只取元信息，用于判断 Range 是否合法。
 func (s *StorageService) Info(userID, storageKey string) (*StoredFile, error) {
 	type row struct {

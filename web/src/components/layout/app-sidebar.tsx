@@ -1,7 +1,7 @@
 "use client";
 
 import type { LucideIcon } from "lucide-react";
-import { Bot, Coins, Database, FileStack, FileText, ImagePlus, Images, Maximize2, Plug, ScrollText, Ticket, Users, Video } from "lucide-react";
+import { Bot, Coins, Database, FileStack, FileText, GalleryHorizontal, ImagePlus, Images, Maximize2, Plug, ScrollText, Ticket, Users, Video } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -42,6 +42,7 @@ export function AppSidebar() {
                   {
                       title: "管理",
                       items: [
+                          { href: "/admin/showcase", label: "作品展示", icon: GalleryHorizontal },
                           { href: "/admin/channels", label: "渠道管理", icon: Plug },
                           { href: "/admin/redeem-codes", label: "兑换码", icon: Ticket },
                           { href: "/admin/resources", label: "资源管理", icon: Database },
