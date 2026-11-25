@@ -19,8 +19,9 @@ function initialWidth() {
 }
 
 function initialOpen() {
-    if (typeof window === "undefined") return true;
-    return localStorage.getItem(OPEN_KEY) !== "0";
+    if (typeof window === "undefined") return false;
+    // 进入画布默认收起侧栏，把空间留给画布；只有用户手动展开过才记住展开状态。
+    return localStorage.getItem(OPEN_KEY) === "1";
 }
 
 function initialNodeView(): CanvasNodeViewMode {
