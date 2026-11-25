@@ -536,7 +536,15 @@ export default function VideoPage() {
                 <section className="grid gap-3 lg:min-h-0 lg:overflow-hidden xl:grid-cols-[420px_minmax(0,1fr)]">
                     <div className="thin-scrollbar flex flex-col rounded-lg border border-line bg-card p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
                         <div className="flex items-start justify-between gap-3">
-                            <h1 className="text-2xl font-semibold text-fg">视频创作台</h1>
+                            <div className="flex min-w-0 items-center gap-3">
+                                <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300">
+                                    <VideoIcon className="size-5" />
+                                </span>
+                                <div className="min-w-0">
+                                    <h1 className="text-lg font-semibold text-fg">视频创作台</h1>
+                                    <p className="mt-1 text-xs text-fg-muted">用参考图与提示词生成视频</p>
+                                </div>
+                            </div>
                             <div className="flex shrink-0 gap-2 lg:hidden">
                                 <Button icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>
                                     记录

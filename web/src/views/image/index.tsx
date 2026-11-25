@@ -543,8 +543,14 @@ export default function ImagePage() {
                     <div className="thin-scrollbar flex flex-col rounded-lg border border-line bg-card p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
                         <div>
                             <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                    <h1 className="text-2xl font-semibold text-fg">生图工作台</h1>
+                                <div className="flex min-w-0 items-center gap-3">
+                                    <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                                        <ImagePlus className="size-5" />
+                                    </span>
+                                    <div className="min-w-0">
+                                        <h1 className="text-lg font-semibold text-fg">生图工作台</h1>
+                                        <p className="mt-1 text-xs text-fg-muted">生成、编辑与拼合图片</p>
+                                    </div>
                                 </div>
                                 <div className="flex shrink-0 gap-2 lg:hidden">
                                     <Button icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>
