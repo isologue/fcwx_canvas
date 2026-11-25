@@ -9,6 +9,8 @@ import { AdminRequired } from "@/components/layout/admin-required";
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { uploadResourceFile } from "@/services/api/resource-upload";
 import { deleteShowcase, fetchAdminShowcase, reorderShowcase, saveShowcase, type ShowcaseItem } from "@/services/api/showcase";
+import { saveSiteSettings } from "@/services/api/site";
+import { useSiteStore } from "@/stores/use-site-store";
 import { useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
 
 type ShowcaseForm = {
@@ -32,6 +34,9 @@ export default function AdminShowcasePage() {
     // 保存时用公开路径，预览时用登录态路径或本地对象 URL——新图还没保存，公开接口查不到它。
     const [imagePreview, setImagePreview] = useState("");
     const [assetOpen, setAssetOpen] = useState(false);
+    const siteLogo = useSiteStore((state) => state.logoUrl);
+    const setSiteLogo = useSiteStore((state) => state.setLogoUrl);
+    const [logoUploading, setLogoUploading] = useState(false);
     // 只列当前用户「我的资产」里的图片，不涉及其他用户。
     // selector 必须返回稳定引用，否则 zustand 会判定每次都变化而无限重渲染。
     const allAssets = useAssetStore((state) => state.assets);
@@ -65,6 +70,36 @@ export default function AdminShowcasePage() {
         setOpen(true);
     };
 
+
+    // 站点 Logo：上传后存进站点配置，访客也能看到。
+    const uploadLogo: UploadProps["customRequest"] = async ({ file, onSuccess, onError }) => {
+        setLogoUploading(true);
+        try {
+            const blob = file as File;
+            const key = `logo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            await uploadResourceFile(key, blob, { title: "站点 Logo", source: "site-logo" }, undefined);
+            const settings = await saveSiteSettings({ logoUrl: `/go-api/site/logo/${key}` });
+            setSiteLogo(settings.logoUrl);
+            message.success("Logo 已更新");
+            onSuccess?.(settings.logoUrl);
+        } catch (error) {
+            const err = error instanceof Error ? error : new Error("上传失败");
+            message.error(err.message);
+            onError?.(err);
+        } finally {
+            setLogoUploading(false);
+        }
+    };
+
+    const clearLogo = async () => {
+        try {
+            await saveSiteSettings({ logoUrl: "" });
+            setSiteLogo("");
+            message.success("已恢复默认 Logo");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "清除失败");
+        }
+    };
 
     // 选中「我的资产」里的一张图：已上传过的直接用它的 key，没上传的先传一次。
     const pickAsset = async (asset: ImageAsset) => {
@@ -180,6 +215,31 @@ export default function AdminShowcasePage() {
                     <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openItem()}>
                         添加作品
                     </Button>
+                </div>
+
+                {/* 站点 Logo：只在管理员可见，保存后侧边栏与首页都会用。 */}
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface p-4">
+                    <div className="flex items-center gap-4">
+                        <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-subtle">
+                            {siteLogo ? <img src={siteLogo} alt="站点 Logo" className="size-full object-contain p-1" /> : <span className="text-xs text-fg-faint">默认</span>}
+                        </div>
+                        <div>
+                            <div className="text-sm font-medium text-fg">站点 Logo</div>
+                            <div className="mt-0.5 text-xs text-fg-muted">显示在侧边栏与页面标题旁，留空则使用内置图标。建议正方形、透明背景。</div>
+                        </div>
+                    </div>
+                    <div className="flex gap-2">
+                        <Upload accept="image/*" showUploadList={false} customRequest={uploadLogo}>
+                            <Button icon={<ImagePlus className="size-4" />} loading={logoUploading}>
+                                上传 Logo
+                            </Button>
+                        </Upload>
+                        {siteLogo ? (
+                            <Button danger onClick={() => void clearLogo()}>
+                                恢复默认
+                            </Button>
+                        ) : null}
+                    </div>
                 </div>
 
                 {items.length ? (

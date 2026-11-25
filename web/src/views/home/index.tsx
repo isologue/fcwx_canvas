@@ -56,31 +56,8 @@ export default function IndexPage() {
 
     return (
         <main className="relative h-full overflow-y-auto bg-background text-fg">
-            {/* 首屏 */}
-            <section className="relative overflow-hidden px-6 pb-16 pt-24 sm:pt-32">
-                <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(var(--line)_1px,transparent_1px)] [background-size:16px_16px]" />
-                <div className="pointer-events-none absolute left-1/2 top-0 h-[420px] w-[900px] -translate-x-1/2 rounded-full bg-accent-solid/10 blur-3xl" />
-                <div className="relative mx-auto max-w-5xl text-center">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-xs text-fg-muted">
-                        AI 驱动的创作画布
-                    </span>
-                    <h1 className="ai-title-aurora mt-6 text-balance text-5xl font-semibold tracking-tight sm:text-6xl lg:text-7xl">无限画布</h1>
-                    <p className="mx-auto mt-6 max-w-2xl text-balance text-base leading-8 text-fg-muted sm:text-lg">
-                        在无限画布中生成、连接与重组图片、文字和图形，让创作从单次生成变成连续推演。
-                    </p>
-                    <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
-                        <Button type="primary" size="large" onClick={() => router.push(`/${primaryTool.slug}`)} icon={<ArrowRight className="size-4" />} iconPlacement="end">
-                            开始使用
-                        </Button>
-                        <Button size="large" onClick={() => router.push("/canvas")}>
-                            打开画布
-                        </Button>
-                    </div>
-                </div>
-            </section>
-
             {/* 作品展示 */}
-            <section className="mx-auto max-w-7xl px-6 pb-24">
+            <section className="mx-auto max-w-7xl px-6 pb-24 pt-24">
                 <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
                     <div>
                         <h2 className="text-2xl font-semibold text-fg sm:text-3xl">作品展示</h2>

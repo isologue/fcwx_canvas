@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
 import { useAgentStore } from "@/stores/use-agent-store";
+import { useSiteStore } from "@/stores/use-site-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type NavEntry = { href: string; label: string; icon: LucideIcon };
@@ -18,6 +19,7 @@ export function AppSidebar() {
     const panelOpen = useAgentStore((state) => state.panelOpen);
     const togglePanel = useAgentStore((state) => state.togglePanel);
     const isAdmin = user?.role === "admin";
+    const siteLogo = useSiteStore((state) => state.logoUrl);
 
     const groups: NavGroup[] = [
         {
@@ -60,13 +62,18 @@ export function AppSidebar() {
     return (
         <aside className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface md:flex">
             <Link href="/" className="flex h-14 shrink-0 items-center gap-2 px-5 transition hover:opacity-70">
-                <span
-                    className="size-[18px] shrink-0 bg-current text-fg"
-                    style={{
-                        mask: "url(/logo.svg) center / contain no-repeat",
-                        WebkitMask: "url(/logo.svg) center / contain no-repeat",
-                    }}
-                />
+                {siteLogo ? (
+                    // 管理员上传的 Logo 保留原色，不再走遮罩染色。
+                    <img src={siteLogo} alt="无限画布" className="size-[22px] shrink-0 rounded object-contain" />
+                ) : (
+                    <span
+                        className="size-[18px] shrink-0 bg-current text-fg"
+                        style={{
+                            mask: "url(/logo.svg) center / contain no-repeat",
+                            WebkitMask: "url(/logo.svg) center / contain no-repeat",
+                        }}
+                    />
+                )}
                 <span className="text-[15px] font-semibold tracking-tight text-fg">无限画布</span>
             </Link>
 

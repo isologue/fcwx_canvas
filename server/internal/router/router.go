@@ -43,6 +43,8 @@ func Register(router *gin.Engine, deps Deps) {
 	storageHandler := handler.NewStorageHandler(storageService, webdavService)
 	showcaseService := service.NewShowcaseService(deps.DB, storageService)
 	showcaseHandler := handler.NewShowcaseHandler(showcaseService)
+	siteService := service.NewSiteService(deps.DB, storageService)
+	siteHandler := handler.NewSiteHandler(siteService)
 
 	redeemService := service.NewRedeemService(deps.DB, creditService)
 	redeemHandler := handler.NewRedeemHandler(redeemService)
@@ -94,6 +96,9 @@ func Register(router *gin.Engine, deps Deps) {
 	// 首页作品展示，访客可见
 	api.GET("/showcase", showcaseHandler.Public)
 	api.GET("/showcase/images/:key", showcaseHandler.Image)
+	// 站点外观（Logo），访客可见
+	api.GET("/site", siteHandler.Public)
+	api.GET("/site/logo/:key", siteHandler.Logo)
 
 	// 需要登录
 	authorized := api.Group("", middleware.RequireSession(deps.Sessions))
@@ -161,7 +166,8 @@ func Register(router *gin.Engine, deps Deps) {
 	// 管理员
 	admin := api.Group("/admin", middleware.RequireSession(deps.Sessions), middleware.RequireAdmin())
 	{
-		admin.GET("/showcase", showcaseHandler.AdminList)
+		admin.PUT("/site", siteHandler.Save)
+	admin.GET("/showcase", showcaseHandler.AdminList)
 	admin.POST("/showcase", showcaseHandler.Save)
 	admin.POST("/showcase/reorder", showcaseHandler.Reorder)
 	admin.DELETE("/showcase/:id", showcaseHandler.Delete)
