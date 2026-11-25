@@ -71,7 +71,6 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       JWT_SECRET: ${JWT_SECRET:-infinite-canvas}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
-      NEXT_PUBLIC_DOC_URL: ${NEXT_PUBLIC_DOC_URL:-https://docs.canvas.best}
       # 前端把 /api/* 转发到 Go 后端，浏览器看到的仍是同源 3003。
       GO_API_ORIGIN: ${GO_API_ORIGIN:-http://server:8080}
     restart: unless-stopped

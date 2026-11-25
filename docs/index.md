@@ -15,7 +15,6 @@
 
 ## Development and Data
 
-- [External Unified API](/external-api.html)
 - [Local Development](/docs/development/local-development)
 - [Canvas Data Structure](/docs/development/canvas-data-structure)
 - [How the Local Codex Connection Works](/docs/development/local-codex-canvas)
