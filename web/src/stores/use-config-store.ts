@@ -4,6 +4,7 @@ import { persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
+import { useUserStore } from "@/stores/use-user-store";
 
 export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd";
 export type ApiFormatMode = "auto" | "manual";
@@ -470,6 +471,8 @@ export function modelOptionName(value: string) {
 export function modelOptionLabel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     if (!decoded) return value;
+    // 渠道名属于运营侧信息：普通用户只该看到模型本身，管理员才需要用它区分同名模型。
+    if (useUserStore.getState().user?.role !== "admin") return decoded.model;
     const channel = config.channels.find((item) => item.id === decoded.channelId);
     return channel ? `${decoded.model}（${channel.name}）` : decoded.model;
 }

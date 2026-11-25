@@ -4,6 +4,7 @@ description: 当前项目后续值得处理的事项
 ---
 
 # TODO
+- 不同渠道可能有同名模型（例如两个渠道都有 `gpt-image-2`），普通用户隐藏渠道名后会看到两个一模一样的选项，无法区分。要么在运营上避免同名，要么在重名时补一个序号或可见区分。
 
 - 模型调用脚本功能已移除：它与渠道的「协议选择」（`apiFormat`，内置 openai / gemini / minimax / sd 四套适配）高度重合，8 个内置模板恰好都是这四种协议，且库里从未有模型配过脚本。移除后渠道只走内置协议，遇到新协议应新增 `apiFormat` 分支而不是让管理员写脚本。数据库的 `channel_models.script` 列与迁移期的 `shared_configs_backup` 备份表均已确认无用并删除。
 - 素材定时清理已迁到 Go：`StartResourceCleanupScheduler` 启动后先补跑一次，之后每小时检查一次，与手动清理共用同一份策略与 advisory lock；Next 的 `instrumentation.ts` 与整条 `resource-db`/`user-data-db` 死链已删除，`lib/server` 只剩 4 个仍在使用的模块。
