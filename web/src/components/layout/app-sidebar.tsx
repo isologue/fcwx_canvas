@@ -64,7 +64,7 @@ export function AppSidebar() {
             <Link href="/" className="flex h-14 shrink-0 items-center gap-2 px-5 transition hover:opacity-70">
                 {siteLogo ? (
                     // 管理员上传的 Logo 保留原色，不再走遮罩染色。
-                    <img src={siteLogo} alt="无限画布" className="size-[22px] shrink-0 rounded object-contain" />
+                    <img src={siteLogo} alt="方寸万象" className="size-[22px] shrink-0 rounded object-contain" />
                 ) : (
                     <span
                         className="size-[18px] shrink-0 bg-current text-fg"
@@ -74,7 +74,7 @@ export function AppSidebar() {
                         }}
                     />
                 )}
-                <span className="text-[15px] font-semibold tracking-tight text-fg">无限画布</span>
+                <span className="text-[15px] font-semibold tracking-tight text-fg">方寸万象</span>
             </Link>
 
             <nav className="hide-scrollbar min-h-0 flex-1 overflow-y-auto px-3 pb-4">

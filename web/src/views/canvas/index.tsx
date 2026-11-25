@@ -37,7 +37,7 @@ function CanvasPageContent() {
     const enterProject = (id: string) => {
         router.push(`/canvas/${id}${agentQuery}`);
     };
-    const createAndEnter = async () => enterProject(await createProject(`无限画布 ${projects.length + 1}`));
+    const createAndEnter = async () => enterProject(await createProject(`方寸万象 ${projects.length + 1}`));
 
     const importCanvas = async (file?: File) => {
         if (!file) return;
@@ -74,7 +74,7 @@ function CanvasPageContent() {
         autoOpenRef.current = true;
         void (async () => {
             const latestProjects = await loadProjects();
-            enterProject(mode === "new" ? await createProject(`无限画布 ${latestProjects.length + 1}`) : latestProjects[0]?.id || (await createProject(`无限画布 ${latestProjects.length + 1}`)));
+            enterProject(mode === "new" ? await createProject(`方寸万象 ${latestProjects.length + 1}`) : latestProjects[0]?.id || (await createProject(`方寸万象 ${latestProjects.length + 1}`)));
         })();
     }, [createProject, loadProjects, mode]);
 
@@ -91,7 +91,7 @@ function CanvasPageContent() {
                     <div className="flex items-center gap-2">
                         {selectedIds.length ? (
                             <>
-                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `无限画布-${selectedIds.length}个项目`)}>
+                                <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `方寸万象-${selectedIds.length}个项目`)}>
                                     导出选中
                                 </Button>
                                 <Button disabled={!hydrated} onClick={() => setDeleteIds(selectedIds)}>

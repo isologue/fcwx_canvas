@@ -1,6 +1,6 @@
 export const appNames = {
-  en: 'Infinite Canvas',
-  'zh-CN': '无限画布',
+  en: 'Fangcun',
+  'zh-CN': '方寸万象',
 };
 export const docsRoute = '/docs';
 export const docsContentRoute = '/llms.mdx/docs';

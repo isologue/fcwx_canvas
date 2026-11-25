@@ -1,4 +1,4 @@
-# Infinite Canvas Documentation Index
+# Fangcun Documentation Index
 
 ## Overview
 

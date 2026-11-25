@@ -12,8 +12,8 @@ export async function generateMetadata(): Promise<Metadata> {
     const logo = await readSiteLogo();
     const icon = logo || "/logo.svg";
     return {
-        title: "无限画布",
-        description: "一个无限画布创作工具",
+        title: "方寸万象",
+        description: "一个 AI 创作画布工具",
         // favicon 跟随站点 Logo；没配置时用内置 logo.svg。
         icons: { icon, apple: icon, shortcut: icon },
     };

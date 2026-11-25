@@ -11,7 +11,7 @@ import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 type MediaSource = { storageKey?: string; url?: string };
 
-export async function exportCanvasProjects(sources: Array<CanvasProject | CanvasProjectSummary>, fileName = "无限画布") {
+export async function exportCanvasProjects(sources: Array<CanvasProject | CanvasProjectSummary>, fileName = "方寸万象") {
     const projects = await Promise.all(sources.map((project) => ("nodes" in project ? project : fetchCanvasProject(project.id))));
     const zipFiles: { name: string; data: BlobPart }[] = [];
     const exportedProjects = await Promise.all(
