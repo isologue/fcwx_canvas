@@ -23,7 +23,7 @@ type ChannelRow = {
     reference_image_request_format: string;
     enabled: boolean;
     sort_order: number;
-    models_json: Array<{ name: string; capability: string }> | null;
+    models_json: Array<{ name: string; capabilities: string[] }> | null;
 };
 
 /**
@@ -37,7 +37,7 @@ export async function readManagedChannels() {
                    c.image_response_format, c.reference_image_request_format,
                    c.enabled, c.sort_order,
                    COALESCE(
-                       (SELECT json_agg(json_build_object('name', m.model_name, 'capability', m.capability)
+                       (SELECT json_agg(json_build_object('name', m.model_name, 'capabilities', m.capabilities)
                                         ORDER BY m.sort_order, m.model_name)
                         FROM channel_models m
                         WHERE m.channel_id = c.id AND m.enabled = TRUE),
@@ -60,7 +60,7 @@ export async function readManagedChannels() {
             apiFormatMode: row.api_format_mode,
             imageResponseFormat: row.image_response_format,
             referenceImageRequestFormat: row.reference_image_request_format,
-            models: (row.models_json || []).map((item) => ({ name: item.name, capability: item.capability || "" })),
+            models: (row.models_json || []).map((item) => ({ name: item.name, capabilities: Array.isArray(item.capabilities) ? item.capabilities : [] })),
         }));
     } catch {
         // 表还没建好（首次启动 Go 之前）属于正常情况，交给调用方回落。
@@ -76,12 +76,12 @@ export async function readManagedModels() {
             channel_id: string;
             model_name: string;
             display_name: string;
-            capability: string;
+            capabilities: string[];
             credit_cost: string;
             enabled: boolean;
             sort_order: number;
         }>(`
-            SELECT m.id, m.channel_id, m.model_name, m.display_name, m.capability,
+            SELECT m.id, m.channel_id, m.model_name, m.display_name, m.capabilities,
                    m.credit_cost, m.enabled, m.sort_order
             FROM channel_models m
             JOIN channels c ON c.id = m.channel_id
@@ -93,7 +93,7 @@ export async function readManagedModels() {
             channelId: row.channel_id,
             modelName: row.model_name,
             displayName: row.display_name || row.model_name,
-            capability: row.capability,
+            capabilities: Array.isArray(row.capabilities) ? row.capabilities : [],
             creditCost: Number(row.credit_cost) || 0,
             enabled: row.enabled,
             sortOrder: row.sort_order,

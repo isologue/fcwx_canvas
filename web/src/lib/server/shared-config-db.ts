@@ -5,30 +5,27 @@ type SharedConfigRecord = {
     webdav: Record<string, unknown>;
 };
 
+/*
+ * 新用户的偏好默认值。
+ *
+ * 这里只放「生成偏好」，渠道相关的字段（baseUrl / apiKey / channels / models 等）
+ * 一律留空——它们的权威来源是 Go 的 channels 表，读取时会由 withManagedChannels 回填。
+ * 默认用哪个模型也由管理员在全局配置里指定，新用户继承那份设置。
+ */
 const defaultConfig = {
     channelMode: "shared",
-    baseUrl: "https://api.openai.com",
+    baseUrl: "",
     apiKey: "",
     apiFormat: "openai",
     imageResponseFormat: "url",
     referenceImageRequestFormat: "json",
-    channels: [
-        {
-            id: "default",
-            name: "默认渠道",
-            baseUrl: "https://api.openai.com",
-            apiKey: "",
-            apiFormat: "openai",
-            imageResponseFormat: "url",
-            referenceImageRequestFormat: "json",
-            models: ["gpt-image-2", "grok-imagine-video", "gpt-5.5", "gpt-4o-mini-tts"],
-        },
-    ],
-    model: "default::gpt-image-2",
-    imageModel: "default::gpt-image-2",
-    videoModel: "default::grok-imagine-video",
-    textModel: "default::gpt-5.5",
-    audioModel: "default::gpt-4o-mini-tts",
+    channels: [] as unknown[],
+    model: "",
+    imageModel: "",
+    videoModel: "",
+    textModel: "",
+    audioModel: "",
+    fileModel: "",
     audioVoice: "alloy",
     audioFormat: "mp3",
     audioSpeed: "1",
@@ -42,17 +39,60 @@ const defaultConfig = {
     nodeRegenerateBehavior: "overwrite",
     autoFocusOnSelect: false,
     systemPrompt: "",
-    models: ["default::gpt-image-2", "default::grok-imagine-video", "default::gpt-5.5", "default::gpt-4o-mini-tts"],
-    imageModels: ["default::gpt-image-2"],
-    videoModels: ["default::grok-imagine-video"],
-    textModels: ["default::gpt-5.5"],
-    audioModels: ["default::gpt-4o-mini-tts"],
+    models: [] as string[],
+    imageModels: [] as string[],
+    videoModels: [] as string[],
+    textModels: [] as string[],
+    audioModels: [] as string[],
     quality: "auto",
     resolution: "1K",
     size: "auto",
     count: "1",
     canvasImageCount: "3",
 };
+
+/**
+ * 落库白名单：只保存生成偏好与模型选择。
+ *
+ * 渠道、密钥、模型清单的权威都在 Go 的 channels 表，再往配置里存一份只会
+ * 造成两份数据打架。新用户继承管理员默认值时也用同一份白名单。
+ */
+export const PREFERENCE_KEYS = new Set([
+    "audioFormat",
+    "audioInstructions",
+    "audioModel",
+    "audioSpeed",
+    "audioVoice",
+    "autoFocusOnSelect",
+    "background",
+    "canvasImageCount",
+    "count",
+    "fileModel",
+    "imageModel",
+    "model",
+    "nodeRegenerateBehavior",
+    "quality",
+    "reasoningEffort",
+    "resolution",
+    "size",
+    "systemPrompt",
+    "textModel",
+    "videoGenerateAudio",
+    "videoMode",
+    "videoModel",
+    "videoSeconds",
+    "videoWatermark",
+    "videoWorkflowId",
+    "vquality",
+]);
+
+export function pickPreferences(config: Record<string, unknown>) {
+    const picked: Record<string, unknown> = {};
+    for (const key of Object.keys(config)) {
+        if (PREFERENCE_KEYS.has(key)) picked[key] = config[key];
+    }
+    return picked;
+}
 
 const defaultWebdavConfig = {
     enabled: false,
@@ -168,26 +208,39 @@ async function ensureUserConfigSchema() {
     await db.query(`ALTER TABLE user_configs ADD COLUMN IF NOT EXISTS webdav_json JSONB NOT NULL DEFAULT '{}'::jsonb`);
 }
 
-// 普通用户首次进来的空白配置：渠道与密钥一律为空，由服务端的托管渠道回填，
-// 其余偏好取代码默认值。绝不包含 admin 全局配置的任何内容。
- function emptyUserConfig(): Record<string, unknown> {
-     return {
+// 普通用户首次进来的空白配置：渠道与密钥一律为空，由服务端的托管渠道回填；
+// 偏好则继承管理员在全局配置里设的默认值，没有配置过就退回代码默认。
+async function emptyUserConfig(): Promise<Record<string, unknown>> {
+    const inherited = await readGlobalPreferences();
+    return {
         ...defaultConfig,
-        // 渠道、密钥、模型清单都来自 channels 表，这里不造默认渠道。
+        // 继承的只可能是偏好字段（白名单过滤），渠道与密钥始终为空。
+        ...inherited,
         channels: [],
         baseUrl: "",
         apiKey: "",
-        model: "",
-        imageModel: "",
-        videoModel: "",
-        textModel: "",
-        audioModel: "",
         models: [],
         imageModels: [],
         videoModels: [],
         textModels: [],
         audioModels: [],
     };
+}
+
+/**
+ * 读取管理员配置的默认偏好。
+ *
+ * 只取白名单内的字段：全局配置里可能还残留早期的渠道数据，
+ * 不能让它流到普通用户身上。
+ */
+async function readGlobalPreferences(): Promise<Record<string, unknown>> {
+    const result = await pool().query<{ config_json: Record<string, unknown> | null }>(
+        "SELECT config_json FROM shared_configs WHERE config_key = $1 LIMIT 1",
+        ["global"],
+    );
+    const config = result.rows[0]?.config_json;
+    if (!config || typeof config !== "object") return {};
+    return pickPreferences(config);
 }
 
 export async function readUserConfig(userId: string): Promise<SharedConfigRecord> {
@@ -200,8 +253,8 @@ export async function readUserConfig(userId: string): Promise<SharedConfigRecord
         [userId],
     );
     const row = userRow.rows[0];
-    // 存过就用自己的；没存过给空白默认（绝不用全局配置当模板，避免泄露 admin 的渠道/key）。
-    const base = row?.config_json ? mergeStoredConfig(row.config_json) : emptyUserConfig();
+    // 存过就用自己的；没存过则继承管理员的默认偏好（只含偏好，不含渠道与密钥）。
+    const base = row?.config_json ? mergeStoredConfig(row.config_json) : await emptyUserConfig();
     return {
         config: base,
         webdav: { ...defaultWebdavConfig, ...(row?.webdav_json || {}) },

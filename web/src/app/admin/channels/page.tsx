@@ -12,7 +12,7 @@ type ChannelModel = {
     channelId: string;
     modelName: string;
     displayName: string;
-    capability: string;
+    capabilities: string[];
     creditCost: number;
     enabled: boolean;
     sortOrder: number;
@@ -50,7 +50,7 @@ type ModelForm = {
     channelId: string;
     modelName: string;
     displayName?: string;
-    capability: string;
+    capabilities: string[];
     creditCost: number;
     enabled: boolean;
     sortOrder: number;
@@ -169,7 +169,7 @@ export default function AdminChannelsPage() {
                       channelId: channel.id,
                       modelName: "",
                       displayName: "",
-                      capability: "image",
+                      capabilities: ["image"],
                       creditCost: 0,
                       enabled: true,
                       sortOrder: channel.models.length,
@@ -225,9 +225,17 @@ export default function AdminChannelsPage() {
         },
         {
             title: "能力",
-            dataIndex: "capability",
-            width: 96,
-            render: (value: string) => <Tag color="blue">{CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value}</Tag>,
+            dataIndex: "capabilities",
+            width: 170,
+            render: (values: string[]) => (
+                <span className="flex flex-wrap gap-1">
+                    {(values || []).map((value) => (
+                        <Tag key={value} color="blue">
+                            {CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value}
+                        </Tag>
+                    ))}
+                </span>
+            ),
         },
         {
             title: "点数",
@@ -405,8 +413,8 @@ export default function AdminChannelsPage() {
                             <Input placeholder="用户看到的名称" />
                         </Form.Item>
                         <div className="grid grid-cols-2 gap-3">
-                            <Form.Item name="capability" label="能力" rules={[{ required: true }]}>
-                                <Select options={CAPABILITY_OPTIONS} />
+                            <Form.Item name="capabilities" label="能力" rules={[{ required: true, message: "至少选择一个能力" }]} extra="可多选，例如同时支持生图和对话">
+                                <Select mode="multiple" options={CAPABILITY_OPTIONS} placeholder="选择能力" />
                             </Form.Item>
                             <Form.Item name="creditCost" label="每次消耗点数" extra="0 表示免费">
                                 <InputNumber className="w-full" min={0} />

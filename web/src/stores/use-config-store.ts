@@ -14,7 +14,8 @@ export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "xhigh";
 
 export type ChannelModel = {
     name: string;
-    capability: ModelCapability;
+    // 一个模型可以同时支持多种生成能力。
+    capabilities: ModelCapability[];
 };
 
 export type ModelChannel = {
@@ -124,10 +125,10 @@ export const defaultConfig: AiConfig = {
             referenceImageRequestFormat: "json",
             supportsWorkflowId: false,
             models: [
-                { name: "gpt-image-2", capability: "image" },
-                { name: "grok-imagine-video", capability: "video" },
-                { name: "gpt-5.5", capability: "text" },
-                { name: "gpt-4o-mini-tts", capability: "audio" },
+                { name: "gpt-image-2", capabilities: ["image"] },
+                { name: "grok-imagine-video", capabilities: ["video"] },
+                { name: "gpt-5.5", capabilities: ["text"] },
+                { name: "gpt-4o-mini-tts", capabilities: ["audio"] },
             ],
         },
     ],
@@ -213,13 +214,13 @@ function findChannelModel(config: AiConfig, value: string): { channel: ModelChan
     return channel && model ? { channel, model } : null;
 }
 
-export function modelCapabilityOf(config: AiConfig, value: string): ModelCapability | undefined {
-    return findChannelModel(config, value)?.model.capability;
+export function modelCapabilitiesOf(config: AiConfig, value: string): ModelCapability[] {
+    return findChannelModel(config, value)?.model.capabilities || [];
 }
 
 export function modelMatchesCapability(config: AiConfig, value: string, capability?: ModelCapability) {
     if (!capability) return true;
-    return modelCapabilityOf(config, value) === capability;
+    return modelCapabilitiesOf(config, value).includes(capability);
 }
 
 export function resolveModelForCapability(config: AiConfig, currentModel: string | undefined, capability: ModelCapability) {
@@ -227,17 +228,17 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     const fallbackModel = capability === "image" ? defaultConfig.imageModel : capability === "video" ? defaultConfig.videoModel : capability === "audio" ? defaultConfig.audioModel : capability === "file" ? defaultConfig.fileModel : defaultConfig.textModel;
     for (const model of [currentModel, defaultModel]) {
         if (!model) continue;
-        const configuredCapability = modelCapabilityOf(config, model);
+        const configured = modelCapabilitiesOf(config, model);
         // Keep unavailable selections visible so the readiness check blocks the
         // request. Only a known capability switch may choose another model.
-        if (!configuredCapability || configuredCapability === capability) return model;
+        if (!configured.length || configured.includes(capability)) return model;
     }
     return fallbackModel;
 }
 
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
     if (!capability) return config.models;
-    return config.channels.flatMap((channel) => channel.models.filter((model) => model.capability === capability).map((model) => encodeChannelModel(channel.id, model.name)));
+    return config.channels.flatMap((channel) => channel.models.filter((model) => model.capabilities.includes(capability)).map((model) => encodeChannelModel(channel.id, model.name)));
 }
 
 
@@ -329,8 +330,8 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const name = (typeof item === "string" ? item : item?.name || "").trim();
         if (!name || seen.has(name)) continue;
         seen.add(name);
-        const capability = typeof item === "string" ? guessCapability(name) : item.capability || guessCapability(name);
-        result.push({ name, capability });
+        const capabilities = typeof item === "string" ? [guessCapability(name)] : item.capabilities?.length ? item.capabilities : [guessCapability(name)];
+        result.push({ name, capabilities });
     }
     return result;
 }
@@ -506,7 +507,7 @@ export function resolveModelChannel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     const model = decoded?.model || value;
     const matched = decoded ? config.channels.find((channel) => channel.id === decoded.channelId) : config.channels.find((channel) => channel.models.some((item) => item.name === model));
-    return matched || config.channels[0] || createModelChannel({ id: "default", name: i18n.t("config.channels.defaultName"), baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat, models: config.models.map(modelOptionName).map((name) => ({ name, capability: guessCapability(name) })) });
+    return matched || config.channels[0] || createModelChannel({ id: "default", name: i18n.t("config.channels.defaultName"), baseUrl: config.baseUrl, apiKey: config.apiKey, apiFormat: config.apiFormat, models: config.models.map(modelOptionName).map((name) => ({ name, capabilities: [guessCapability(name)] })) });
 }
 
 export function assertModelAvailable(config: AiConfig, value: string) {

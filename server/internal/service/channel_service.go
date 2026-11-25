@@ -43,16 +43,16 @@ type ChannelView struct {
 	Models    []ModelView    `json:"models"`
 }
 
-// ModelView 是用户可选的模型，只暴露名称、能力与点数，不暴露脚本。
+// ModelView 是用户可选的模型，只暴露名称、能力与点数。
 type ModelView struct {
-	ID          string `json:"id"`
-	ChannelID   string `json:"channelId"`
-	ModelName   string `json:"modelName"`
-	DisplayName string `json:"displayName"`
-	Capability  string `json:"capability"`
-	CreditCost  int64  `json:"creditCost"`
-	Enabled     bool   `json:"enabled"`
-	SortOrder   int    `json:"sortOrder"`
+	ID           string   `json:"id"`
+	ChannelID    string   `json:"channelId"`
+	ModelName    string   `json:"modelName"`
+	DisplayName  string   `json:"displayName"`
+	Capabilities []string `json:"capabilities"`
+	CreditCost   int64    `json:"creditCost"`
+	Enabled      bool     `json:"enabled"`
+	SortOrder    int      `json:"sortOrder"`
 }
 
 // ListForUser 返回用户可见的模型清单：只含启用渠道下的启用模型。
@@ -99,7 +99,7 @@ func (s *ChannelService) attachModels(channels []model.Channel, onlyEnabled bool
 			ChannelID:   m.ChannelID,
 			ModelName:   m.ModelName,
 			DisplayName: m.DisplayName,
-			Capability:  m.Capability,
+			Capabilities: m.Capabilities,
 			CreditCost:  m.CreditCost,
 			Enabled:     m.Enabled,
 			SortOrder:   m.SortOrder,
@@ -229,14 +229,14 @@ func (s *ChannelService) Delete(id string) error {
 
 // ModelInput 是管理后台提交的模型结构。
 type ModelInput struct {
-	ID          string `json:"id"`
-	ChannelID   string `json:"channelId"`
-	ModelName   string `json:"modelName"`
-	DisplayName string `json:"displayName"`
-	Capability  string `json:"capability"`
-	CreditCost  int64  `json:"creditCost"`
-	Enabled     *bool  `json:"enabled"`
-	SortOrder   int    `json:"sortOrder"`
+	ID           string   `json:"id"`
+	ChannelID    string   `json:"channelId"`
+	ModelName    string   `json:"modelName"`
+	DisplayName  string   `json:"displayName"`
+	Capabilities []string `json:"capabilities"`
+	CreditCost   int64    `json:"creditCost"`
+	Enabled      *bool    `json:"enabled"`
+	SortOrder    int      `json:"sortOrder"`
 }
 
 func (s *ChannelService) SaveModel(input ModelInput) error {
@@ -247,8 +247,9 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	if strings.TrimSpace(input.ChannelID) == "" {
 		return errors.New("必须归属某个渠道")
 	}
-	if !validCapability(input.Capability) {
-		return errors.New("能力类型不合法")
+	capabilities, ok := normalizeCapabilities(input.Capabilities)
+	if !ok {
+		return errors.New("能力类型不合法，至少选择一个")
 	}
 
 	enabled := true
@@ -266,17 +267,23 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 		ChannelID:   input.ChannelID,
 		ModelName:   modelName,
 		DisplayName: defaultString(strings.TrimSpace(input.DisplayName), modelName),
-		Capability:  input.Capability,
+		Capabilities: capabilities,
 		CreditCost:  input.CreditCost,
 		Enabled:     enabled,
 		SortOrder:   input.SortOrder,
 	}
 	// 同理，enabled=false 与 credit_cost=0 都要显式写入，避免被默认值覆盖。
+	// capabilities 走的是 map，GORM 不会在这里应用 serializer:json，
+	// 必须自己序列化成字符串，否则 []string 会被驱动当成无法写入的值而丢掉。
+	capabilitiesJSON, err := json.Marshal(row.Capabilities)
+	if err != nil {
+		return err
+	}
 	updates := map[string]any{
 		"channel_id":   row.ChannelID,
 		"model_name":   row.ModelName,
 		"display_name": row.DisplayName,
-		"capability":   row.Capability,
+		"capabilities": string(capabilitiesJSON),
 		"credit_cost":  row.CreditCost,
 		"enabled":      row.Enabled,
 		"sort_order":   row.SortOrder,
@@ -334,6 +341,24 @@ func validCapability(value string) bool {
 	return false
 }
 
+// normalizeCapabilities 去重并剔除非法值；一个合法能力都不剩时返回 false。
+func normalizeCapabilities(input []string) ([]string, bool) {
+	seen := make(map[string]bool, len(input))
+	out := make([]string, 0, len(input))
+	for _, item := range input {
+		value := strings.TrimSpace(item)
+		if !validCapability(value) || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
 func defaultString(value, fallback string) string {
 	if strings.TrimSpace(value) == "" {
 		return fallback
@@ -356,9 +381,11 @@ type legacyChannel struct {
 	Models                      []legacyModel `json:"models"`
 }
 
+// legacyModel 是旧配置里的模型结构，能力可能还是单值。
 type legacyModel struct {
-	Name       string `json:"name"`
-	Capability string `json:"capability"`
+	Name         string   `json:"name"`
+	Capability   string   `json:"capability"`
+	Capabilities []string `json:"capabilities"`
 }
 
 // MigrateLegacy 把旧库 config_json 里的渠道搬到 channels/channel_models 并加密密钥。
@@ -421,18 +448,23 @@ func (s *ChannelService) MigrateLegacy() (int, error) {
 		}
 
 		for modelIndex, legacyModel := range legacy.Models {
-			capability := legacyModel.Capability
-			if !validCapability(capability) {
-				capability = model.CapabilityText
+			// 旧配置里能力是单值，新结构是数组，这里统一转换。
+			capabilityList := legacyModel.Capabilities
+			if len(capabilityList) == 0 && validCapability(legacyModel.Capability) {
+				capabilityList = []string{legacyModel.Capability}
+			}
+			capabilities, ok := normalizeCapabilities(capabilityList)
+			if !ok {
+				capabilities = []string{model.CapabilityText}
 			}
 			item := model.ChannelModel{
-				ID:          newID(),
-				ChannelID:   legacy.ID,
-				ModelName:   legacyModel.Name,
-				DisplayName: legacyModel.Name,
-				Capability:  capability,
-				Enabled:     true,
-				SortOrder:   modelIndex,
+				ID:           newID(),
+				ChannelID:    legacy.ID,
+				ModelName:    legacyModel.Name,
+				DisplayName:  legacyModel.Name,
+				Capabilities: capabilities,
+				Enabled:      true,
+				SortOrder:    modelIndex,
 			}
 			if err := s.db.Create(&item).Error; err != nil {
 				return migrated, err

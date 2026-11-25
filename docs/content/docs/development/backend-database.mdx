@@ -40,10 +40,10 @@ description: 当前项目的 Postgres 持久化结构
   - 加密依赖环境变量 `ENCRYPTION_KEY`，轮换该值后已保存的密文将无法解密
 - `channel_models`
   - 渠道下的具体模型，`channel_id` 关联 `channels`
-  - `capability`：`text` / `image` / `video` / `audio` / `file`，决定用户界面把它归到哪类能力
+  - `capabilities`：`jsonb` 数组，取值 `text` / `image` / `video` / `audio` / `file`；一个模型可以同时支持多种能力，用户界面按数组归类和筛选
   - `credit_cost`：该模型每次调用的点数消耗，0 表示免费
-  - `script`：自定义脚本，仅服务端使用，不下发前端
   - `enabled`、`sort_order`
+  - 写入时必须自己把能力数组序列化成 JSON 字符串：`Updates(map)` 不会应用字段上的 `serializer:json`，直接传 `[]string` 会被静默丢弃
 
 首次启动时，Go 后端会把 `shared_configs.global` 里的渠道一次性迁移到这两张表并对密钥加密；`channels` 表非空时跳过迁移，因此重复启动安全。旧的 `config_json` 不做删除，保留以兼容尚未切换的 Next 接口。
 

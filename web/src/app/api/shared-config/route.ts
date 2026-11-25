@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 
 import { readSessionUser } from "@/lib/server/auth";
 import { readManagedChannels } from "@/lib/server/managed-channels";
-import { readSharedConfig, readUserConfig, redactWebdavConfig, writeSharedConfig, writeUserConfig } from "@/lib/server/shared-config-db";
+import { pickPreferences, readSharedConfig, readUserConfig, redactWebdavConfig, writeSharedConfig, writeUserConfig } from "@/lib/server/shared-config-db";
 
 export async function GET() {
     try {
@@ -51,7 +51,7 @@ function withManagedChannels(config: Record<string, unknown>, managed: Awaited<R
     // 这里按能力重新挑一个真实存在的默认模型，避免请求打到错误渠道。
     const pick = (capability: string) => {
         for (const channel of managed) {
-            const hit = channel.models.find((model) => model.capability === capability);
+            const hit = channel.models.find((model) => model.capabilities.includes(capability));
             if (hit) return `${channel.id}::${hit.name}`;
         }
         return "";
@@ -116,47 +116,4 @@ export async function PUT(request: NextRequest) {
     } catch (error) {
         return Response.json({ code: 500, msg: error instanceof Error ? error.message : "保存配置失败" }, { status: 500 });
     }
-}
-
-/**
- * 落库白名单：只保存生成偏好与模型选择。
- *
- * 渠道、密钥、模型清单的权威都在 Go 的 channels 表，再往配置里存一份只会
- * 造成两份数据打架；旧配置里的渠道字段因此会在下次保存时被自然清掉。
- */
-const PREFERENCE_KEYS = new Set([
-    "audioFormat",
-    "audioInstructions",
-    "audioModel",
-    "audioSpeed",
-    "audioVoice",
-    "autoFocusOnSelect",
-    "background",
-    "canvasImageCount",
-    "count",
-    "fileModel",
-    "imageModel",
-    "model",
-    "nodeRegenerateBehavior",
-    "quality",
-    "reasoningEffort",
-    "resolution",
-    "size",
-    "systemPrompt",
-    "textModel",
-    "videoGenerateAudio",
-    "videoMode",
-    "videoModel",
-    "videoSeconds",
-    "videoWatermark",
-    "videoWorkflowId",
-    "vquality",
-]);
-
-function pickPreferences(config: Record<string, unknown>) {
-    const picked: Record<string, unknown> = {};
-    for (const key of Object.keys(config)) {
-        if (PREFERENCE_KEYS.has(key)) picked[key] = config[key];
-    }
-    return picked;
 }

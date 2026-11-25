@@ -31,14 +31,14 @@ func (Channel) TableName() string { return "channels" }
 
 // ChannelModel 是渠道下的具体模型，capacity 决定用户界面把它归到哪类能力。
 type ChannelModel struct {
-	ID          string    `gorm:"column:id;primaryKey;type:text" json:"id"`
-	ChannelID   string    `gorm:"column:channel_id;type:text;not null;index" json:"channelId"`
-	ModelName   string    `gorm:"column:model_name;type:text;not null" json:"modelName"`
-	DisplayName string    `gorm:"column:display_name;type:text;not null;default:''" json:"displayName"`
-	Capability  string    `gorm:"column:capability;type:text;not null;default:'text'" json:"capability"`
+	ID          string `gorm:"column:id;primaryKey;type:text" json:"id"`
+	ChannelID   string `gorm:"column:channel_id;type:text;not null;index" json:"channelId"`
+	ModelName   string `gorm:"column:model_name;type:text;not null" json:"modelName"`
+	DisplayName string `gorm:"column:display_name;type:text;not null;default:''" json:"displayName"`
+	// Capabilities 是这个模型支持的能力，一个模型可以同时用于多种生成。
+	Capabilities []string `gorm:"column:capabilities;type:jsonb;not null;default:'[]';serializer:json" json:"capabilities"`
 	// CreditCost 是该模型每次调用的点数消耗，0 表示免费。
 	CreditCost  int64     `gorm:"column:credit_cost;type:bigint;not null;default:0" json:"creditCost"`
-	Script      string    `gorm:"column:script;type:text;not null;default:''" json:"-"`
 	Enabled     bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
 	SortOrder   int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
 	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
