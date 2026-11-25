@@ -1,0 +1,495 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/infinite-canvas/server/internal/model"
+)
+
+var (
+	ErrPromptNotFound  = errors.New("提示词不存在")
+	ErrPromptNoSources = errors.New("没有可用的提示词来源")
+)
+
+type PromptService struct {
+	db *gorm.DB
+}
+
+func NewPromptService(db *gorm.DB) *PromptService {
+	return &PromptService{db: db}
+}
+
+// PromptListItem 是下发给前端的提示词结构。
+//
+// data_json 里的字段（prompt/tags/description 等）直接平铺到顶层，
+// 保持与前端既有类型一致，避免页面大改。
+type PromptListItem map[string]any
+
+// SourceBrief 只暴露来源的 id 与名称，用户侧不需要 url 等配置细节。
+type SourceBrief struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Sources 读取启用的提示词来源。
+func (s *PromptService) Sources() ([]SourceBrief, error) {
+	all, err := s.allSources()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SourceBrief, 0, len(all))
+	for _, item := range all {
+		if item.Enabled {
+			out = append(out, SourceBrief{ID: item.ID, Name: item.Name})
+		}
+	}
+	return out, nil
+}
+
+// allSources 读 shared_configs 里 prompt_sources 配置的全部来源。
+// 表里没有这条配置时返回空列表，由调用方决定兜底行为。
+func (s *PromptService) allSources() ([]model.PromptSource, error) {
+	var raw string
+	err := s.db.Raw(`SELECT config_json::text FROM shared_configs WHERE config_key = 'prompt_sources' LIMIT 1`).Scan(&raw).Error
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var settings model.PromptSourceSettings
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		return nil, fmt.Errorf("解析提示词来源配置失败: %w", err)
+	}
+	return settings.Sources, nil
+}
+
+// ListInput 是用户侧列表的查询条件。
+type ListInput struct {
+	Keyword  string
+	Tags     []string
+	SourceID string
+	Category string
+	Page     int
+	PageSize int
+	IsAdmin  bool
+}
+
+// ListResult 与前端既有结构保持一致：items + 可选标签 + 总数 + 来源名称列表。
+type ListResult struct {
+	Items      []PromptListItem `json:"items"`
+	Tags       []string         `json:"tags"`
+	Total      int64            `json:"total"`
+	Categories []string         `json:"categories"`
+}
+
+// List 查询用户可见的提示词。
+//
+// 普通用户只能看启用来源里的提示词；管理员指定 sourceId 时可以看任意来源，
+// 方便在同步出问题时排查。
+func (s *PromptService) List(input ListInput) (*ListResult, error) {
+	all, err := s.allSources()
+	if err != nil {
+		return nil, err
+	}
+	enabledIDs := make([]string, 0, len(all))
+	enabledNames := make([]string, 0, len(all))
+	for _, item := range all {
+		if item.Enabled {
+			enabledIDs = append(enabledIDs, item.ID)
+			enabledNames = append(enabledNames, item.Name)
+		}
+	}
+
+	visibleIDs := enabledIDs
+	if input.IsAdmin && input.SourceID != "" {
+		visibleIDs = make([]string, 0, len(all))
+		for _, item := range all {
+			visibleIDs = append(visibleIDs, item.ID)
+		}
+	}
+	if len(visibleIDs) == 0 {
+		// 没有启用来源时返回空结果，避免下面的 IN 查询变成全表扫描。
+		return &ListResult{Items: []PromptListItem{}, Tags: []string{}, Total: 0, Categories: enabledNames}, nil
+	}
+
+	page := input.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := input.PageSize
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 1000 {
+		pageSize = 1000
+	}
+
+	base := func() *gorm.DB {
+		return s.db.Model(&model.PromptResource{}).
+			Where("kind = ?", model.PromptKindPrompt).
+			Where("status IN ?", []string{model.PromptStatusActive, model.PromptStatusMissing})
+	}
+
+	applyFilters := func(tx *gorm.DB, withKeyword bool) *gorm.DB {
+		tx = tx.Where("source_id IN ?", visibleIDs)
+		if input.SourceID != "" {
+			tx = tx.Where("source_id = ?", input.SourceID)
+		} else if input.Category != "" {
+			tx = tx.Where("source_name = ?", input.Category)
+		}
+		if withKeyword && strings.TrimSpace(input.Keyword) != "" {
+			like := "%" + strings.TrimSpace(input.Keyword) + "%"
+			tx = tx.Where(
+				`title ILIKE ? OR source_name ILIKE ? OR COALESCE(data_json->>'prompt', '') ILIKE ? OR COALESCE(data_json->>'description', '') ILIKE ?`,
+				like, like, like, like,
+			)
+		}
+		if withKeyword && len(input.Tags) > 0 {
+			tx = tx.Where(
+				`EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(data_json->'tags', '[]'::jsonb)) tag WHERE tag IN ?)`,
+				input.Tags,
+			)
+		}
+		return tx
+	}
+
+	var total int64
+	if err := applyFilters(base(), true).Count(&total).Error; err != nil {
+		return nil, err
+	}
+
+	var rows []model.PromptResource
+	err = applyFilters(base(), true).
+		Order("updated_at DESC").Order("title ASC").
+		Limit(pageSize).Offset((page - 1) * pageSize).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := s.attachImages(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	// 标签列表给前端做筛选下拉，按当前来源范围聚合。
+	var tagRows []string
+	err = applyFilters(base(), false).
+		Select(`DISTINCT jsonb_array_elements_text(COALESCE(data_json->'tags', '[]'::jsonb)) AS tag`).
+		Order("tag").Scan(&tagRows).Error
+	if err != nil {
+		return nil, err
+	}
+	tags := make([]string, 0, len(tagRows))
+	for _, tag := range tagRows {
+		if strings.TrimSpace(tag) != "" {
+			tags = append(tags, tag)
+		}
+	}
+
+	return &ListResult{Items: items, Tags: tags, Total: total, Categories: enabledNames}, nil
+}
+
+// attachImages 为每个提示词补上封面与参考图 URL。
+//
+// 图片与提示词靠 (source_id, identity_key) 关联，一次批量查完再分组，
+// 避免每个提示词单独查一次。
+func (s *PromptService) attachImages(rows []model.PromptResource) ([]PromptListItem, error) {
+	items := make([]PromptListItem, 0, len(rows))
+	if len(rows) == 0 {
+		return items, nil
+	}
+
+	type key struct{ sourceID, identityKey string }
+	identities := make([]string, 0, len(rows))
+	index := make(map[key]int, len(rows))
+	for i, row := range rows {
+		identities = append(identities, row.IdentityKey)
+		index[key{row.SourceID, row.IdentityKey}] = i
+	}
+
+	var images []model.PromptResource
+	err := s.db.Model(&model.PromptResource{}).
+		Where("kind = ?", model.PromptKindImage).
+		Where("status <> ?", model.PromptStatusAdminDel).
+		Where("identity_key IN ?", identities).
+		Order("image_role").Order("image_index").
+		Find(&images).Error
+	if err != nil {
+		return nil, err
+	}
+
+	type bundle struct{ cover string; refs []string }
+	bundles := make(map[key]*bundle, len(rows))
+	for _, image := range images {
+		k := key{image.SourceID, image.IdentityKey}
+		if _, ok := index[k]; !ok {
+			continue
+		}
+		item, ok := bundles[k]
+		if !ok {
+			item = &bundle{}
+			bundles[k] = item
+		}
+		if image.ImageRole == model.PromptImageRoleCover {
+			if item.cover == "" {
+				item.cover = promptContentURL(image.ID)
+			}
+			continue
+		}
+		item.refs = append(item.refs, promptContentURL(image.ID))
+	}
+
+	for _, row := range rows {
+		item := PromptListItem{}
+		if len(row.DataJSON) > 0 {
+			_ = json.Unmarshal(row.DataJSON, &item)
+		}
+		item["id"] = row.PromptID
+		item["title"] = row.Title
+		item["sourceId"] = row.SourceID
+		item["category"] = row.SourceName
+		item["githubUrl"] = row.SourceURL
+		item["status"] = row.Status
+		if b, ok := bundles[key{row.SourceID, row.IdentityKey}]; ok {
+			item["coverUrl"] = b.cover
+			refs := b.refs
+			if refs == nil {
+				refs = []string{}
+			}
+			item["referenceImageUrls"] = refs
+		} else {
+			item["coverUrl"] = ""
+			item["referenceImageUrls"] = []string{}
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func promptContentURL(id string) string {
+	return "/api/prompts/resources/" + id + "/content"
+}
+
+// PromptImage 是图片二进制与响应头需要的信息。
+type PromptImage struct {
+	MimeType string
+	Bytes    int64
+	Content  []byte
+	ETag     string
+}
+
+// Image 读取提示词配图。sourceIDs 为 nil 表示不限制来源（管理员）。
+func (s *PromptService) Image(id string, sourceIDs []string) (*PromptImage, error) {
+	if sourceIDs != nil && len(sourceIDs) == 0 {
+		return nil, ErrPromptNotFound
+	}
+	tx := s.db.Model(&model.PromptResource{}).
+		Where("id = ?", id).
+		Where("kind = ?", model.PromptKindImage).
+		Where("status <> ?", model.PromptStatusAdminDel).
+		Where("content IS NOT NULL")
+	if sourceIDs != nil {
+		tx = tx.Where("source_id IN ?", sourceIDs)
+	}
+	var row model.PromptResource
+	if err := tx.First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrPromptNotFound
+		}
+		return nil, err
+	}
+	return &PromptImage{MimeType: row.MimeType, Bytes: row.Bytes, Content: row.Content, ETag: row.ContentHash}, nil
+}
+
+// AdminListInput 是管理端列表的查询条件。
+type AdminListInput struct {
+	Keyword  string
+	SourceID string
+	Status   string
+	Page     int
+	PageSize int
+}
+
+// AdminListResult 在用户侧结构上补充资源管理需要的统计字段。
+type AdminListResult struct {
+	Items      []map[string]any `json:"items"`
+	Total      int64            `json:"total"`
+	TotalBytes int64            `json:"totalBytes"`
+	Sources    []SourceBrief    `json:"sources"`
+}
+
+// ListAdmin 查询管理端提示词列表，含图片数量与占用空间。
+func (s *PromptService) ListAdmin(input AdminListInput) (*AdminListResult, error) {
+	page := input.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := input.PageSize
+	if pageSize < 1 {
+		pageSize = 20
+	}
+
+	base := func() *gorm.DB {
+		return s.db.Model(&model.PromptResource{}).Where("kind = ?", model.PromptKindPrompt)
+	}
+	applyFilters := func(tx *gorm.DB) *gorm.DB {
+		if input.SourceID != "" {
+			tx = tx.Where("source_id = ?", input.SourceID)
+		}
+		if input.Status == model.PromptStatusActive || input.Status == model.PromptStatusMissing || input.Status == model.PromptStatusAdminDel {
+			tx = tx.Where("status = ?", input.Status)
+		}
+		if strings.TrimSpace(input.Keyword) != "" {
+			like := "%" + strings.TrimSpace(input.Keyword) + "%"
+			tx = tx.Where(
+				`title ILIKE ? OR source_name ILIKE ? OR COALESCE(data_json->>'prompt', '') ILIKE ?
+				 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(data_json->'tags', '[]'::jsonb)) tag WHERE tag ILIKE ?)`,
+				like, like, like, like,
+			)
+		}
+		return tx
+	}
+
+	var total int64
+	if err := applyFilters(base()).Count(&total).Error; err != nil {
+		return nil, err
+	}
+
+	var rows []model.PromptResource
+	if err := applyFilters(base()).Order("updated_at DESC").
+		Limit(pageSize).Offset((page - 1) * pageSize).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	items, err := s.attachImages(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	// 图片数量与占用空间按 (source_id, identity_key) 汇总，供管理端显示。
+	type statRow struct {
+		SourceID    string
+		IdentityKey string
+		ImageCount  int64
+		TotalBytes  int64
+	}
+	var stats []statRow
+	if len(rows) > 0 {
+		identities := make([]string, 0, len(rows))
+		for _, row := range rows {
+			identities = append(identities, row.IdentityKey)
+		}
+		if err := s.db.Model(&model.PromptResource{}).
+			Select("source_id, identity_key, COUNT(*) AS image_count, COALESCE(SUM(bytes), 0) AS total_bytes").
+			Where("kind = ?", model.PromptKindImage).
+			Where("identity_key IN ?", identities).
+			Group("source_id, identity_key").Scan(&stats).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	type key struct{ sourceID, identityKey string }
+	statMap := make(map[key]statRow, len(stats))
+	for _, stat := range stats {
+		statMap[key{stat.SourceID, stat.IdentityKey}] = stat
+	}
+
+	var totalBytes int64
+	if err := s.db.Model(&model.PromptResource{}).
+		Where("kind = ?", model.PromptKindImage).
+		Where("content IS NOT NULL").
+		Select("COALESCE(SUM(bytes), 0)").Scan(&totalBytes).Error; err != nil {
+		return nil, err
+	}
+
+	all, err := s.allSources()
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]SourceBrief, 0, len(all))
+	for _, item := range all {
+		sources = append(sources, SourceBrief{ID: item.ID, Name: item.Name})
+	}
+
+	out := make([]map[string]any, 0, len(rows))
+	for i, row := range rows {
+		entry := map[string]any{}
+		for k, v := range items[i] {
+			entry[k] = v
+		}
+		entry["resourceId"] = row.ID
+		entry["sourceName"] = row.SourceName
+		entry["identityKey"] = row.IdentityKey
+		entry["lastSeenAt"] = formatOptionalTime(row.LastSeenAt)
+		entry["deletedAt"] = formatOptionalTime(row.DeletedAt)
+		entry["updatedAt"] = row.UpdatedAt.UTC().Format(time.RFC3339)
+		stat := statMap[key{row.SourceID, row.IdentityKey}]
+		entry["imageCount"] = stat.ImageCount
+		entry["totalBytes"] = stat.TotalBytes
+		out = append(out, entry)
+	}
+
+	return &AdminListResult{Items: out, Total: total, TotalBytes: totalBytes, Sources: sources}, nil
+}
+
+func formatOptionalTime(value *time.Time) string {
+	if value == nil {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339)
+}
+
+// Delete 标记删除提示词，并直接删掉它的配图。
+//
+// 采用标记删除而不是物理删除：保留 (source_id, identity_key) 记录，
+// 下次同步时能识别出"管理员删过的不要再加回来"。
+func (s *PromptService) Delete(ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	count := 0
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var bundles []model.PromptResource
+		if err := tx.Clauses().Where("id IN ?", ids).Where("kind = ?", model.PromptKindPrompt).
+			Find(&bundles).Error; err != nil {
+			return err
+		}
+		for _, row := range bundles {
+			if err := tx.Where("source_id = ? AND identity_key = ? AND kind = ?", row.SourceID, row.IdentityKey, model.PromptKindImage).
+				Delete(&model.PromptResource{}).Error; err != nil {
+				return err
+			}
+			updates := map[string]any{
+				"status":       model.PromptStatusAdminDel,
+				"source_url":   "",
+				"data_json":    `{}`,
+				"mime_type":    "",
+				"bytes":        0,
+				"content":      nil,
+				"content_hash": "",
+				"last_seen_at": nil,
+				"deleted_at":   time.Now(),
+				"updated_at":   time.Now(),
+			}
+			if err := tx.Model(&model.PromptResource{}).
+				Where("source_id = ? AND identity_key = ? AND kind = ?", row.SourceID, row.IdentityKey, model.PromptKindPrompt).
+				Updates(updates).Error; err != nil {
+				return err
+			}
+			count++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}

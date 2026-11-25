@@ -1,0 +1,7 @@
+# 编译产物
+server
+/server
+*.exe
+
+# 本地环境变量
+.env

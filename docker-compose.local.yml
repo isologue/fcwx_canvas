@@ -19,6 +19,40 @@ services:
       retries: 10
     restart: unless-stopped
 
+  server:
+    image: infinite-canvas-server:local
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: infinite-canvas-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://infinite_canvas:infinite_canvas@postgres:5432/infinite_canvas?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-infinite-canvas}
+      JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      # 渠道 API Key 的加密密钥，生产环境必须通过环境变量注入固定值，
+      # 否则轮换密钥后已保存的密文将无法解密。
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-infinite-canvas-local-encryption-key}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:3003,http://localhost:3003}
+      # 提示词同步要读站内的 /prompts/*.json 与配图，直接挂载 Next 的 public 目录。
+      PUBLIC_DIR: /app/public
+    volumes:
+      - ./web/public:/app/public:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
   app:
     image: infinite-canvas:local
     build:
@@ -26,6 +60,8 @@ services:
       dockerfile: Dockerfile
     depends_on:
       postgres:
+        condition: service_healthy
+      server:
         condition: service_healthy
     ports:
       - "3003:3000"
@@ -35,9 +71,9 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       JWT_SECRET: ${JWT_SECRET:-infinite-canvas}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
-      LOCKED_CHANNEL_BASE_URLS: ${LOCKED_CHANNEL_BASE_URLS:-}
-      LOCKED_CHANNEL_BASE_URL: ${LOCKED_CHANNEL_BASE_URL:-https://moai.wiki}
       NEXT_PUBLIC_DOC_URL: ${NEXT_PUBLIC_DOC_URL:-https://docs.canvas.best}
+      # 前端把 /api/* 转发到 Go 后端，浏览器看到的仍是同源 3003。
+      GO_API_ORIGIN: ${GO_API_ORIGIN:-http://server:8080}
     restart: unless-stopped
 
 volumes:

@@ -1,0 +1,222 @@
+package service
+
+import (
+	"errors"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"github.com/infinite-canvas/server/internal/model"
+)
+
+var (
+	// ErrInsufficientCredit 余额不足，调用方应回 402 并提示充值。
+	ErrInsufficientCredit = errors.New("点数不足，请先充值")
+	ErrUnknownModel       = errors.New("模型不存在或已停用")
+)
+
+// CreditService 负责点数扣减与流水记录。
+// 扣点必须在代理调用上游之前完成，避免免费调用；失败时按需退回。
+type CreditService struct {
+	db *gorm.DB
+}
+
+func NewCreditService(db *gorm.DB) *CreditService {
+	return &CreditService{db: db}
+}
+
+// ChargeResult 描述一次扣点结果。
+type ChargeResult struct {
+	Cost         int64 `json:"cost"`
+	BalanceAfter int64 `json:"balanceAfter"`
+	// Skipped 为真表示没有实际扣点（免费模型或管理员），调用方无需退款。
+	Skipped bool `json:"skipped"`
+}
+
+// Balance 读取用户当前余额。直接查用户表，不依赖流水是否为空。
+func (s *CreditService) Balance(userID string) (int64, error) {
+	var user model.User
+	if err := s.db.Select("credit_balance").Where("id = ?", userID).First(&user).Error; err != nil {
+		return 0, err
+	}
+	return user.CreditBalance, nil
+}
+
+// ModelCost 按渠道与模型名查出单次消耗点数。
+func (s *CreditService) ModelCost(channelID, modelName string) (int64, error) {
+	var item model.ChannelModel
+	err := s.db.Where("channel_id = ? AND model_name = ?", channelID, modelName).First(&item).Error
+	if err != nil {
+		return 0, ErrUnknownModel
+	}
+	if !item.Enabled {
+		return 0, ErrUnknownModel
+	}
+	return item.CreditCost, nil
+}
+
+// Charge 从用户余额中扣除 cost 点并写入流水。
+//
+// 扣减用带条件的 UPDATE 完成，把「余额足够」作为数据库层的过滤条件，
+// 因此并发请求不会出现超扣：更新行数为 0 即代表余额不足。
+func (s *CreditService) Charge(userID, channelID, modelName string, cost int64, reason string) (ChargeResult, error) {
+	if cost <= 0 {
+		return ChargeResult{Skipped: true}, nil
+	}
+
+	var result ChargeResult
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.User{}).
+			Where("id = ? AND credit_balance >= ?", userID, cost).
+			UpdateColumn("credit_balance", gorm.Expr("credit_balance - ?", cost))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			// 余额不足，或用户不存在。区分一下好让前端给出正确提示。
+			var exists int64
+			if err := tx.Model(&model.User{}).Where("id = ?", userID).Count(&exists).Error; err != nil {
+				return err
+			}
+			if exists == 0 {
+				return errors.New("用户不存在")
+			}
+			return ErrInsufficientCredit
+		}
+
+		var user model.User
+		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+			return err
+		}
+		result.BalanceAfter = user.CreditBalance
+		result.Cost = cost
+
+		return tx.Create(&model.CreditTransaction{
+			ID:           newID(),
+			UserID:       userID,
+			Amount:       -cost,
+			Type:         model.CreditTypeConsume,
+			Reason:       reason,
+			BalanceAfter: user.CreditBalance,
+			ModelID:      nullableID(channelID),
+		}).Error
+	})
+	if err != nil {
+		return ChargeResult{}, err
+	}
+	return result, nil
+}
+
+// Refund 在一次失败的生成后退回已扣的点数。
+// 流水记为 refund，便于用户自查与管理员对账。
+func (s *CreditService) Refund(userID string, cost int64, reason string) error {
+	if cost <= 0 {
+		return nil
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.User{}).
+			Where("id = ?", userID).
+			UpdateColumn("credit_balance", gorm.Expr("credit_balance + ?", cost)).Error; err != nil {
+			return err
+		}
+
+		var user model.User
+		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.CreditTransaction{
+			ID:           newID(),
+			UserID:       userID,
+			Amount:       cost,
+			Type:         model.CreditTypeRefund,
+			Reason:       reason,
+			BalanceAfter: user.CreditBalance,
+		}).Error
+	})
+}
+
+// Adjust 由管理员调整余额，amount 可正可负，调整后余额不允许为负。
+func (s *CreditService) Adjust(userID string, amount int64, reason string, operatorID string) (int64, error) {
+	if amount == 0 {
+		return 0, errors.New("调整点数不能为 0")
+	}
+
+	var balance int64
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		query := tx.Model(&model.User{}).Where("id = ?", userID)
+		if amount < 0 {
+			// 扣减时额外要求余额足够，避免调成负数。
+			query = query.Where("credit_balance + ? >= 0", amount)
+		}
+		res := query.UpdateColumn("credit_balance", gorm.Expr("credit_balance + ?", amount))
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrInsufficientCredit
+		}
+
+		var user model.User
+		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+			return err
+		}
+		balance = user.CreditBalance
+
+		return tx.Create(&model.CreditTransaction{
+			ID:             newID(),
+			UserID:         userID,
+			Amount:         amount,
+			Type:           model.CreditTypeAdminAdjust,
+			Reason:         reason,
+			BalanceAfter:   user.CreditBalance,
+			OperatorUserID: nullableID(operatorID),
+		}).Error
+	})
+	return balance, err
+}
+
+// TransactionView 是下发给用户的流水记录。
+type TransactionView struct {
+	ID           string `json:"id"`
+	Amount       int64  `json:"amount"`
+	Type         string `json:"type"`
+	Reason       string `json:"reason"`
+	BalanceAfter int64  `json:"balanceAfter"`
+	ModelID      string `json:"modelId,omitempty"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+// History 返回用户的点数流水，最新的在前。
+func (s *CreditService) History(userID string, limit int) ([]TransactionView, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var rows []model.CreditTransaction
+	if err := s.db.Where("user_id = ?", userID).Order("created_at DESC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	views := make([]TransactionView, 0, len(rows))
+	for _, row := range rows {
+		view := TransactionView{
+			ID:           row.ID,
+			Amount:       row.Amount,
+			Type:         row.Type,
+			Reason:       row.Reason,
+			BalanceAfter: row.BalanceAfter,
+			CreatedAt:    formatTime(row.CreatedAt),
+		}
+		if row.ModelID != nil {
+			view.ModelID = *row.ModelID
+		}
+		views = append(views, view)
+	}
+	return views, nil
+}
+
+func nullableID(value string) *string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
