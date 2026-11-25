@@ -1,10 +1,10 @@
-import { FileText, FileStack, ImagePlus, Images, Maximize2, Video } from "lucide-react";
+import { FileText, FileStack, ImagePlus, Images, Sparkles, Video } from "lucide-react";
 
 export const navigationTools = [
     {
         slug: "canvas",
         label: "我的画布",
-        icon: Maximize2,
+        icon: Sparkles,
     },
     {
         slug: "image",

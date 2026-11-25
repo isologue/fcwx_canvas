@@ -1,5 +1,5 @@
 import { Drawer } from "antd";
-import { Database, FileStack, FileText, ImagePlus, Images, Maximize2, ScrollText, Users, Video } from "lucide-react";
+import { Database, FileStack, FileText, ImagePlus, Images, ScrollText, Sparkles, Users, Video } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { useUserStore } from "@/stores/use-user-store";
 
 const groups = [
-    { title: "项目", items: [{ href: "/canvas", label: "画布", icon: Maximize2 }, { href: "/files", label: "PPT/PSD", icon: FileStack }] },
+    { title: "项目", items: [{ href: "/canvas", label: "画布", icon: Sparkles }, { href: "/files", label: "PPT/PSD", icon: FileStack }] },
     {
         title: "资产",
         items: [
