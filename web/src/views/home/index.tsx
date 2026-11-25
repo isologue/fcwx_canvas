@@ -57,7 +57,7 @@ export default function IndexPage() {
     return (
         <main className="relative h-full overflow-y-auto bg-background text-fg">
             {/* 作品展示 */}
-            <section className="mx-auto max-w-7xl px-6 pb-24 pt-24">
+            <section className="mx-auto max-w-7xl px-6 pb-16 pt-6">
                 <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
                     <div>
                         <h2 className="text-2xl font-semibold text-fg sm:text-3xl">作品展示</h2>
