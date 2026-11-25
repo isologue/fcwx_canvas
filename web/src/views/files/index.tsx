@@ -203,33 +203,43 @@ export default function FilesWorkbench() {
                 <aside className="hidden min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card p-3 lg:flex">
                     <WorkbenchLogList logs={rows} selectedIds={selectedIds} activeId={activeId} onSelectedIdsChange={setSelectedIds} onCreate={startNew} onDelete={() => void deleteSelected()} onSelect={setActiveId} />
                 </aside>
-                <section className="min-h-[620px] min-w-0 overflow-y-auto rounded-lg border border-border bg-card p-4 md:p-6 lg:min-h-0">
-                    <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col">
-                        <header className="mb-7 flex flex-wrap items-start justify-between gap-3 border-b border-border pb-5">
-                            <div className="flex items-center gap-3"><span className="flex size-10 items-center justify-center rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"><FileStack className="size-5" /></span><div><h1 className="text-lg font-semibold">文件工作台</h1><p className="mt-1 text-xs text-muted-foreground">生成演示文稿、分层设计稿与矢量文件</p></div></div>
-                            <div className="flex items-center gap-2 lg:hidden"><Button icon={<Plus className="size-4" />} onClick={startNew}>新建</Button><span className="text-xs text-muted-foreground">{logs.length} 条记录</span></div>
-                            <Button icon={<Sparkles className="size-4" />} onClick={() => openConfig(false)}>模型设置</Button>
-                        </header>
-                        {selectedLog ? <TaskDetail log={selectedLog} polling={pollingIds.includes(selectedLog.id)} onRefresh={() => void refreshTask(selectedLog.id, true)} storing={storingIds.includes(selectedLog.id)} onStore={() => void storeFiles(selectedLog.id)} onDownload={(url, name, stored) => void downloadEditableFile(config, selectedLog.model, url, name, stored).catch((error) => message.error(error instanceof Error ? error.message : "文件下载失败"))} /> : (
-                            <>
-                                <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-                                    <Segmented value={kind} onChange={(value) => setKind(value as EditableFileKind)} options={KIND_OPTIONS} />
-                                    <Select className="min-w-52 max-w-full" value={model || undefined} placeholder="选择文件模型" options={modelOptions} onChange={setModel} notFoundContent="请在渠道设置中添加「文件」能力模型" loading={!configReady} showSearch optionFilterProp="label" />
+                <section className="grid gap-3 lg:min-h-0 lg:overflow-hidden xl:grid-cols-[420px_minmax(0,1fr)]">
+                    {/* 参数区：与生图工作台一致，始终可见，不再和结果二选一。 */}
+                    <div className="thin-scrollbar flex flex-col gap-4 rounded-lg border border-border bg-card p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
+                        <div className="flex items-start justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-3">
+                                <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"><FileStack className="size-5" /></span>
+                                <div className="min-w-0">
+                                    <h1 className="text-lg font-semibold">文件工作台</h1>
+                                    <p className="mt-1 text-xs text-muted-foreground">生成演示文稿、分层设计稿与矢量文件</p>
                                 </div>
-                                <label className="mb-2 block text-sm font-medium">生成需求</label>
-                                <Input.TextArea value={prompt} onChange={(event) => setPrompt(event.target.value)} autoSize={{ minRows: 7, maxRows: 15 }} maxLength={131072} showCount placeholder={FILE_INFO[kind].prompt} className="!resize-y" />
-                                <div className="mt-6 flex flex-wrap items-start justify-between gap-4 border-t border-border pt-5">
-                                    <div className="min-w-0 flex-1">
-                                        <div className="mb-2 flex items-center gap-2 text-sm font-medium"><span>参考图片</span>{kind === "psd" ? <Tag color="red">PSD 必需</Tag> : <span className="text-xs text-muted-foreground">可选</span>}</div>
-                                        <Upload accept="image/*" multiple disabled={referenceFiles.length >= MAX_REFERENCE_IMAGES} showUploadList={false} beforeUpload={handleUpload}>
-                                            <Button icon={<UploadCloud className="size-4" />}>添加图片</Button>
-                                        </Upload>
-                                        {referenceFiles.length ? <div className="mt-3 flex flex-wrap gap-2">{referenceFiles.map((file, index) => <div key={`${file.name}-${file.lastModified}-${index}`} className="group relative size-20 overflow-hidden rounded border border-border"><img src={draftImageUrls[index]} alt={file.name} className="size-full object-cover" /><button type="button" aria-label={`移除 ${file.name}`} className="absolute right-1 top-1 rounded bg-black/70 p-1 text-white opacity-0 transition group-hover:opacity-100 focus:opacity-100" onClick={() => setReferenceFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Trash2 className="size-3" /></button></div>)}</div> : null}
-                                    </div>
-                                    <Button type="primary" size="large" icon={<Sparkles className="size-4" />} loading={busy} onClick={() => void createTask()} className="self-end">开始生成</Button>
-                                </div>
-                            </>
-                        )}
+                            </div>
+                            <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openConfig(false)}>模型</Button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <Segmented value={kind} onChange={(value) => setKind(value as EditableFileKind)} options={KIND_OPTIONS} />
+                            <Select className="min-w-40 flex-1" value={model || undefined} placeholder="选择文件模型" options={modelOptions} onChange={setModel} notFoundContent="请在渠道设置中添加「文件」能力模型" loading={!configReady} showSearch optionFilterProp="label" />
+                        </div>
+                        <div>
+                            <label className="mb-2 block text-sm font-medium">生成需求</label>
+                            <Input.TextArea value={prompt} onChange={(event) => setPrompt(event.target.value)} autoSize={{ minRows: 7, maxRows: 18 }} maxLength={131072} showCount placeholder={FILE_INFO[kind].prompt} className="!resize-y" />
+                        </div>
+                        <div>
+                            <div className="mb-2 flex items-center gap-2 text-sm font-medium"><span>参考图片</span>{kind === "psd" ? <Tag color="red">PSD 必需</Tag> : <span className="text-xs text-muted-foreground">可选</span>}</div>
+                            <Upload accept="image/*" multiple disabled={referenceFiles.length >= MAX_REFERENCE_IMAGES} showUploadList={false} beforeUpload={handleUpload}>
+                                <Button icon={<UploadCloud className="size-4" />}>添加图片</Button>
+                            </Upload>
+                            {referenceFiles.length ? <div className="mt-3 flex flex-wrap gap-2">{referenceFiles.map((file, index) => <div key={`${file.name}-${file.lastModified}-${index}`} className="group relative size-20 overflow-hidden rounded border border-border"><img src={draftImageUrls[index]} alt={file.name} className="size-full object-cover" /><button type="button" aria-label={`移除 ${file.name}`} className="absolute right-1 top-1 rounded bg-black/70 p-1 text-white opacity-0 transition group-hover:opacity-100 focus:opacity-100" onClick={() => setReferenceFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Trash2 className="size-3" /></button></div>)}</div> : null}
+                        </div>
+                        <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={busy} onClick={() => void createTask()}>开始生成</Button>
+                    </div>
+                    {/* 结果区 */}
+                    <div className="thin-scrollbar rounded-lg border border-border bg-card p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto lg:p-5">
+                        <div className="mb-4 flex items-center justify-between gap-3">
+                            <h2 className="text-xl font-semibold">生成结果</h2>
+                            {selectedLog ? <Tag className="m-0 px-2 py-1">{STATUS_LABEL[selectedLog.status]}</Tag> : null}
+                        </div>
+                        {selectedLog ? <TaskDetail log={selectedLog} polling={pollingIds.includes(selectedLog.id)} onRefresh={() => void refreshTask(selectedLog.id, true)} storing={storingIds.includes(selectedLog.id)} onStore={() => void storeFiles(selectedLog.id)} onDownload={(url, name, stored) => void downloadEditableFile(config, selectedLog.model, url, name, stored).catch((error) => message.error(error instanceof Error ? error.message : "文件下载失败"))} /> : <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-border text-center lg:min-h-[520px]"><FileStack className="mb-4 size-11 text-muted-foreground/50" /><p className="text-sm text-muted-foreground">左侧填写需求并生成，或从记录里选一条查看结果</p></div>}
                     </div>
                 </section>
             </div>
