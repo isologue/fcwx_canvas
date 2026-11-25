@@ -26,14 +26,14 @@ export function AppSidebar() {
             title: "项目",
             items: [
                 { href: "/canvas", label: "画布", icon: Maximize2 },
+                { href: "/image", label: "生图工作台", icon: ImagePlus },
+                { href: "/video", label: "视频创作台", icon: Video },
                 { href: "/files", label: "文件工作台", icon: FileStack },
             ],
         },
         {
             title: "资产",
             items: [
-                { href: "/image", label: "生图工作台", icon: ImagePlus },
-                { href: "/video", label: "视频创作台", icon: Video },
                 { href: "/prompts", label: "提示词库", icon: FileText },
                 { href: "/assets", label: "我的资产", icon: Images },
                 { href: "/credits", label: "点数记录", icon: Coins },
