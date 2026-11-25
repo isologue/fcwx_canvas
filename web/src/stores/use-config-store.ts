@@ -240,7 +240,7 @@ export const useConfigStore = create<ConfigStore>()(
             config: defaultConfig,
             webdav: defaultWebdavSyncConfig,
             isConfigOpen: false,
-            configTab: "channels",
+            configTab: "preferences",
             shouldPromptContinue: false,
             configLoaded: false,
             canManageConfig: false,
@@ -274,7 +274,7 @@ export const useConfigStore = create<ConfigStore>()(
                     canManageUrl: Boolean(canManageUrl),
                 }),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
-            openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => {
+            openConfigDialog: (shouldPromptContinue = false, configTab = "preferences") => {
                 if (!get().canManageConfig) return;
                 set({ isConfigOpen: true, shouldPromptContinue, configTab });
             },

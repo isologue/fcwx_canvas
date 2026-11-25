@@ -27,7 +27,7 @@ const modelGroups: ModelGroup[] = [
     { capability: "audio", modelKey: "audioModel", defaultLabel: "默认音频模型" },
 ];
 
-export function AppConfigPanel({ showDoneButton = false, initialTab = "channels" }: { showDoneButton?: boolean; initialTab?: ConfigTabKey }) {
+export function AppConfigPanel({ showDoneButton = false, initialTab = "preferences" }: { showDoneButton?: boolean; initialTab?: ConfigTabKey }) {
     const { message } = App.useApp();
     const configInputRef = useRef<HTMLInputElement>(null);
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
@@ -52,7 +52,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const webdavReady = Boolean(webdav.url.trim() && webdav.username.trim() && webdav.publicUrlPrefix.trim() && (webdav.password.trim() || webdav.passwordConfigured));
-    useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav") && !canManagePromptSources ? "channels" : initialTab), [canManagePromptSources, initialTab]);
+    useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav") && !canManagePromptSources ? "preferences" : initialTab), [canManagePromptSources, initialTab]);
     const saveConfig = (nextConfig: AiConfig) => {
         (Object.keys(nextConfig) as Array<keyof AiConfig>).forEach((key) => updateConfig(key, nextConfig[key]));
     };
