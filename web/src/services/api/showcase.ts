@@ -58,29 +58,3 @@ export async function reorderShowcase(ids: string[]): Promise<void> {
         body: JSON.stringify({ ids }),
     });
 }
-/** 素材库里的图片，供作品展示挑选。 */
-export type ShowcaseAsset = {
-    resourceId: string;
-    storageKey: string;
-    title: string;
-    userId: string;
-    username?: string;
-};
-
-export async function fetchShowcaseAssets(): Promise<ShowcaseAsset[]> {
-    const data = await request<{ items?: Array<{ resourceId?: string; storageKey?: string; title?: string; kind?: string; userId?: string; username?: string }> }>("/go-api/admin/resources?page=1&pageSize=200");
-    return (data.items || [])
-        .filter((item) => item.kind === "image" && item.storageKey && item.userId)
-        .map((item) => ({
-            resourceId: item.resourceId || "",
-            storageKey: item.storageKey || "",
-            title: item.title || "未命名",
-            userId: item.userId || "",
-            username: item.username,
-        }));
-}
-
-/** 素材缩略图走需要登录的资源接口，管理员用它来挑选；该接口要求带上资源所属用户。 */
-export function showcaseAssetPreview(asset: { resourceId: string; userId: string }) {
-    return `/go-api/admin/resources/${encodeURIComponent(asset.resourceId)}/content?userId=${encodeURIComponent(asset.userId)}`;
-}

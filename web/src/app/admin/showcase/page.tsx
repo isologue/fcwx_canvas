@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { App, Button, Form, Input, InputNumber, Modal, Select, Switch, Tag, Tooltip, Upload } from "antd";
 import type { UploadProps } from "antd";
 import { ArrowDown, ArrowUp, ImagePlus, Images, Pencil, Plus, Trash2 } from "lucide-react";
@@ -8,7 +8,8 @@ import { ArrowDown, ArrowUp, ImagePlus, Images, Pencil, Plus, Trash2 } from "luc
 import { AdminRequired } from "@/components/layout/admin-required";
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { uploadResourceFile } from "@/services/api/resource-upload";
-import { deleteShowcase, fetchAdminShowcase, fetchShowcaseAssets, reorderShowcase, saveShowcase, showcaseAssetPreview, type ShowcaseAsset, type ShowcaseItem } from "@/services/api/showcase";
+import { deleteShowcase, fetchAdminShowcase, reorderShowcase, saveShowcase, type ShowcaseItem } from "@/services/api/showcase";
+import { useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
 
 type ShowcaseForm = {
     title: string;
@@ -31,8 +32,10 @@ export default function AdminShowcasePage() {
     // 保存时用公开路径，预览时用登录态路径或本地对象 URL——新图还没保存，公开接口查不到它。
     const [imagePreview, setImagePreview] = useState("");
     const [assetOpen, setAssetOpen] = useState(false);
-    const [assetLoading, setAssetLoading] = useState(false);
-    const [assets, setAssets] = useState<ShowcaseAsset[]>([]);
+    // 只列当前用户「我的资产」里的图片，不涉及其他用户。
+    // selector 必须返回稳定引用，否则 zustand 会判定每次都变化而无限重渲染。
+    const allAssets = useAssetStore((state) => state.assets);
+    const assetImages = useMemo(() => allAssets.filter((asset): asset is ImageAsset => asset.kind === "image"), [allAssets]);
 
     const load = async () => {
         setLoading(true);
@@ -62,15 +65,25 @@ export default function AdminShowcasePage() {
         setOpen(true);
     };
 
-    const openAssets = async () => {
-        setAssetOpen(true);
-        setAssetLoading(true);
+
+    // 选中「我的资产」里的一张图：已上传过的直接用它的 key，没上传的先传一次。
+    const pickAsset = async (asset: ImageAsset) => {
         try {
-            setAssets(await fetchShowcaseAssets());
+            if (asset.data.storageKey) {
+                setImageUrl(`/go-api/showcase/images/${asset.data.storageKey}`);
+                setImagePreview(asset.coverUrl || asset.data.dataUrl);
+                setAssetOpen(false);
+                return;
+            }
+            // 本地资产还没进服务端，先上传一份才能被访客看到。
+            const blob = await fetch(asset.data.dataUrl).then((res) => res.blob());
+            const key = `showcase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            await uploadResourceFile(key, blob, { title: asset.title, source: "showcase" }, undefined);
+            setImageUrl(`/go-api/showcase/images/${key}`);
+            setImagePreview(asset.data.dataUrl);
+            setAssetOpen(false);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "加载素材失败");
-        } finally {
-            setAssetLoading(false);
+            message.error(error instanceof Error ? error.message : "使用该资产失败");
         }
     };
 
@@ -236,8 +249,8 @@ export default function AdminShowcasePage() {
                                         上传图片
                                     </Button>
                                 </Upload>
-                                <Button icon={<Images className="size-4" />} onClick={() => void openAssets()}>
-                                    从素材库选择
+                                <Button icon={<Images className="size-4" />} onClick={() => setAssetOpen(true)}>
+                                    从我的资产选择
                                 </Button>
                             </div>
                             <Input value={imageUrl} onChange={(event) => { setImageUrl(event.target.value); setImagePreview(event.target.value); }} placeholder="或粘贴图片地址：https://… 或 /go-api/storage/files/…" />
@@ -263,30 +276,23 @@ export default function AdminShowcasePage() {
                 </Form>
             </Modal>
 
-            <Modal open={assetOpen} title="从素材库选择" footer={null} onCancel={() => setAssetOpen(false)} width={820}>
-                {assetLoading ? (
-                    <div className="py-16 text-center text-sm text-fg-muted">加载中…</div>
-                ) : assets.length ? (
+            <Modal open={assetOpen} title="从我的资产选择" footer={null} onCancel={() => setAssetOpen(false)} width={820}>
+                {assetImages.length ? (
                     <div className="grid max-h-[62vh] grid-cols-3 gap-3 overflow-y-auto pr-1 sm:grid-cols-4">
-                        {assets.map((asset) => (
+                        {assetImages.map((asset) => (
                             <button
-                                key={asset.resourceId}
+                                key={asset.id}
                                 type="button"
-                                onClick={() => {
-                                    // 保存用公开路径，预览用素材接口（此时作品还没保存，公开接口还不认这个 key）。
-                                    setImageUrl(`/go-api/showcase/images/${asset.storageKey}`);
-                                    setImagePreview(showcaseAssetPreview(asset));
-                                    setAssetOpen(false);
-                                }}
+                                onClick={() => void pickAsset(asset)}
                                 className="group overflow-hidden rounded-lg border border-line bg-surface text-left transition hover:border-line-strong"
                             >
-                                <img src={showcaseAssetPreview(asset)} alt={asset.title} className="aspect-square w-full object-cover" loading="lazy" />
+                                <img src={asset.coverUrl || asset.data.dataUrl} alt={asset.title} className="aspect-square w-full object-cover" loading="lazy" />
                                 <div className="truncate px-2 py-1.5 text-xs text-fg-muted">{asset.title}</div>
                             </button>
                         ))}
                     </div>
                 ) : (
-                    <div className="py-16 text-center text-sm text-fg-muted">素材库里还没有图片，先上传一张吧。</div>
+                    <div className="py-16 text-center text-sm text-fg-muted">「我的资产」里还没有图片，先在画布或生成页保存几张吧。</div>
                 )}
             </Modal>
         </AdminRequired>
