@@ -2350,8 +2350,29 @@ function InfiniteCanvasPage() {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt } } : node)));
     }, []);
 
-    const handleConfigNodeChange = useCallback((nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => {
+    const handleConfigNodeChange = useCallback((nodeId: string, patch?: Partial<CanvasNodeData["metadata"]>) => {
+        if (!patch) return;
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyNodeConfigPatch(node, patch) : node)));
+        /*
+         * 画布里改的参数同样记到个人偏好：新建节点、新建画布会沿用上次的选择，
+         * 和图片创作 / 视频创作里的改动走同一套「无感记录」。
+         */
+        const node = nodesRef.current.find((item) => item.id === nodeId);
+        const updateConfig = useConfigStore.getState().updateConfig;
+        const modelKey = node?.type === CanvasNodeType.Video ? "videoModel" : node?.type === CanvasNodeType.Audio ? "audioModel" : node?.type === CanvasNodeType.Text ? "textModel" : "imageModel";
+        if (typeof patch.model === "string" && patch.model) updateConfig(modelKey, patch.model);
+        if (typeof patch.quality === "string") updateConfig("quality", patch.quality);
+        if (typeof patch.resolution === "string") updateConfig("resolution", patch.resolution);
+        if (typeof patch.size === "string") updateConfig("size", patch.size);
+        if (typeof patch.background === "string") updateConfig("background", patch.background);
+        if (typeof patch.count === "number" && patch.count > 0) updateConfig("canvasImageCount", String(patch.count));
+        // 节点里的视频参数用的是 seconds / generateAudio / watermark 这些短键名。
+        if (typeof patch.seconds === "string") updateConfig("videoSeconds", patch.seconds);
+        if (typeof patch.videoMode === "string") updateConfig("videoMode", patch.videoMode);
+        if (typeof patch.generateAudio === "string") updateConfig("videoGenerateAudio", patch.generateAudio);
+        if (typeof patch.watermark === "string") updateConfig("videoWatermark", patch.watermark);
+        if (typeof patch.vquality === "string") updateConfig("vquality", patch.vquality);
+        if (typeof patch.reasoningEffort === "string") updateConfig("reasoningEffort", patch.reasoningEffort as AiConfig["reasoningEffort"]);
     }, []);
 
     const downloadNodeImage = useCallback((node: CanvasNodeData) => {
