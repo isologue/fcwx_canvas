@@ -138,6 +138,8 @@ export default function QuickCreatePage() {
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [dragging, setDragging] = useState(false);
     const [sessionsOpen, setSessionsOpen] = useState(false);
+    // 弹确认框时鼠标会离开侧栏，这里锁住避免面板自动收起。
+    const sessionsHoldRef = useRef(false);
     const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
     // 视频模式：参考视频/音频与单条生成结果（视频目前一次出一条）。
     const [videoRefs, setVideoRefs] = useState<ReferenceVideo[]>([]);
@@ -608,12 +610,12 @@ export default function QuickCreatePage() {
                 initial={{ width: 0, opacity: 0 }}
                 animate={{ width: sessionsOpen ? 225 : 0, opacity: sessionsOpen ? 1 : 0 }}
                 transition={{ duration: PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-                onMouseLeave={() => setSessionsOpen(false)}
+                onMouseLeave={() => { if (!sessionsHoldRef.current) setSessionsOpen(false); }}
                 style={{ overflow: "clip" }}
                 className="relative z-[60] hidden h-full shrink-0 md:block"
             >
                 <div className="flex h-full w-56 flex-col border-r border-line">
-                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} onRemoveMany={removeLogs} />
+                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} onRemoveMany={removeLogs} onHoldOpen={(hold) => { sessionsHoldRef.current = hold; }} />
                 </div>
             </motion.aside>
 
@@ -645,6 +647,7 @@ export default function QuickCreatePage() {
                     onSelect={selectLog}
                     onRemove={removeLog}
                     onRemoveMany={removeLogs}
+                    onHoldOpen={(hold) => { sessionsHoldRef.current = hold; }}
                 />
             </Drawer>
 
@@ -868,6 +871,7 @@ function SessionPanel({
     onSelect,
     onRemove,
     onRemoveMany,
+    onHoldOpen,
 }: {
     logs: GenerationLog[];
     activeLogId: string | null;
@@ -875,6 +879,7 @@ function SessionPanel({
     onSelect: (logId: string) => void;
     onRemove: (logId: string) => void;
     onRemoveMany: (logIds: string[]) => void;
+    onHoldOpen: (hold: boolean) => void;
 }) {
     const [selecting, setSelecting] = useState(false);
     const [selected, setSelected] = useState<string[]>([]);
@@ -892,6 +897,25 @@ function SessionPanel({
         setSelecting(false);
         setSelected([]);
     };
+    const { modal } = App.useApp();
+    const confirmRemove = () => {
+        if (!selected.length) return;
+        // 弹窗期间鼠标会离开侧栏，锁一下不让面板自动收起。
+        onHoldOpen(true);
+        modal.confirm({
+            title: `删除 ${selected.length} 条记录？`,
+            content: "记录会和这些记录生成的图片一起删除，无法恢复。",
+            okText: "删除",
+            okButtonProps: { danger: true },
+            cancelText: "取消",
+            onOk: () => {
+                onRemoveMany(selected);
+                exitSelecting();
+                onHoldOpen(false);
+            },
+            onCancel: () => onHoldOpen(false),
+        });
+    };
 
     return (
         <>
@@ -906,10 +930,7 @@ function SessionPanel({
                             <button
                                 type="button"
                                 disabled={!selected.length}
-                                onClick={() => {
-                                    onRemoveMany(selected);
-                                    exitSelecting();
-                                }}
+                                onClick={confirmRemove}
                                 className="rounded px-1.5 py-1 transition hover:bg-surface-hover disabled:opacity-40"
                             >
                                 <span className="text-xs text-red-600">删除</span>
