@@ -121,8 +121,8 @@ export function AspectPill({ options, value, onChange }: { options: ParamOption[
     return (
         <Popover
             trigger="click"
-            placement="topLeft"
-            arrow={false}
+            placement="top"
+            arrow={{ pointAtCenter: true }}
             content={
                 <div className="grid grid-cols-4 gap-1.5">
                     {options.map((option) => (
