@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { App, Tooltip } from "antd";
-import { ArrowUp, ChevronRight, Download, FolderPlus, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
+import { App, Drawer, Tooltip } from "antd";
+import { ArrowUp, ChevronRight, Download, FolderPlus, History, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -79,6 +79,7 @@ export default function QuickCreatePage() {
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [dragging, setDragging] = useState(false);
     const [sessionsOpen, setSessionsOpen] = useState(false);
+    const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
     // 本页参数独立于工作台：固定从 auto / 高 / auto / 1 起步，只影响这里的生成请求。
     const [resolution, setResolution] = useState("auto");
     const [quality, setQuality] = useState("high");
@@ -351,40 +352,42 @@ export default function QuickCreatePage() {
                 className="relative z-[60] hidden h-full shrink-0 md:block"
             >
                 <div className="flex h-full w-56 flex-col border-r border-line">
-                    <div className="flex h-12 shrink-0 items-center justify-between px-3">
-                        <span className="text-sm font-semibold">会话</span>
-                        <Tooltip title="新建">
-                            <button type="button" onClick={reset} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="新建">
-                                <Plus className={`size-4 ${TEXT_MUTED}`} />
-                            </button>
-                        </Tooltip>
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-                        {logs.length ? (
-                            logs.map((log) => (
-                                <div key={log.id} className={`group mb-0.5 flex items-center gap-2 rounded-lg px-2 py-2 transition ${log.id === activeLogId ? "bg-surface-hover" : "hover:bg-surface-hover"}`}>
-                                    <button type="button" onClick={() => setActiveLogId(log.id)} className="min-w-0 flex-1 text-left">
-                                        <div className="truncate text-sm text-fg">{log.prompt || "未命名"}</div>
-                                        <div className="mt-0.5 truncate text-xs text-fg-faint">
-                                            {log.status} · {log.time}
-                                        </div>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => removeLog(log.id)}
-                                        className="shrink-0 rounded p-1 opacity-0 transition hover:bg-surface group-hover:opacity-100"
-                                        aria-label="删除记录"
-                                    >
-                                        <Trash2 className={`size-3.5 ${TEXT_MUTED}`} />
-                                    </button>
-                                </div>
-                            ))
-                        ) : (
-                            <div className="px-2 py-8 text-center text-xs text-fg-faint">还没有创作记录</div>
-                        )}
-                    </div>
+                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={setActiveLogId} onRemove={removeLog} />
                 </div>
             </motion.aside>
+
+            {/* 手机端没有 hover，会话改成抽屉：点左上角按钮滑出，点遮罩关闭。 */}
+            <button
+                type="button"
+                aria-label="打开会话"
+                onClick={() => setMobileSessionsOpen(true)}
+                className="absolute left-2 top-2 z-[70] flex size-8 items-center justify-center rounded-full border border-line bg-surface shadow-sm md:hidden"
+            >
+                <History className={`size-4 ${TEXT_MUTED}`} />
+            </button>
+            <Drawer
+                placement="left"
+                width={280}
+                open={mobileSessionsOpen}
+                onClose={() => setMobileSessionsOpen(false)}
+                closable={false}
+                styles={{ body: { padding: 0 } }}
+                className="md:hidden"
+            >
+                <SessionPanel
+                    logs={logs}
+                    activeLogId={activeLogId}
+                    onNew={() => {
+                        reset();
+                        setMobileSessionsOpen(false);
+                    }}
+                    onSelect={(logId) => {
+                        setActiveLogId(logId);
+                        setMobileSessionsOpen(false);
+                    }}
+                    onRemove={removeLog}
+                />
+            </Drawer>
 
             <div className="flex min-w-0 flex-1 flex-col">
                 <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -552,5 +555,57 @@ export default function QuickCreatePage() {
             />
             <AssetPickerModal open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onInsert={(payload) => void insertPickedAsset(payload)} />
         </div>
+    );
+}
+
+/** 会话列表：桌面侧栏和手机抽屉共用同一份，避免两处各写一遍。 */
+function SessionPanel({
+    logs,
+    activeLogId,
+    onNew,
+    onSelect,
+    onRemove,
+}: {
+    logs: GenerationLog[];
+    activeLogId: string | null;
+    onNew: () => void;
+    onSelect: (logId: string) => void;
+    onRemove: (logId: string) => void;
+}) {
+    return (
+        <>
+            <div className="flex h-12 shrink-0 items-center justify-between px-3">
+                <span className="text-sm font-semibold">会话</span>
+                <Tooltip title="新建">
+                    <button type="button" onClick={onNew} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="新建">
+                        <Plus className={`size-4 ${TEXT_MUTED}`} />
+                    </button>
+                </Tooltip>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+                {logs.length ? (
+                    logs.map((log) => (
+                        <div key={log.id} className={`group mb-0.5 flex items-center gap-2 rounded-lg px-2 py-2 transition ${log.id === activeLogId ? "bg-surface-hover" : "hover:bg-surface-hover"}`}>
+                            <button type="button" onClick={() => onSelect(log.id)} className="min-w-0 flex-1 text-left">
+                                <div className="truncate text-sm text-fg">{log.prompt || "未命名"}</div>
+                                <div className="mt-0.5 truncate text-xs text-fg-faint">
+                                    {log.status} · {log.time}
+                                </div>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => onRemove(log.id)}
+                                className="shrink-0 rounded p-1 opacity-0 transition hover:bg-surface group-hover:opacity-100"
+                                aria-label="删除记录"
+                            >
+                                <Trash2 className={`size-3.5 ${TEXT_MUTED}`} />
+                            </button>
+                        </div>
+                    ))
+                ) : (
+                    <div className="px-2 py-8 text-center text-xs text-fg-faint">还没有创作记录</div>
+                )}
+            </div>
+        </>
     );
 }
