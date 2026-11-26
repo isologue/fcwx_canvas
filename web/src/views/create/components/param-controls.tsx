@@ -120,7 +120,7 @@ export function AspectPill({ options, value, onChange }: { options: ParamOption[
                             className={`flex w-16 flex-col items-center gap-1.5 rounded-lg border py-2 transition ${option.value === value ? "border-fg bg-surface-hover" : "border-line hover:border-line-strong"}`}
                         >
                             <span className="flex size-6 items-center justify-center">
-                                <AspectGlyph ratio={option.value} />
+                                <AspectGlyph ratio={option.value} max={20} />
                             </span>
                             <span className="text-xs text-fg">{option.label}</span>
                         </button>
@@ -129,8 +129,8 @@ export function AspectPill({ options, value, onChange }: { options: ParamOption[
             }
         >
             <button type="button" className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
-                <span className="flex size-3 shrink-0 items-center justify-center">
-                    <AspectGlyph ratio={value} />
+                <span className="flex size-3.5 shrink-0 items-center justify-center">
+                    <AspectGlyph ratio={value} max={13} />
                 </span>
                 <span className="text-fg-muted">{current}</span>
                 <ChevronDown className="size-3 shrink-0 text-fg-muted opacity-60" />
@@ -139,14 +139,14 @@ export function AspectPill({ options, value, onChange }: { options: ParamOption[
     );
 }
 
-function AspectGlyph({ ratio }: { ratio: string }) {
+/** 用线框示意宽高比。max 必须不超过外层容器，否则会被 flex 压成别的形状。 */
+function AspectGlyph({ ratio, max = 20 }: { ratio: string; max?: number }) {
     if (!ratio.includes(":")) return <span className="size-1.5 rounded-full bg-fg-faint" />;
     const [w, h] = ratio.split(":").map(Number);
     if (!w || !h) return <span className="size-1.5 rounded-full bg-fg-faint" />;
-    const MAX = 20;
-    const width = w >= h ? MAX : (MAX * w) / h;
-    const height = w >= h ? (MAX * h) / w : MAX;
-    return <span className="border border-fg" style={{ width, height }} />;
+    const width = w >= h ? max : (max * w) / h;
+    const height = w >= h ? (max * h) / w : max;
+    return <span className="shrink-0 border border-fg" style={{ width, height }} />;
 }
 
 /** 张数：直接输入，范围 1–500。 */
