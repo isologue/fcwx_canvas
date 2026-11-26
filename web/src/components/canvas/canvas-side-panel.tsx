@@ -19,6 +19,7 @@ import { uploadImage } from "@/services/image-storage";
 import { referenceImageFileError } from "@/lib/reference-image-limits";
 import { useAssetStore, type Asset, type AssetKind } from "@/stores/use-asset-store";
 import { CANVAS_SIDE_PANEL_MAX_WIDTH, CANVAS_SIDE_PANEL_MIN_WIDTH, CANVAS_SIDE_PANEL_MOTION_MS, useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
+import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
@@ -110,14 +111,17 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                     <TabButton label="资产" active={tab === "assets"} theme={theme} onClick={() => setTab("assets")} />
                     <TabButton label="提示词库" active={tab === "prompts"} theme={theme} onClick={() => setTab("prompts")} />
                 </div>
-                <div className="mt-2 min-h-0 flex-1 overflow-hidden">
-                    {tab === "canvas" ? (
-                        <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
-                    ) : tab === "assets" ? (
-                        <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
-                    ) : (
-                        <CanvasPromptsTab onInsert={onInsertAsset} theme={theme} />
-                    )}
+                <div className="mt-2 flex min-h-0 flex-1 flex-col overflow-hidden">
+                    <div className="min-h-0 flex-1 overflow-hidden">
+                        {tab === "canvas" ? (
+                            <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
+                        ) : tab === "assets" ? (
+                            <CanvasAssetsTab onInsert={onInsertAsset} theme={theme} />
+                        ) : (
+                            <CanvasPromptsTab onInsert={onInsertAsset} theme={theme} />
+                        )}
+                    </div>
+                    {tab === "canvas" ? <RegenerateBehaviorRow theme={theme} /> : null}
                 </div>
                 <button type="button" className="absolute inset-y-0 right-0 z-40 w-4 translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label="调整左侧面板宽度" />
             </motion.aside>
@@ -125,8 +129,40 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
     );
 }
 
-function TabButton({ label, active, theme, onClick }: { label: string; active: boolean; theme: CanvasTheme; onClick: () => void }) {
+/** 已有节点再次生成时的落点。改动通过 updateConfig 记进个人偏好，下次进画布仍然生效。 */
+function RegenerateBehaviorRow({ theme }: { theme: CanvasTheme }) {
+    const value = useConfigStore((state) => state.config.nodeRegenerateBehavior);
+    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const options = [
+        { value: "new-node" as const, label: "新建节点" },
+        { value: "overwrite" as const, label: "原地覆盖" },
+    ];
     return (
+        <div className="shrink-0 border-t px-3 py-2.5" style={{ borderColor: theme.toolbar.border }}>
+            <div className="mb-1.5 text-[11px]" style={{ color: theme.node.muted }}>
+                再次生成已有节点时
+            </div>
+            <div className="flex gap-0.5 rounded-full p-0.5" style={{ background: theme.toolbar.activeBg }}>
+                {options.map((option) => {
+                    const active = value === option.value;
+                    return (
+                        <button
+                            key={option.value}
+                            type="button"
+                            onClick={() => updateConfig("nodeRegenerateBehavior", option.value)}
+                            className="flex-1 rounded-full py-1 text-[11px] transition"
+                            style={{ background: active ? theme.node.text : "transparent", color: active ? theme.node.panel : theme.node.muted }}
+                        >
+                            {option.label}
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+function TabButton({ label, active, theme, onClick }: { label: string; active: boolean; theme: CanvasTheme; onClick: () => void }) {    return (
         <button type="button" onClick={onClick} className="relative pb-1.5 text-sm font-semibold transition-opacity" style={{ color: theme.node.text, opacity: active ? 1 : 0.45 }}>
             {label}
             {active ? <motion.span layoutId="sidePanelTabIndicator" className="absolute inset-x-0 -bottom-px h-0.5 rounded-full" style={{ background: theme.toolbar.activeText }} transition={{ type: "spring", stiffness: 500, damping: 34 }} /> : null}
