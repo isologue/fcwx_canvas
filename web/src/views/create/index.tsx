@@ -18,6 +18,7 @@ import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCred
 import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask } from "@/services/api/editable-files";
 import type { EditableFileKind } from "@/types/file-generation";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { storageFileUrl } from "@/services/storage-url";
 import { uploadMediaFile } from "@/services/file-storage";
 import { buildVideoConfig } from "@/lib/video-config";
 import { createUserLogStore } from "@/services/user-log-store";
@@ -420,7 +421,13 @@ export default function QuickCreatePage() {
         const log = logsRef.current.find((entry) => entry.id === logId);
         if (!log) return;
         setPrompt(log.prompt || "");
-        setReferences(log.references || []);
+        // 旧记录里可能存的是本次会话有效的 blob: 地址，回显时按 storageKey 换成稳定地址，避免裂图。
+        setReferences(
+            (log.references || []).map((reference) => ({
+                ...reference,
+                dataUrl: reference.storageKey && (!reference.dataUrl || reference.dataUrl.startsWith("blob:")) ? storageFileUrl(reference.storageKey) : reference.dataUrl,
+            })),
+        );
         const nextResolution = log.config?.resolution;
         if (nextResolution && RESOLUTION_OPTIONS.some((option) => option.value === nextResolution)) updateConfig("resolution", nextResolution);
         const nextQuality = log.config?.quality;
@@ -474,7 +481,7 @@ export default function QuickCreatePage() {
                 });
                 const stored = await uploadImage(dataUrl, { title: file.name });
                 accumulated += stored.bytes;
-                setReferences((value) => [...value, { id: nanoid(), name: file.name, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
+                setReferences((value) => [...value, { id: nanoid(), name: file.name, type: stored.mimeType, dataUrl: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
             } catch (error) {
                 message.error(error instanceof Error ? error.message : "参考图上传失败");
             }
@@ -498,7 +505,7 @@ export default function QuickCreatePage() {
             return;
         }
         const stored = payload.storageKey ? { ...payload, url: payload.dataUrl, mimeType: payload.mimeType || "" } : await uploadImage(payload.dataUrl, { title: payload.title });
-        setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
+        setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
     };
 
     const saveToAssets = (image: GeneratedImage) => {
@@ -515,7 +522,7 @@ export default function QuickCreatePage() {
     };
 
     const reuseAsReference = (image: GeneratedImage) => {
-        setReferences((value) => [...value, { id: nanoid(), name: `结果-${value.length + 1}`, type: image.mimeType || "image/png", dataUrl: image.dataUrl, storageKey: image.storageKey, bytes: image.bytes }]);
+        setReferences((value) => [...value, { id: nanoid(), name: `结果-${value.length + 1}`, type: image.mimeType || "image/png", dataUrl: image.storageKey ? storageFileUrl(image.storageKey) : image.dataUrl, storageKey: image.storageKey, bytes: image.bytes }]);
         message.success("已加入参考图");
     };
 
