@@ -29,9 +29,20 @@ export type GenerationResult = {
     error?: string;
 };
 
+/** 单条结果生成时实际使用的参数；同一会话多次生成参数可能不同，所以按条记录。 */
+export type ItemRequestMeta = {
+    model?: string;
+    quality?: string;
+    resolution?: string;
+    size?: string;
+    seconds?: string;
+    kind?: string;
+};
+
 export type ImageGenerationLogItem = {
     id: string;
     status: "creating" | "waiting" | "rendering" | "success" | "failed";
+    requestMeta?: ItemRequestMeta;
     task?: ImageGenerationTask;
     progress?: number;
     taskCreatedAt?: number;

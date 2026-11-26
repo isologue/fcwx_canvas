@@ -12,6 +12,7 @@ import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { buildImageGenerationLog, compactImageLogTraces, finalizeImageLog } from "@/lib/image-generation-log";
+import type { ItemRequestMeta } from "@/types/image-generation";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
@@ -331,7 +332,8 @@ export default function QuickCreatePage() {
         const controller = new AbortController();
         abortRef.current = controller;
         const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
-        const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const }));
+        const requestMeta: ItemRequestMeta = { model, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
+        const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const, requestMeta }));
         /*
          * 同一次会话里多次生成要累加，不能把上一次的结果冲掉。
          * 只有点了「新建」（activeLogId 为空）才另起一条记录。
@@ -384,7 +386,7 @@ export default function QuickCreatePage() {
         abortRef.current = controller;
         const videoId = nanoid();
         const patchVideo = (patch: Partial<QuickVideoResult>) => setVideos((value) => value.map((item) => (item.id === videoId ? { ...item, ...patch } : item)));
-        setVideos((value) => [...value, { id: videoId, status: "pending" }]);
+        setVideos((value) => [...value, { id: videoId, status: "pending", meta: { model: videoModel, resolution: effectiveConfig.vquality, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
         setRunning(true);
         const startedAt = Date.now();
         let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
@@ -438,7 +440,7 @@ export default function QuickCreatePage() {
         }
         const fileId = nanoid();
         const patchFile = (patch: Partial<QuickFileResult>) => setFiles((value) => value.map((item) => (item.id === fileId ? { ...item, ...patch } : item)));
-        setFiles((value) => [...value, { id: fileId, status: "pending" }]);
+        setFiles((value) => [...value, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
         setRunning(true);
         try {
             const task = await createEditableFileTask(effectiveConfig, fileModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: references.map((item) => item.dataUrl) });
@@ -687,6 +689,7 @@ export default function QuickCreatePage() {
                         ) : items.length ? (
                             <ResultCarousel
                                 items={items}
+                                fallbackMeta={{ model: activeLog?.model, quality: activeLog?.config.quality, resolution: activeLog?.config.resolution, size: activeLog?.config.size }}
                                 onSave={saveToAssets}
                                 onReference={reuseAsReference}
                                 onDownload={(image, index) => saveAs(image.dataUrl, `quick-${index + 1}.png`)}

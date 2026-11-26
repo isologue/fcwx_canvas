@@ -5,13 +5,39 @@ import { Image } from "antd";
 import { ChevronLeft, ChevronRight, Download, FileStack } from "lucide-react";
 import { motion } from "motion/react";
 
-import type { GeneratedImage, ImageGenerationLogItem } from "@/types/image-generation";
+import type { GeneratedImage, ImageGenerationLogItem, ItemRequestMeta } from "@/types/image-generation";
 import { DotMatrixLoader } from "./dot-matrix-loader";
 
 const TEXT_MUTED = "text-fg-muted";
 
-export type QuickVideoResult = { id: string; status: "pending" | "success" | "failed"; url?: string; error?: string };
-export type QuickFileResult = { id: string; status: "pending" | "success" | "failed"; url?: string; name?: string; error?: string };
+const QUALITY_LABELS: Record<string, string> = { auto: "自动匹配", low: "低", medium: "中", high: "高", max: "最高" };
+const KIND_LABELS: Record<string, string> = { ppt: "PPTX", psd: "PSD", svg: "SVG" };
+
+/** 结果下方那行小字：用了什么模型、什么画质/分辨率/比例。 */
+function MetaLine({ meta }: { meta?: ItemRequestMeta }) {
+    if (!meta) return null;
+    // 模型 ID 形如 "<channelId>::<modelName>"，只展示模型名本身。
+    const model = meta.model ? meta.model.split("::").pop() : "";
+    const resolution = meta.resolution ? (/^\d+$/.test(meta.resolution) ? `${meta.resolution}p` : meta.resolution === "auto" ? "自动" : meta.resolution) : "";
+    const parts = [
+        model,
+        meta.kind ? KIND_LABELS[meta.kind] || meta.kind : "",
+        meta.quality ? QUALITY_LABELS[meta.quality] || meta.quality : "",
+        resolution,
+        meta.seconds ? `${meta.seconds}s` : "",
+        meta.size ? (meta.size === "auto" ? "自动" : meta.size) : "",
+    ].filter(Boolean);
+    if (!parts.length) return null;
+    const text = parts.join(" · ");
+    return (
+        <div data-testid="result-meta" className="max-w-[560px] truncate px-1 text-center text-xs text-fg-faint" title={text}>
+            {text}
+        </div>
+    );
+}
+
+export type QuickVideoResult = { id: string; status: "pending" | "success" | "failed"; url?: string; error?: string; meta?: ItemRequestMeta };
+export type QuickFileResult = { id: string; status: "pending" | "success" | "failed"; url?: string; name?: string; error?: string; meta?: ItemRequestMeta };
 
 /**
  * 3D 封面流：中间完整展示，两侧 rotateY + 缩放 + 淡出，像退回背景。
@@ -166,11 +192,13 @@ function useFollowTail(count: number) {
 /** 图片结果。 */
 export function ResultCarousel({
     items,
+    fallbackMeta,
     onSave,
     onReference,
     onDownload,
 }: {
     items: ImageGenerationLogItem[];
+    fallbackMeta?: ItemRequestMeta;
     onSave: (image: GeneratedImage) => void;
     onReference: (image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
@@ -213,19 +241,22 @@ export function ResultCarousel({
                 );
             }}
             footer={
-                active?.image ? (
-                    <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => onSave(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                            <span className={TEXT_MUTED}>存为资产</span>
-                        </button>
-                        <button type="button" onClick={() => onReference(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                            <span className={TEXT_MUTED}>作参考</span>
-                        </button>
-                        <button type="button" onClick={() => onDownload(active.image!, index)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
-                            <Download className={`size-3.5 ${TEXT_MUTED}`} />
-                        </button>
-                    </div>
-                ) : null
+                <div className="flex flex-col items-center gap-1">
+                    <MetaLine meta={active?.requestMeta || fallbackMeta} />
+                    {active?.image ? (
+                        <div className="flex items-center gap-1">
+                            <button type="button" onClick={() => onSave(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                <span className={TEXT_MUTED}>存为资产</span>
+                            </button>
+                            <button type="button" onClick={() => onReference(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                <span className={TEXT_MUTED}>作参考</span>
+                            </button>
+                            <button type="button" onClick={() => onDownload(active.image!, index)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
+                                <Download className={`size-3.5 ${TEXT_MUTED}`} />
+                            </button>
+                        </div>
+                    ) : null}
+                </div>
             }
         />
     );
@@ -256,13 +287,16 @@ export function VideoCarousel({ videos, onDownload }: { videos: QuickVideoResult
                 );
             }}
             footer={
-                active?.status === "success" && active.url ? (
-                    <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => onDownload(active.url!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                            <span className={TEXT_MUTED}>下载</span>
-                        </button>
-                    </div>
-                ) : null
+                <div className="flex flex-col items-center gap-1">
+                    <MetaLine meta={active?.meta} />
+                    {active?.status === "success" && active.url ? (
+                        <div className="flex items-center gap-1">
+                            <button type="button" onClick={() => onDownload(active.url!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                <span className={TEXT_MUTED}>下载</span>
+                            </button>
+                        </div>
+                    ) : null}
+                </div>
             }
         />
     );
@@ -297,13 +331,16 @@ export function FileCarousel({ files, onDownload }: { files: QuickFileResult[]; 
                 );
             }}
             footer={
-                active?.status === "success" ? (
-                    <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => onDownload(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                            <span className={TEXT_MUTED}>下载</span>
-                        </button>
-                    </div>
-                ) : null
+                <div className="flex flex-col items-center gap-1">
+                    <MetaLine meta={active?.meta} />
+                    {active?.status === "success" ? (
+                        <div className="flex items-center gap-1">
+                            <button type="button" onClick={() => onDownload(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                <span className={TEXT_MUTED}>下载</span>
+                            </button>
+                        </div>
+                    ) : null}
+                </div>
             }
         />
     );

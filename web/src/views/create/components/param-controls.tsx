@@ -19,8 +19,10 @@ export function SliderPill({ options, value, onChange, ariaLabel }: { options: P
     const trackRef = useRef<HTMLDivElement>(null);
     const closeTimer = useRef<number | null>(null);
     const [open, setOpen] = useState(false);
-    const index = Math.max(0, options.findIndex((option) => option.value === value));
-    const current = options[index];
+    const foundIndex = options.findIndex((option) => option.value === value);
+    const index = Math.max(0, foundIndex);
+    // 配置里可能存着不在选项里的值（例如历史默认 720），这时按原值显示，别假装成第一项。
+    const current = foundIndex >= 0 ? options[index] : { value, label: /^\d+$/.test(value) ? `${value}p` : value };
     const trackWidth = options.length * SEGMENT_WIDTH;
 
     const closeSoon = () => {
