@@ -24,6 +24,7 @@ import { buildVideoConfig } from "@/lib/video-config";
 import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { useUserStore } from "@/stores/use-user-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
@@ -39,6 +40,30 @@ import { FileCarousel, ResultCarousel, VideoCarousel, type QuickFileResult, type
 const TEXT_MUTED = "text-fg-muted";
 
 const logStore = createUserLogStore<GenerationLog>("image");
+const ACTIVE_SESSION_KEY = "quick-create-active-session";
+
+function isReload() {
+    if (typeof window === "undefined") return false;
+    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    return nav?.type === "reload";
+}
+
+function readStoredSession(): { userId: string; logId: string } | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = sessionStorage.getItem(ACTIVE_SESSION_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { userId?: string; logId?: string };
+        return parsed.userId && parsed.logId ? { userId: parsed.userId, logId: parsed.logId } : null;
+    } catch {
+        return null;
+    }
+}
+
+function clearStoredSession() {
+    if (typeof window === "undefined") return;
+    sessionStorage.removeItem(ACTIVE_SESSION_KEY);
+}
 const POLL_INTERVAL_MS = 4000;
 const PANEL_MOTION_SECONDS = 0.5;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
@@ -112,7 +137,9 @@ export default function QuickCreatePage() {
     const [references, setReferences] = useState<ReferenceImage[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const logsRef = useRef<GenerationLog[]>([]);
+    const userId = useUserStore((state) => state.user?.id ?? "");
     const [activeLogId, setActiveLogId] = useState<string | null>(null);
+    const [restoreReady, setRestoreReady] = useState(false);
     const [running, setRunning] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [dragging, setDragging] = useState(false);
@@ -172,6 +199,37 @@ export default function QuickCreatePage() {
             abortRef.current?.abort();
         };
     }, [setLogState]);
+
+    /*
+     * 刷新保持会话：只有 F5/刷新才恢复上次选中的那条，
+     * 从别的菜单页切回来、或换了账号，都当成新会话。
+     */
+    useEffect(() => {
+        if (restoreReady || !userId) return;
+        if (!isReload()) {
+            clearStoredSession();
+            setRestoreReady(true);
+            return;
+        }
+        if (!logs.length) return;
+        const stored = readStoredSession();
+        setRestoreReady(true);
+        if (!stored || stored.userId !== userId) {
+            clearStoredSession();
+            return;
+        }
+        if (logs.some((log) => log.id === stored.logId)) selectLog(stored.logId);
+        else clearStoredSession();
+        // selectLog 定义在下方，放进依赖数组会在渲染期触发 TDZ，这里按需调用即可。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [restoreReady, userId, logs]);
+
+    // 选中变化就记下来；「新建」后清空。
+    useEffect(() => {
+        if (!restoreReady || !userId) return;
+        if (activeLogId) sessionStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify({ userId, logId: activeLogId }));
+        else clearStoredSession();
+    }, [restoreReady, userId, activeLogId]);
 
     const activeLog = logs.find((log) => log.id === activeLogId) ?? null;
     const items = activeLog?.items ?? [];
