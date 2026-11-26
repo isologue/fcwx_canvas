@@ -103,11 +103,11 @@ export function PromptExpandOverlay({
                     </button>
                 </div>
 
-                {/* 右下角拖拽改大小 */}
+                {/* 右上角拖拽改大小（放右下角会和「完成」按钮打架） */}
                 <div
                     role="separator"
                     aria-label="调整大小"
-                    className="absolute bottom-0 right-0 flex size-5 cursor-nwse-resize touch-none items-end justify-end p-1"
+                    className="absolute right-0 top-0 flex size-5 cursor-nesw-resize touch-none items-start justify-end p-1"
                     onPointerDown={(event) => {
                         event.preventDefault();
                         dragRef.current = { x: event.clientX, y: event.clientY, width, height };
@@ -116,16 +116,17 @@ export function PromptExpandOverlay({
                     onPointerMove={(event) => {
                         const drag = dragRef.current;
                         if (!drag) return;
+                        // 往右上拖变大：右移加宽，上移加高。
                         setSize({
                             width: Math.min(maxWidth, Math.max(MIN_WIDTH, drag.width + (event.clientX - drag.x))),
-                            height: Math.max(MIN_HEIGHT, drag.height + (event.clientY - drag.y)),
+                            height: Math.max(MIN_HEIGHT, drag.height - (event.clientY - drag.y)),
                         });
                     }}
                     onPointerUp={() => {
                         dragRef.current = null;
                     }}
                 >
-                    <Maximize2 className="size-3 rotate-90 text-fg-faint" />
+                    <Maximize2 className="size-3 text-fg-faint" />
                 </div>
 
                 {/* 气泡尾巴，指向输入框上的放大按钮 */}

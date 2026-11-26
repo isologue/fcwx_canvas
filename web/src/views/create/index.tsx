@@ -792,33 +792,36 @@ export default function QuickCreatePage() {
                             </div>
                         ) : null}
 
-                        <div className="relative rounded-2xl border border-line bg-surface p-2">
-                            <button
-                                ref={promptExpandRef}
-                                type="button"
-                                aria-label="放大输入"
-                                onClick={() => {
-                                    const rect = promptExpandRef.current?.getBoundingClientRect();
-                                    setPromptAnchorX(rect ? rect.left + rect.width / 2 : window.innerWidth / 2);
-                                    setPromptExpanded(true);
-                                }}
-                                className="absolute right-2 top-2 z-10 rounded-md p-1 transition hover:bg-surface-hover"
-                            >
-                                <Maximize2 className={`size-3.5 ${TEXT_MUTED}`} />
-                            </button>
-                            <textarea
-                                value={prompt}
-                                onChange={(event) => setPrompt(event.target.value)}
-                                onKeyDown={(event) => {
-                                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                                        event.preventDefault();
-                                        if (!running) void generate();
-                                    }
-                                }}
-                                rows={2}
-                                placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "描述你想要的 PPT / PSD 内容…"}
-                                className="w-full resize-none bg-transparent py-1.5 pl-2 pr-8 text-sm text-fg outline-none placeholder:text-fg-faint"
-                            />
+                        <div className="rounded-2xl border border-line bg-surface p-2">
+                            {/* 放大按钮和输入框并排，避免压住输入框右侧的滚动条 */}
+                            <div className="flex items-start gap-1">
+                                <textarea
+                                    value={prompt}
+                                    onChange={(event) => setPrompt(event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                            event.preventDefault();
+                                            if (!running) void generate();
+                                        }
+                                    }}
+                                    rows={2}
+                                    placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "描述你想要的 PPT / PSD 内容…"}
+                                    className="min-w-0 flex-1 resize-none bg-transparent py-1.5 pl-2 text-sm text-fg outline-none placeholder:text-fg-faint"
+                                />
+                                <button
+                                    ref={promptExpandRef}
+                                    type="button"
+                                    aria-label="放大输入"
+                                    onClick={() => {
+                                        const rect = promptExpandRef.current?.getBoundingClientRect();
+                                        setPromptAnchorX(rect ? rect.left + rect.width / 2 : window.innerWidth / 2);
+                                        setPromptExpanded(true);
+                                    }}
+                                    className="mt-1 shrink-0 rounded-md p-1 transition hover:bg-surface-hover"
+                                >
+                                    <Maximize2 className={`size-3.5 ${TEXT_MUTED}`} />
+                                </button>
+                            </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                 <ModePill modes={MODES} value={mode} onChange={(value) => setMode(value as CreateMode)} />
                                 <span className="mx-0.5 h-4 w-px bg-line" />
