@@ -58,6 +58,8 @@ export async function readManagedChannels() {
             managedKey: true,
             apiFormat: row.api_format,
             apiFormatMode: row.api_format_mode,
+            // MiniMax 走工作流（文生视频/首尾帧/多参考…），其余格式没有这个概念。
+            supportsWorkflowId: row.api_format === "minimax",
             imageResponseFormat: row.image_response_format,
             referenceImageRequestFormat: row.reference_image_request_format,
             models: (row.models_json || []).map((item) => ({ name: item.name, capabilities: Array.isArray(item.capabilities) ? item.capabilities : [] })),

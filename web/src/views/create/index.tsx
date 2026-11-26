@@ -59,13 +59,27 @@ const QUALITY_OPTIONS: ParamOption[] = [
 ];
 const VQUALITY_OPTIONS: ParamOption[] = [
     { value: "480", label: "480p" },
-    { value: "720", label: "720p" },
+    { value: "768", label: "768p" },
     { value: "1080", label: "1080p" },
+    { value: "2K", label: "2K" },
+    { value: "4K", label: "4K" },
 ];
 const VSECONDS_OPTIONS: ParamOption[] = [
-    { value: "5", label: "5s" },
     { value: "6", label: "6s" },
     { value: "10", label: "10s" },
+    { value: "12", label: "12s" },
+    { value: "15", label: "15s" },
+];
+// MiniMax 的工作流决定视频怎么生成（文生 / 首尾帧 / 多参考…），其余渠道没有这个概念。
+const VWORKFLOW_OPTIONS: ParamOption[] = [
+    { value: "none", label: "默认" },
+    { value: "auto", label: "自动" },
+    { value: "text-to-video", label: "文生" },
+    { value: "fl2v", label: "首尾帧" },
+    { value: "multi-reference", label: "多参考" },
+    { value: "cf-fl2v", label: "CF 首尾帧" },
+    { value: "cf-multi-reference", label: "CF 多参考" },
+    { value: "cf-mj", label: "CF-MJ" },
 ];
 const FILE_KIND_OPTIONS: ParamOption[] = [
     { value: "ppt", label: "PPTX" },
@@ -119,6 +133,10 @@ export default function QuickCreatePage() {
     const count = Math.max(1, Math.min(500, Number(effectiveConfig.count) || 1));
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
+    // MiniMax 渠道才有工作流参数；模型 ID 形如 `channelId::modelName`，据此找所属渠道。
+    const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
+    const videoChannel = effectiveConfig.channels.find((channel) => videoModel.startsWith(`${channel.id}::`));
+    const videoSupportsWorkflow = Boolean(videoChannel?.supportsWorkflowId) || videoChannel?.apiFormat === "minimax";
 
     const setLogState = useCallback((next: GenerationLog[]) => {
         logsRef.current = next;
@@ -770,7 +788,8 @@ export default function QuickCreatePage() {
                                     <>
                                         <ModelPicker config={effectiveConfig} value={effectiveConfig.videoModel || effectiveConfig.model} onChange={(value) => updateConfig("videoModel", value)} capability="video" arrow />
                                         <SliderPill ariaLabel="清晰度" options={VQUALITY_OPTIONS} value={effectiveConfig.vquality || "720"} onChange={(value) => updateConfig("vquality", value)} />
-                                        <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "5"} onChange={(value) => updateConfig("videoSeconds", value)} />
+                                        <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
+                                        {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                     </>
                                 ) : (

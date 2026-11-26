@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [新增] 视频模式补齐 MiniMax 工作流等参数；托管渠道补上 supportsWorkflowId，视频链路已用 minimax_h3 验证通过。
+
 + [新增] 快速创作支持 PPT/PSD 模式（PPTX/PSD/SVG 类型、结果下载）；修复文件任务未携带 channelId 导致代理拒绝。
 
 + [新增] 画布侧栏加回「再次生成已有节点时」开关，改动记进个人偏好。
