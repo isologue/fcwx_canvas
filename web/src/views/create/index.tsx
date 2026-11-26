@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, Download, FileStack, FolderPlus, History, LoaderCircle, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, ChevronLeft, ChevronRight, Download, FileStack, FolderPlus, History, LoaderCircle, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -641,39 +641,12 @@ export default function QuickCreatePage() {
                                 {MODES.find((entry) => entry.key === mode)?.label} 模式正在接入
                             </div>
                         ) : items.length ? (
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                                {items.map((item, index) => (
-                                    <div key={item.id} className="overflow-hidden rounded-xl border border-line bg-surface">
-                                        <div className="relative flex aspect-square items-center justify-center bg-subtle">
-                                            {item.image?.dataUrl ? (
-                                                <img src={item.image.dataUrl} alt="" className="size-full object-contain" />
-                                            ) : item.image?.resourceDeleted ? (
-                                                <div className="px-4 text-center text-xs text-fg-faint">原图已清理</div>
-                                            ) : item.status === "failed" ? (
-                                                <div className="px-4 text-center text-xs text-red-600">{item.error || "生成失败"}</div>
-                                            ) : (
-                                                <div className="flex flex-col items-center gap-2 text-fg-faint">
-                                                    <LoaderCircle className="size-5 animate-spin" />
-                                                    <span className="text-xs">{item.status === "waiting" ? "生成中" : item.status === "rendering" ? "保存中" : "提交中"}</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                        {item.image ? (
-                                            <div className="flex items-center gap-1 border-t border-line px-1.5 py-1">
-                                                <button type="button" onClick={() => saveToAssets(item.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                                                    <span className={TEXT_MUTED}>存为资产</span>
-                                                </button>
-                                                <button type="button" onClick={() => reuseAsReference(item.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                                                    <span className={TEXT_MUTED}>作参考</span>
-                                                </button>
-                                                <button type="button" onClick={() => saveAs(item.image!.dataUrl, `quick-${index + 1}.png`)} className="ml-auto rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
-                                                    <Download className={`size-3.5 ${TEXT_MUTED}`} />
-                                                </button>
-                                            </div>
-                                        ) : null}
-                                    </div>
-                                ))}
-                            </div>
+                            <ResultCarousel
+                                items={items}
+                                onSave={saveToAssets}
+                                onReference={reuseAsReference}
+                                onDownload={(image, index) => saveAs(image.dataUrl, `quick-${index + 1}.png`)}
+                            />
                         ) : (
                             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
                                 <div className="text-sm text-fg-muted">描述你想要的画面，按 Enter 生成</div>
@@ -843,6 +816,130 @@ export default function QuickCreatePage() {
                 }}
             />
             <AssetPickerModal open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onInsert={(payload) => void insertPickedAsset(payload)} />
+        </div>
+    );
+}
+
+/** 图片结果：3D 封面流轮播——中间完整展示，两侧旋转并淡出，像退回背景。 */
+function ResultCarousel({
+    items,
+    onSave,
+    onReference,
+    onDownload,
+}: {
+    items: ImageGenerationLogItem[];
+    onSave: (image: GeneratedImage) => void;
+    onReference: (image: GeneratedImage) => void;
+    onDownload: (image: GeneratedImage, index: number) => void;
+}) {
+    const [index, setIndex] = useState(0);
+    useEffect(() => {
+        if (index > items.length - 1) setIndex(Math.max(0, items.length - 1));
+    }, [items.length, index]);
+    const active = items[index];
+    const move = (delta: number) => setIndex((value) => Math.min(items.length - 1, Math.max(0, value + delta)));
+
+    return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2">
+            <div className="relative flex w-full flex-1 items-center justify-center overflow-hidden" style={{ perspective: "1700px" }}>
+                {items.map((item, i) => {
+                    const offset = i - index;
+                    const abs = Math.abs(offset);
+                    const sign = Math.sign(offset);
+                    // 卡片跟着图片比例走，避免横图上下留大白边。
+                    const ratio = item.image?.width && item.image?.height ? item.image.width / item.image.height : 0.75;
+                    const boxWidth = Math.min(620, 430 * ratio);
+                    const boxHeight = boxWidth / ratio;
+                    return (
+                        <motion.div
+                            key={item.id}
+                            className="absolute overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
+                            style={{ width: `min(${Math.round(boxWidth)}px, 44vw)`, height: `min(${Math.round(boxHeight)}px, 54vh)`, zIndex: 20 - abs }}
+                            animate={{
+                                x: sign * (abs === 1 ? 300 : abs === 2 ? 520 : 700),
+                                rotateY: -sign * (abs === 1 ? 34 : 46),
+                                scale: abs === 0 ? 1 : abs === 1 ? 0.82 : 0.68,
+                                opacity: abs === 0 ? 1 : abs === 1 ? 0.85 : abs === 2 ? 0.35 : 0,
+                            }}
+                            transition={{ type: "spring", stiffness: 240, damping: 28 }}
+                            onClick={() => {
+                                if (abs === 1 || abs === 2) setIndex(i);
+                            }}
+                        >
+                            <div className="flex size-full items-center justify-center bg-subtle">
+                                {item.image?.dataUrl ? (
+                                    abs === 0 ? (
+                                        // 中间的图可直接点开大图预览（带缩放/旋转/下载），两侧只用于切换。
+                                        <Image src={item.image.dataUrl} alt="" className="size-full object-contain" rootClassName="!size-full" preview={{ mask: null }} />
+                                    ) : (
+                                        <img src={item.image.dataUrl} alt="" className="size-full object-contain" draggable={false} />
+                                    )
+                                ) : item.image?.resourceDeleted ? (
+                                    <div className="px-4 text-center text-xs text-fg-faint">原图已清理</div>
+                                ) : item.status === "failed" ? (
+                                    <div className="px-4 text-center text-xs text-red-600">{item.error || "生成失败"}</div>
+                                ) : (
+                                    <div className="flex flex-col items-center gap-2 text-fg-faint">
+                                        <LoaderCircle className="size-5 animate-spin" />
+                                        <span className="text-xs">{item.status === "waiting" ? "生成中" : item.status === "rendering" ? "保存中" : "提交中"}</span>
+                                    </div>
+                                )}
+                            </div>
+                        </motion.div>
+                    );
+                })}
+
+                {items.length > 1 ? (
+                    <>
+                        <button
+                            type="button"
+                            aria-label="上一张"
+                            disabled={index === 0}
+                            onClick={() => move(-1)}
+                            className="absolute left-1 top-1/2 z-30 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-surface shadow-md transition hover:bg-surface-hover disabled:opacity-30 sm:left-4"
+                        >
+                            <ChevronLeft className="size-5 text-fg-muted" />
+                        </button>
+                        <button
+                            type="button"
+                            aria-label="下一张"
+                            disabled={index === items.length - 1}
+                            onClick={() => move(1)}
+                            className="absolute right-1 top-1/2 z-30 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-surface shadow-md transition hover:bg-surface-hover disabled:opacity-30 sm:right-4"
+                        >
+                            <ChevronRight className="size-5 text-fg-muted" />
+                        </button>
+                    </>
+                ) : null}
+            </div>
+
+            {items.length > 1 ? (
+                <div className="flex items-center gap-1.5">
+                    {items.map((item, i) => (
+                        <button
+                            key={item.id}
+                            type="button"
+                            aria-label={`第 ${i + 1} 张`}
+                            onClick={() => setIndex(i)}
+                            className={`size-1.5 rounded-full transition ${i === index ? "bg-fg" : "bg-line-strong opacity-40"}`}
+                        />
+                    ))}
+                </div>
+            ) : null}
+
+            {active?.image ? (
+                <div className="flex items-center gap-1">
+                    <button type="button" onClick={() => onSave(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                        <span className={TEXT_MUTED}>存为资产</span>
+                    </button>
+                    <button type="button" onClick={() => onReference(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                        <span className={TEXT_MUTED}>作参考</span>
+                    </button>
+                    <button type="button" onClick={() => onDownload(active.image!, index)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
+                        <Download className={`size-3.5 ${TEXT_MUTED}`} />
+                    </button>
+                </div>
+            ) : null}
         </div>
     );
 }
