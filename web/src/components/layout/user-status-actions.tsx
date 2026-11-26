@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import { Coins, Keyboard, LogIn, LogOut, Puzzle, Settings2 } from "lucide-react";
+import { Coins, Keyboard, LogIn, LogOut, Puzzle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { App } from "antd";
 
@@ -11,26 +11,22 @@ import { LoginModal } from "@/components/layout/login-modal";
 import { flushPendingUserData, reloadUserScopedData } from "@/services/session-reload";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useConfigStore } from "@/stores/use-config-store";
-import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 type UserStatusActionsProps = {
-    showConfig?: boolean;
-    variant?: "default" | "canvas";
+      variant?: "default" | "canvas";
     onOpenShortcuts?: () => void;
     onOpenPlugins?: () => void;
 };
 
-export function UserStatusActions({ showConfig = true, variant = "default", onOpenShortcuts, onOpenPlugins }: UserStatusActionsProps) {
+export function UserStatusActions({ variant = "default", onOpenShortcuts, onOpenPlugins }: UserStatusActionsProps) {
     const { message } = App.useApp();
     const [loginOpen, setLoginOpen] = useState(false);
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
     const clearSession = useUserStore((state) => state.clearSession);
-    const openConfigDialog = useSharedConfigGate();
-    const canManageConfig = useConfigStore((state) => state.canManageConfig);
     const canvasTheme = canvasThemes[theme];
     const [balance, setBalance] = useState<number | null>(null);
     // 管理员不消耗点数，没必要展示余额。
@@ -95,11 +91,6 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                 {onOpenPlugins ? (
                     <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenPlugins} aria-label="节点插件" title="节点插件">
                         <Puzzle className="size-4" />
-                    </button>
-                ) : null}
-                {showConfig && canManageConfig ? (
-                    <button type="button" className={naturalIconClass} style={iconStyle} onClick={() => openConfigDialog(false)} aria-label="配置" title="配置">
-                        <Settings2 className="size-4" />
                     </button>
                 ) : null}
                 <AnimatedThemeToggler theme={theme} onThemeChange={setTheme} className={naturalIconClass} style={iconStyle} aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"} />

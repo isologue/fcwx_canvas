@@ -44,6 +44,7 @@ const RESOLUTION_OPTIONS: ParamOption[] = [
     { value: "4K", label: "4K" },
 ];
 const QUALITY_OPTIONS: ParamOption[] = [
+    { value: "auto", label: "自动" },
     { value: "low", label: "低" },
     { value: "medium", label: "中" },
     { value: "high", label: "高" },
@@ -80,11 +81,14 @@ export default function QuickCreatePage() {
     const [dragging, setDragging] = useState(false);
     const [sessionsOpen, setSessionsOpen] = useState(false);
     const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
-    // 本页参数独立于工作台：固定从 auto / 高 / auto / 1 起步，只影响这里的生成请求。
-    const [resolution, setResolution] = useState("auto");
-    const [quality, setQuality] = useState("high");
-    const [size, setSize] = useState("auto");
-    const [count, setCount] = useState(1);
+    /*
+     * 参数直接读写全局配置：默认值来自管理员在「默认配置」里设的全站默认，
+     * 用户改任何一项都会通过 updateConfig 无感写进自己的偏好。
+     */
+    const resolution = effectiveConfig.resolution || "auto";
+    const quality = effectiveConfig.quality || "auto";
+    const size = effectiveConfig.size || "auto";
+    const count = Math.max(1, Math.min(500, Number(effectiveConfig.count) || 1));
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
 
@@ -218,11 +222,11 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
-        const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1", resolution, quality, size };
+        const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
         const log = buildImageGenerationLog({
             prompt: text,
             model,
-            config: { ...effectiveConfig, resolution, quality, size, count: String(count) },
+            config: { ...effectiveConfig, count: String(count) },
             references: [...references],
             durationMs: 0,
             successCount: 0,
@@ -264,12 +268,12 @@ export default function QuickCreatePage() {
         setPrompt(log.prompt || "");
         setReferences(log.references || []);
         const nextResolution = log.config?.resolution;
-        if (nextResolution && RESOLUTION_OPTIONS.some((option) => option.value === nextResolution)) setResolution(nextResolution);
+        if (nextResolution && RESOLUTION_OPTIONS.some((option) => option.value === nextResolution)) updateConfig("resolution", nextResolution);
         const nextQuality = log.config?.quality;
-        if (nextQuality && QUALITY_OPTIONS.some((option) => option.value === nextQuality)) setQuality(nextQuality);
-        if (log.config?.size) setSize(log.config.size);
+        if (nextQuality && QUALITY_OPTIONS.some((option) => option.value === nextQuality)) updateConfig("quality", nextQuality);
+        if (log.config?.size) updateConfig("size", log.config.size);
         const nextCount = Math.round(Number(log.config?.count));
-        if (Number.isFinite(nextCount) && nextCount >= 1) setCount(Math.min(500, nextCount));
+        if (Number.isFinite(nextCount) && nextCount >= 1) updateConfig("count", String(Math.min(500, nextCount)));
     };
 
     const removeLog = (logId: string) => {
@@ -521,11 +525,11 @@ export default function QuickCreatePage() {
                                 <span className="mx-0.5 h-4 w-px bg-line" />
                                 {isImageMode ? (
                                     <>
-                                        <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={setResolution} />
-                                        <AspectPill options={imageAspectOptions} value={size} onChange={setSize} />
+                                        <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} />
+                                        <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                         <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" arrow />
-                                        <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={setQuality} />
-                                        <CountPill value={count} onChange={setCount} />
+                                        <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} />
+                                        <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
                                     </>
                                 ) : null}
                                 <div className="ml-auto flex items-center gap-1">

@@ -4,35 +4,34 @@ import { readSessionUser } from "@/lib/server/auth";
 import { readManagedChannels } from "@/lib/server/managed-channels";
 import { guestConfig, pickPreferences, readSharedConfig, readUserConfig, redactWebdavConfig, writeSharedConfig, writeUserConfig } from "@/lib/server/shared-config-db";
 
+/*
+ * 偏好配置。
+ *
+ * 语义：所有登录用户（含管理员）读写「自己那份」偏好，没存过时继承管理员在
+ * 「默认配置」里设的全站默认值；访客用出厂默认 + 全站默认。
+ * 全站默认本身只由 /api/admin/defaults 维护，避免管理员随手改参数就影响所有人。
+ */
 export async function GET() {
     try {
         const user = await readSessionUser();
         const isAdmin = user?.role === "admin";
-        /*
-         * 超管读写全局配置（渠道与默认模型的权威来源）；普通用户读自己那份；
-         * 未登录访客只给出厂默认，不去碰全局配置——那里面还有管理员个人的偏好设置。
-         */
-        const shared = user ? (isAdmin ? await readSharedConfig() : await readUserConfig(user.id)) : { config: guestConfig(), webdav: {} };
+        const mine = user ? await readUserConfig(user.id) : { config: await guestConfig(), webdav: {} };
 
         /*
          * 渠道统一由 Go 后端的 channels 表托管：真实 apiKey 换成占位符，
          * 调用上游时由服务端按 channelId 注入密钥。
-         *
-         * 所有登录用户都走这条路：普通用户只关心选哪个模型，
-         * 管理员额外能通过 /admin/channels 维护渠道本身。
-         * 只有在 channels 表为空（Go 尚未初始化）时才回落到旧配置。
          */
         const managedChannels = user ? await readManagedChannels() : null;
-        const config = managedChannels ? withManagedChannels(shared.config, managedChannels) : redactAdminKeys(shared.config, isAdmin);
+        const config = managedChannels ? withManagedChannels(mine.config, managedChannels) : mine.config;
+
+        // WebDAV 是管理员的全站设置，只有管理员能看到（普通用户上传仍由服务端代传）。
+        const globalWebdav = isAdmin ? (await readSharedConfig()).webdav : {};
 
         return Response.json({
             code: 0,
             data: {
                 config,
-                // WebDAV is a global administrator-only setting. Never expose its endpoint or
-                // credentials to regular users; their uploads still use it server-side.
-                webdav: redactWebdavConfig(isAdmin ? shared.webdav : {}),
-                // 所有登录用户都能保存自己的配置；只有超管能改渠道 URL。
+                webdav: redactWebdavConfig(globalWebdav),
                 canManage: Boolean(user),
                 canManageUrl: isAdmin,
             },
@@ -81,41 +80,30 @@ function withManagedChannels(config: Record<string, unknown>, managed: Awaited<R
     };
 }
 
-/**
- * 没有托管渠道时（Go 尚未初始化）也不能把管理员的真实密钥下发浏览器，
- * 一律替换成占位符并标记托管，避免退回明文分发。
- */
-function redactAdminKeys(config: Record<string, unknown>, isAdmin: boolean) {
-    if (!isAdmin) return config;
-    const channels = Array.isArray(config.channels) ? (config.channels as Record<string, unknown>[]) : [];
-    return {
-        ...config,
-        apiKey: "",
-        channels: channels.map((channel) => ({ ...channel, apiKey: "", managedKey: false })),
-    };
-}
-
 export async function PUT(request: NextRequest) {
     const user = await readSessionUser();
     if (!user) return Response.json({ code: 401, msg: "请先登录" }, { status: 401 });
     try {
         const body = (await request.json()) as { config?: Record<string, unknown>; webdav?: Record<string, unknown> };
         if (!body?.config) return Response.json({ code: 400, msg: "配置数据不完整" }, { status: 400 });
-        if (user.role === "admin") {
-            if (!body?.webdav) return Response.json({ code: 400, msg: "配置数据不完整" }, { status: 400 });
-            const saved = await writeSharedConfig({ config: pickPreferences(body.config), webdav: body.webdav });
-            return Response.json({ code: 0, msg: "配置已保存", data: { ...saved, webdav: redactWebdavConfig(saved.webdav) } });
-        }
-        // 普通用户只保存自己的模型选择与偏好，渠道由服务端托管。
+        // 每个登录用户（含管理员）都只写自己的偏好；全站默认走 /api/admin/defaults。
         const saved = await writeUserConfig(user.id, pickPreferences(body.config));
         /*
+         * WebDAV 是管理员的全站设置（上传代理由服务端使用），不跟个人偏好走。
+         * 高级设置里改完会带 webdav 上来，这里单独写回全局配置。
+         */
+        if (user.role === "admin" && body.webdav) {
+            const global = await readSharedConfig();
+            await writeSharedConfig({ config: pickPreferences(global.config), webdav: body.webdav });
+        }
+        /*
          * 保存后的渠道仍要由服务端托管提供，否则前端会拿到 channels: [] 并把
-         * 界面清空（用户刚选好的模型也会跟着消失）。这里回填成与 GET 一致的结构，
-         * 保证保存后重新打开配置仍然能看到完整模型列表。
+         * 界面清空（用户刚选好的模型也会跟着消失）。
          */
         const managedAfterSave = await readManagedChannels();
         const savedConfig = managedAfterSave ? withManagedChannels(saved.config, managedAfterSave) : saved.config;
-        return Response.json({ code: 0, msg: "配置已保存", data: { ...saved, config: savedConfig, webdav: redactWebdavConfig(saved.webdav) } });
+        const globalWebdav = user.role === "admin" ? (await readSharedConfig()).webdav : {};
+        return Response.json({ code: 0, msg: "偏好已保存", data: { config: savedConfig, webdav: redactWebdavConfig(globalWebdav) } });
     } catch (error) {
         return Response.json({ code: 500, msg: error instanceof Error ? error.message : "保存配置失败" }, { status: 500 });
     }

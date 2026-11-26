@@ -209,14 +209,16 @@ async function ensureUserConfigSchema() {
 }
 
 /**
- * 未登录访客的配置：只给出厂默认偏好。
+ * 未登录访客的配置：出厂默认 + 管理员配置的全站默认偏好。
  *
- * 不读全局配置——那里面还有管理员个人的 systemPrompt、分辨率等设置，
- * 不该在未登录状态下暴露出去。
+ * 只取偏好白名单（PREFERENCE_KEYS），渠道与密钥永远不下发给访客，
+ * 也不会把管理员个人的其它设置带出去。
  */
-export function guestConfig(): Record<string, unknown> {
+export async function guestConfig(): Promise<Record<string, unknown>> {
+    const defaults = await readGlobalDefaults();
     return {
         ...defaultConfig,
+        ...defaults,
         channels: [],
         baseUrl: "",
         apiKey: "",
@@ -228,13 +230,10 @@ export function guestConfig(): Record<string, unknown> {
     };
 }
 
-// 普通用户首次进来的空白配置：渠道与密钥一律为空，由服务端的托管渠道回填。
-// 只继承「默认模型」——那是全站层面的选择，在渠道管理页维护；
-// 其余偏好（分辨率、音色等）属于个人设置，一律用代码默认值，不继承管理员的个人偏好。
-const DEFAULT_MODEL_KEYS = ["model", "imageModel", "videoModel", "textModel", "audioModel", "fileModel"];
-
+// 普通用户首次进来的空白配置：渠道与密钥一律为空，由服务端的托管渠道回填；
+// 其余偏好完全继承管理员在「默认配置」里设定的全站默认值。
 async function emptyUserConfig(): Promise<Record<string, unknown>> {
-    const defaults = await readGlobalDefaultModels();
+    const defaults = await readGlobalDefaults();
     return {
         ...defaultConfig,
         ...defaults,
@@ -250,24 +249,20 @@ async function emptyUserConfig(): Promise<Record<string, unknown>> {
 }
 
 /**
- * 读取管理员配置的默认模型。
+ * 读取管理员配置的全站默认偏好。
  *
- * 只取 *Model 这几个键：其余偏好是管理员个人设置，不该外溢；
- * 全局配置里可能还残留早期的渠道数据，同样不能流到普通用户身上。
+ * 只取 PREFERENCE_KEYS 白名单里的键：全局配置里可能还残留早期的渠道数据，
+ * 那些不能流到普通用户和访客身上。
  */
-async function readGlobalDefaultModels(): Promise<Record<string, unknown>> {
+export async function readGlobalDefaults(): Promise<Record<string, unknown>> {
+    await ensureSchema();
     const result = await pool().query<{ config_json: Record<string, unknown> | null }>(
         "SELECT config_json FROM shared_configs WHERE config_key = $1 LIMIT 1",
         ["global"],
     );
     const config = result.rows[0]?.config_json;
     if (!config || typeof config !== "object") return {};
-    const models: Record<string, unknown> = {};
-    for (const key of DEFAULT_MODEL_KEYS) {
-        const value = config[key];
-        if (typeof value === "string" && value.trim()) models[key] = value;
-    }
-    return models;
+    return pickPreferences(config);
 }
 
 export async function readUserConfig(userId: string): Promise<SharedConfigRecord> {

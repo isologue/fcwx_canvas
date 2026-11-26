@@ -235,6 +235,28 @@ function isAiConfigReady(config: AiConfig, model: string) {
     return Boolean(match && match.channel.baseUrl.trim() && match.channel.apiKey.trim());
 }
 
+/*
+ * 用户改了任何参数都无感保存到自己的偏好里（防抖 800ms，合并连续改动）。
+ * 只对已登录用户生效；管理员在这一层也走自己的偏好，全站默认由默认配置页维护。
+ */
+const PREFERENCE_SAVE_DELAY_MS = 800;
+let preferenceSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function schedulePreferenceSave(getState: () => ConfigStore) {
+    if (typeof window === "undefined") return;
+    if (preferenceSaveTimer) clearTimeout(preferenceSaveTimer);
+    preferenceSaveTimer = setTimeout(() => {
+        preferenceSaveTimer = null;
+        const state = getState();
+        if (!state.configLoaded || !state.canManageConfig) return;
+        void fetch("/api/shared-config", {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ config: state.config }),
+        }).catch(() => undefined);
+    }, PREFERENCE_SAVE_DELAY_MS);
+}
+
 export const useConfigStore = create<ConfigStore>()(
     persist(
         (set, get) => ({
@@ -246,13 +268,18 @@ export const useConfigStore = create<ConfigStore>()(
             configLoaded: false,
             canManageConfig: false,
             canManageUrl: false,
-            updateConfig: (key, value) =>
+            updateConfig: (key, value) => {
+                // 值没变就别写库：否则每次进页面都会给用户建一份「自己的偏好」，
+                // 之后管理员再改全站默认值就推不到这些人身上了。
+                if (get().config[key] === value) return;
                 set((state) => ({
                     config: {
                         ...state.config,
                         [key]: value,
                     },
-                })),
+                }));
+                schedulePreferenceSave(get);
+            },
             importChannelCredentials: (input) => {
                 const currentConfig = get().config;
                 const result = upsertChannelCredentials(currentConfig, input);
