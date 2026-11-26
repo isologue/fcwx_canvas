@@ -64,29 +64,43 @@ function SelectContent({
   children,
   position = "item-aligned",
   align = "center",
+  arrow = false,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Content>) {
+}: React.ComponentProps<typeof SelectPrimitive.Content> & { arrow?: boolean }) {
+  const body = (
+    <>
+      <SelectScrollUpButton />
+      <SelectPrimitive.Viewport
+        data-position={position}
+        className={cn(
+          "data-[position=popper]:w-full data-[position=popper]:min-w-(--radix-select-trigger-width)",
+          // 只在没有气泡尾巴时把视口高度固定成触发器高度；有尾巴时放开，否则只能看到一行。
+          !arrow && "data-[position=popper]:h-(--radix-select-trigger-height)",
+          position === "popper" && ""
+        )}
+      >
+        {children}
+      </SelectPrimitive.Viewport>
+      <SelectScrollDownButton />
+    </>
+  );
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         data-slot="select-content"
         data-align-trigger={position === "item-aligned"}
-        className={cn("relative z-50 max-h-[min(var(--radix-select-content-available-height),18rem)] min-w-36 origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", position ==="popper"&&"data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1", className )}
+        className={cn("relative z-50 max-h-[min(var(--radix-select-content-available-height),18rem)] min-w-36 origin-(--radix-select-content-transform-origin) rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", arrow ? "overflow-visible" : "overflow-x-hidden overflow-y-auto", position ==="popper"&&"data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1", className )}
         position={position}
         align={align}
         {...props}
       >
-        <SelectScrollUpButton />
-        <SelectPrimitive.Viewport
-          data-position={position}
-          className={cn(
-            "data-[position=popper]:h-(--radix-select-trigger-height) data-[position=popper]:w-full data-[position=popper]:min-w-(--radix-select-trigger-width)",
-            position === "popper" && ""
-          )}
-        >
-          {children}
-        </SelectPrimitive.Viewport>
-        <SelectScrollDownButton />
+        {/* 气泡尾巴：内容容器默认会裁掉溢出部分，所以开启箭头时把滚动收到内层。 */}
+        {arrow ? (
+          <SelectPrimitive.Arrow asChild>
+            <span className="z-10 size-2.5 rotate-45 rounded-[2px] bg-popover" />
+          </SelectPrimitive.Arrow>
+        ) : null}
+        {arrow ? <div className="relative max-h-[min(var(--radix-select-content-available-height),18rem)] overflow-y-auto">{body}</div> : body}
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
   )

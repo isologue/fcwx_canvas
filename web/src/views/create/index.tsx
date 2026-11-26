@@ -503,7 +503,7 @@ export default function QuickCreatePage() {
                                     <>
                                         <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={setResolution} />
                                         <AspectPill options={imageAspectOptions} value={size} onChange={setSize} />
-                                        <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" />
+                                        <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" arrow />
                                         <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={setQuality} />
                                         <CountPill value={count} onChange={setCount} />
                                     </>

@@ -189,6 +189,7 @@ export function ModePill({ modes, value, onChange }: { modes: Array<{ key: strin
     return (
         <Dropdown
             trigger={["click"]}
+            arrow={{ pointAtCenter: true }}
             menu={{
                 items: modes.map((mode) => ({ key: mode.key, label: mode.label })),
                 selectable: true,
