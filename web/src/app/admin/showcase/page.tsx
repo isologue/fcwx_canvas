@@ -205,7 +205,8 @@ export default function AdminShowcasePage() {
 
     return (
         <AdminRequired>
-            <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+            <main className="h-full overflow-auto bg-background text-fg">
+                <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-10">
                 <div className="flex items-center justify-between">
                     <div>
                         <h1 className="text-lg font-semibold text-fg">作品展示</h1>
@@ -354,6 +355,7 @@ export default function AdminShowcasePage() {
                     <div className="py-16 text-center text-sm text-fg-muted">「我的资产」里还没有图片，先在画布或生成页保存几张吧。</div>
                 )}
             </Modal>
+            </main>
         </AdminRequired>
     );
 }

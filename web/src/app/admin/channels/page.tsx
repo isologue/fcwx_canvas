@@ -349,23 +349,30 @@ export default function AdminChannelsPage() {
 
     return (
         <AdminRequired>
-            <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
-                <div className="flex items-center justify-between">
-                    <div>
-                        <h1 className="text-lg font-semibold text-fg">渠道管理</h1>
-                        <p className="mt-1 text-sm text-fg-muted">配置上游渠道、密钥与可选模型。密钥只保存在服务端，保存后不再回显。</p>
+            <main className="h-full overflow-auto bg-background text-fg">
+                <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-10">
+                    <div className="flex items-center justify-between">
+                        <div>
+                            <h1 className="text-lg font-semibold text-fg">渠道管理</h1>
+                            <p className="mt-1 text-sm text-fg-muted">配置上游渠道、密钥与可选模型。密钥只保存在服务端，保存后不再回显。</p>
+                        </div>
+                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openChannel()}>
+                            新建渠道
+                        </Button>
                     </div>
-                    <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openChannel()}>
-                        新建渠道
-                    </Button>
-                </div>
 
-                <Table<Channel>
-                    rowKey="id"
-                    loading={loading}
-                    dataSource={channels}
-                    pagination={false}
-                    columns={[
+                    <Table<Channel>
+                        rowKey="id"
+                        loading={loading}
+                        dataSource={channels}
+                        scroll={{ x: 900 }}
+                        pagination={{
+                            pageSize: 10,
+                            showSizeChanger: true,
+                            pageSizeOptions: [10, 20, 50],
+                            showTotal: (value) => `共 ${value} 个渠道`,
+                        }}
+                        columns={[
                         {
                             title: "渠道",
                             dataIndex: "name",
@@ -416,7 +423,14 @@ export default function AdminChannelsPage() {
                     expandable={{
                         expandedRowRender: (row) =>
                             row.models.length ? (
-                                <Table<ChannelModel> rowKey="id" size="small" pagination={false} dataSource={row.models} columns={modelColumns} />
+                                <Table<ChannelModel>
+                                    rowKey="id"
+                                    size="small"
+                                    dataSource={row.models}
+                                    columns={modelColumns}
+                                    scroll={{ x: 720 }}
+                                    pagination={{ pageSize: 10, size: "small", hideOnSinglePage: true, showSizeChanger: false }}
+                                />
                             ) : (
                                 <div className="px-2 py-3 text-sm text-fg-faint">该渠道还没有模型，用户端不会出现可选项。</div>
                             ),
@@ -521,7 +535,8 @@ export default function AdminChannelsPage() {
                         </div>
                     </Form>
                 </Modal>
-            </div>
+                </div>
+            </main>
         </AdminRequired>
     );
 }
