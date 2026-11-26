@@ -64,6 +64,7 @@
 - 主题语义类统一用 `bg-surface`、`bg-surface-hover`、`bg-subtle`、`bg-accent-solid`、`text-fg`、`text-fg-muted`、`text-fg-faint`、`text-accent-solid-fg`、`border-line`、`border-line-strong`；不要再用 `stone-*`、`neutral-*`、`zinc-*`。
 - 状态语义色（成功、警告、错误）可以使用 Tailwind 颜色，例如 `text-emerald-600`、`text-red-600`，这些不属于主题色。
 - antd 会注入未分层的 `:where(.css-xxx) a { color: var(--ant-color-link) }`，它优先于 Tailwind 工具类和 `@layer base`；需要改链接颜色时写在 layer 之外，或用 antd token。
+- 另有一条未分层的 `input, button, select, optgroup, textarea { color: inherit }`，同样优先于 `@layer utilities`，因此 `<button>` 自身写的 `text-fg`、`text-accent-solid-fg` 这类颜色类**不生效**（背景色 `bg-*` 正常）。按钮或链接样式的按钮需要文字色时，把颜色类写在内层 `<span>` 上，图标色写在内层 `<svg>` 的 className（lucide 直接给 `className`），不要指望 `<button>` 上的 `text-*`。排查时用 `getComputedStyle` 对比 `<button>` 与 `<span>` 的实际 `color`，不要反复调 class。
 - 验证主题切换必须在页面加载前写入主题（例如 Playwright 的 `addInitScript`）；页面加载后再改 class 只会改 CSS 变量，antd 组件仍停留在旧主题。
 - 新增画布按钮、弹窗、浮层时，尽量复用已有工具栏、节点面板、Modal 的视觉风格。
 - 节点设置通过 Portal 挂载的浮层必须标记 `data-canvas-node-panel`，避免被画布的外部点击监听误关闭；修改关闭逻辑时同时验证浮层内部选项可操作和点击空白处可关闭。
