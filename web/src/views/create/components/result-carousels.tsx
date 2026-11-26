@@ -93,7 +93,8 @@ function Coverflow({
                                 x: sign * (abs === 1 ? 300 : abs === 2 ? 520 : 700),
                                 rotateY: -sign * (abs === 1 ? 34 : 46),
                                 scale: abs === 0 ? 1 : abs === 1 ? 0.82 : 0.68,
-                                opacity: abs === 0 ? 1 : abs === 1 ? 0.85 : abs === 2 ? 0.35 : 0,
+                                // 不淡出：两侧图保持原色，只靠透视和缩放表达前后关系。
+                                opacity: 1,
                             }}
                             transition={{ type: "spring", stiffness: 240, damping: 28 }}
                             onClick={() => {
