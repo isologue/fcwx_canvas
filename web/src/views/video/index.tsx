@@ -10,6 +10,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/a
 import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoSizeLabel } from "@/components/video-settings-panel";
+import { buildVideoConfig, normalizeResolution, normalizeVideoSeconds, normalizeVideoSize } from "@/lib/video-config";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { VIDEO_REFERENCE_LIMITS, VIDEO_REFERENCE_MIME_TYPES, videoReferenceLabel } from "@/lib/video-references";
@@ -1027,38 +1028,4 @@ function buildLog({ prompt, model, config, references, videoReferences, audioRef
         video,
         error,
     };
-}
-
-function buildVideoConfig(config: AiConfig, model: string): AiConfig {
-    const requestConfig = resolveModelRequestConfig({ ...config, model }, model);
-    const minimax = requestConfig.apiFormat === "minimax";
-    return {
-        ...config,
-        model,
-        videoModel: model,
-        size: minimax ? normalizeMiniMaxVideoSize(config.size) : normalizeVideoSize(config.size),
-        videoSeconds: normalizeVideoSeconds(config.videoSeconds),
-        vquality: normalizeResolution(config.vquality),
-        videoGenerateAudio: config.videoGenerateAudio || "true",
-        videoWatermark: config.videoWatermark || "false",
-    };
-}
-
-function normalizeMiniMaxVideoSize(value: string) {
-    if (/^\d+:\d+$/.test(value || "") || /^\d+x\d+$/i.test(value || "")) return value;
-    return normalizeVideoSize(value);
-}
-
-function normalizeVideoSeconds(value: string) {
-    if (String(value).trim() === "-1") return "-1";
-    const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(1, Math.min(20, seconds)));
-}
-
-function normalizeVideoSize(value: string) {
-    return normalizeVideoSizeValue(value);
-}
-
-function normalizeResolution(value: string) {
-    return normalizeVideoResolutionValue(value);
 }

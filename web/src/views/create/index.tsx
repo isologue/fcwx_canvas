@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, Download, FolderPlus, History, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Download, FolderPlus, History, LoaderCircle, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -14,11 +14,15 @@ import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { buildImageGenerationLog, compactImageLogTraces, finalizeImageLog } from "@/lib/image-generation-log";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
+import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { uploadMediaFile } from "@/services/file-storage";
+import { buildVideoConfig } from "@/lib/video-config";
 import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
 
 import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
@@ -51,6 +55,16 @@ const QUALITY_OPTIONS: ParamOption[] = [
     { value: "xhigh", label: "极高" },
     { value: "max", label: "最高" },
 ];
+const VQUALITY_OPTIONS: ParamOption[] = [
+    { value: "480", label: "480p" },
+    { value: "720", label: "720p" },
+    { value: "1080", label: "1080p" },
+];
+const VSECONDS_OPTIONS: ParamOption[] = [
+    { value: "5", label: "5s" },
+    { value: "6", label: "6s" },
+    { value: "10", label: "10s" },
+];
 
 type CreateMode = "image" | "video" | "file";
 
@@ -81,6 +95,10 @@ export default function QuickCreatePage() {
     const [dragging, setDragging] = useState(false);
     const [sessionsOpen, setSessionsOpen] = useState(false);
     const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
+    // 视频模式：参考视频/音频与单条生成结果（视频目前一次出一条）。
+    const [videoRefs, setVideoRefs] = useState<ReferenceVideo[]>([]);
+    const [audioRefs, setAudioRefs] = useState<ReferenceAudio[]>([]);
+    const [media, setMedia] = useState<{ status: "pending" | "success" | "failed"; url?: string; error?: string } | null>(null);
     /*
      * 参数直接读写全局配置：默认值来自管理员在「默认配置」里设的全站默认，
      * 用户改任何一项都会通过 updateConfig 无感写进自己的偏好。
@@ -215,6 +233,10 @@ export default function QuickCreatePage() {
             openConfigDialog(true);
             return;
         }
+        if (mode === "video") {
+            await generateVideo(text);
+            return;
+        }
         const referenceError = await referenceImagesError(references);
         if (referenceError) {
             message.error(referenceError);
@@ -245,6 +267,56 @@ export default function QuickCreatePage() {
             abortRef.current = null;
             const settled = logsRef.current.find((entry) => entry.id === log.id);
             if (settled) void logStore.setItem(settled.id, compactImageLogTraces(settled));
+        }
+    };
+
+    /** 视频模式：单条任务，create → poll → 转存 → 结算点数。 */
+    const generateVideo = async (text: string) => {
+        const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
+        if (!isAiConfigReady(effectiveConfig, videoModel)) {
+            message.warning("当前没有可用的视频模型");
+            openConfigDialog(true);
+            return;
+        }
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setRunning(true);
+        setMedia({ status: "pending" });
+        const startedAt = Date.now();
+        let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
+        try {
+            const taskConfig = buildVideoConfig({ ...effectiveConfig, model: videoModel }, videoModel);
+            task = await createVideoGenerationTask(taskConfig, text, references, videoRefs, audioRefs);
+            let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
+            while (state.status === "pending") {
+                await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task!)));
+                if (controller.signal.aborted) break;
+                state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
+            }
+            if (controller.signal.aborted) {
+                await settleVideoTaskCredits(task, "failed", { errorMessage: "已取消生成", upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
+                setMedia({ status: "failed", error: "已取消生成" });
+                return;
+            }
+            if (state.status === "failed") throw new Error(state.error);
+            if (state.status !== "completed") throw new Error("视频任务未完成");
+            const result: VideoGenerationResult = state.result;
+            const upstreamSeconds = (Date.now() - startedAt) / 1000;
+            const stored = await storeGeneratedVideo(result, text.slice(0, 80));
+            const localStartedAt = Date.now();
+            await settleVideoTaskCredits(task, "success", {
+                result: { upstreamResponse: result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes } },
+                upstreamDurationSeconds: upstreamSeconds,
+                localProcessingDurationSeconds: (Date.now() - localStartedAt) / 1000,
+            });
+            setMedia({ status: "success", url: stored.url });
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : "视频生成失败";
+            if (task) await settleVideoTaskCredits(task, "failed", { errorMessage, upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
+            setMedia({ status: "failed", error: errorMessage });
+        } finally {
+            setRunning(false);
+            abortRef.current = null;
         }
     };
 
@@ -283,6 +355,24 @@ export default function QuickCreatePage() {
     };
 
     const addReferenceFiles = async (files: File[]) => {
+        // 视频模式接受视频/音频参考；图片参考三种模式都收。
+        for (const file of files) {
+            if (mode === "video" && file.type.startsWith("video/")) {
+                try {
+                    const stored = await uploadMediaFile(file, "video", { title: file.name });
+                    setVideoRefs((value) => [...value, { id: nanoid(), name: file.name, type: file.type, url: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "参考视频上传失败");
+                }
+            } else if (mode === "video" && file.type.startsWith("audio/")) {
+                try {
+                    const stored = await uploadMediaFile(file, "audio", { title: file.name });
+                    setAudioRefs((value) => [...value, { id: nanoid(), name: file.name, type: file.type, url: stored.url, storageKey: stored.storageKey }]);
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "参考音频上传失败");
+                }
+            }
+        }
         const images = files.filter((file) => file.type.startsWith("image/"));
         if (!images.length) return;
         const totalBytes = (await Promise.all(references.map(referenceImageBytes))).reduce((sum, bytes) => sum + bytes, 0);
@@ -410,9 +500,38 @@ export default function QuickCreatePage() {
             <div className="flex min-w-0 flex-1 flex-col">
                 <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
                     <div className="mx-auto flex min-h-full max-w-5xl flex-col justify-end">
-                        {!isImageMode ? (
+                        {mode === "video" ? (
+                            media ? (
+                                <div className="mx-auto w-full max-w-3xl overflow-hidden rounded-xl border border-line bg-surface">
+                                    <div className="flex aspect-video items-center justify-center bg-black">
+                                        {media.status === "success" && media.url ? (
+                                            <video src={media.url} controls autoPlay className="size-full object-contain" />
+                                        ) : media.status === "failed" ? (
+                                            <div className="px-4 text-center text-xs text-red-400">{media.error || "视频生成失败"}</div>
+                                        ) : (
+                                            <div className="flex flex-col items-center gap-2 text-white/70">
+                                                <LoaderCircle className="size-5 animate-spin" />
+                                                <span className="text-xs">视频生成中，通常需要 1–5 分钟</span>
+                                            </div>
+                                        )}
+                                    </div>
+                                    {media.status === "success" && media.url ? (
+                                        <div className="flex items-center gap-1 border-t border-line px-1.5 py-1">
+                                            <button type="button" onClick={() => saveAs(media.url!, `quick-video-${Date.now()}.mp4`)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                                <span className={TEXT_MUTED}>下载</span>
+                                            </button>
+                                        </div>
+                                    ) : null}
+                                </div>
+                            ) : (
+                                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                                    <div className="text-sm text-fg-muted">描述你想要的画面，按 Enter 生成视频</div>
+                                    <div className="text-xs text-fg-faint">支持参考图、参考视频和参考音频</div>
+                                </div>
+                            )
+                        ) : !isImageMode ? (
                             <div className="flex flex-1 items-center justify-center text-sm text-fg-muted">
-                                {MODES.find((entry) => entry.key === mode)?.label} 模式正在接入，可先用左侧对应的工作台
+                                {MODES.find((entry) => entry.key === mode)?.label} 模式正在接入
                             </div>
                         ) : items.length ? (
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -481,7 +600,7 @@ export default function QuickCreatePage() {
                     }}
                 >
                     <div className="mx-auto max-w-4xl">
-                        {references.length ? (
+                        {references.length || videoRefs.length || audioRefs.length ? (
                             <div className="mb-2 flex flex-wrap gap-2">
                                 {references.map((reference) => (
                                     <div key={reference.id} className="group relative size-16 overflow-hidden rounded-lg border border-line bg-subtle">
@@ -502,6 +621,34 @@ export default function QuickCreatePage() {
                                         </button>
                                     </div>
                                 ))}
+                                {videoRefs.map((reference) => (
+                                    <div key={reference.id} className="group relative h-16 w-24 overflow-hidden rounded-lg border border-line bg-black">
+                                        <video src={reference.url} className="size-full object-cover" muted preload="metadata" />
+                                        <span className="absolute bottom-0.5 left-0.5 rounded bg-black/60 px-1 text-[10px] text-white">视频</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setVideoRefs((value) => value.filter((entry) => entry.id !== reference.id))}
+                                            className="absolute right-0.5 top-0.5 rounded-full bg-black/55 p-0.5 text-white opacity-0 transition group-hover:opacity-100"
+                                            aria-label="移除参考视频"
+                                        >
+                                            <X className="size-3" />
+                                        </button>
+                                    </div>
+                                ))}
+                                {audioRefs.map((reference) => (
+                                    <div key={reference.id} className="group relative flex h-16 w-32 items-center gap-2 rounded-lg border border-line bg-surface px-2">
+                                        <Music2 className={`size-4 shrink-0 ${TEXT_MUTED}`} />
+                                        <span className="truncate text-xs text-fg-muted">{reference.name}</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setAudioRefs((value) => value.filter((entry) => entry.id !== reference.id))}
+                                            className="absolute right-0.5 top-0.5 rounded-full bg-black/55 p-0.5 text-white opacity-0 transition group-hover:opacity-100"
+                                            aria-label="移除参考音频"
+                                        >
+                                            <X className="size-3" />
+                                        </button>
+                                    </div>
+                                ))}
                             </div>
                         ) : null}
 
@@ -512,12 +659,12 @@ export default function QuickCreatePage() {
                                 onKeyDown={(event) => {
                                     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                                         event.preventDefault();
-                                        if (!running && isImageMode) void generate();
+                                        if (!running && mode !== "file") void generate();
                                     }
                                 }}
                                 rows={2}
-                                placeholder={isImageMode ? "描述你想要的画面…" : "该模式正在接入"}
-                                disabled={!isImageMode}
+                                placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "该模式正在接入"}
+                                disabled={mode === "file"}
                                 className="w-full resize-none bg-transparent px-2 py-1.5 text-sm text-fg outline-none placeholder:text-fg-faint"
                             />
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -530,6 +677,13 @@ export default function QuickCreatePage() {
                                         <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" arrow />
                                         <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} />
                                         <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
+                                    </>
+                                ) : mode === "video" ? (
+                                    <>
+                                        <ModelPicker config={effectiveConfig} value={effectiveConfig.videoModel || effectiveConfig.model} onChange={(value) => updateConfig("videoModel", value)} capability="video" arrow />
+                                        <SliderPill ariaLabel="清晰度" options={VQUALITY_OPTIONS} value={effectiveConfig.vquality || "720"} onChange={(value) => updateConfig("vquality", value)} />
+                                        <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "5"} onChange={(value) => updateConfig("videoSeconds", value)} />
+                                        <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                     </>
                                 ) : null}
                                 <div className="ml-auto flex items-center gap-1">
@@ -551,7 +705,7 @@ export default function QuickCreatePage() {
                                         <button
                                             type="button"
                                             onClick={() => void generate()}
-                                            disabled={!isImageMode}
+                                            disabled={mode === "file"}
                                             className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90 disabled:opacity-40"
                                             aria-label="生成"
                                         >
@@ -569,7 +723,7 @@ export default function QuickCreatePage() {
             <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept={mode === "video" ? "image/*,video/*,audio/*" : "image/*"}
                 multiple
                 className="hidden"
                 onChange={(event) => {
