@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, ChevronLeft, ChevronRight, Download, FileStack, FolderPlus, History, LoaderCircle, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, FolderPlus, History, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -29,6 +29,7 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
 
 import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
+import { FileCarousel, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
 
 /*
  * 注意：项目里有一条未分层的 `input, button, select { color: inherit }` 规则，
@@ -120,10 +121,10 @@ export default function QuickCreatePage() {
     // 视频模式：参考视频/音频与单条生成结果（视频目前一次出一条）。
     const [videoRefs, setVideoRefs] = useState<ReferenceVideo[]>([]);
     const [audioRefs, setAudioRefs] = useState<ReferenceAudio[]>([]);
-    const [media, setMedia] = useState<{ status: "pending" | "success" | "failed"; url?: string; error?: string } | null>(null);
+    const [videos, setVideos] = useState<QuickVideoResult[]>([]);
     // PPT/PSD 模式：一次生成一个文件，结果可直接下载。
     const [fileKind, setFileKind] = useState<EditableFileKind>("ppt");
-    const [fileResult, setFileResult] = useState<{ status: "pending" | "success" | "failed"; url?: string; name?: string; error?: string } | null>(null);
+    const [files, setFiles] = useState<QuickFileResult[]>([]);
     /*
      * 参数直接读写全局配置：默认值来自管理员在「默认配置」里设的全站默认，
      * 用户改任何一项都会通过 updateConfig 无感写进自己的偏好。
@@ -330,8 +331,10 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
+        const videoId = nanoid();
+        const patchVideo = (patch: Partial<QuickVideoResult>) => setVideos((value) => value.map((item) => (item.id === videoId ? { ...item, ...patch } : item)));
+        setVideos((value) => [...value, { id: videoId, status: "pending" }]);
         setRunning(true);
-        setMedia({ status: "pending" });
         const startedAt = Date.now();
         let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
         try {
@@ -345,7 +348,7 @@ export default function QuickCreatePage() {
             }
             if (controller.signal.aborted) {
                 await settleVideoTaskCredits(task, "failed", { errorMessage: "已取消生成", upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
-                setMedia({ status: "failed", error: "已取消生成" });
+                patchVideo({ status: "failed", error: "已取消生成" });
                 return;
             }
             if (state.status === "failed") throw new Error(state.error);
@@ -359,11 +362,11 @@ export default function QuickCreatePage() {
                 upstreamDurationSeconds: upstreamSeconds,
                 localProcessingDurationSeconds: (Date.now() - localStartedAt) / 1000,
             });
-            setMedia({ status: "success", url: stored.url });
+            patchVideo({ status: "success", url: stored.url });
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "视频生成失败";
             if (task) await settleVideoTaskCredits(task, "failed", { errorMessage, upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
-            setMedia({ status: "failed", error: errorMessage });
+            patchVideo({ status: "failed", error: errorMessage });
         } finally {
             setRunning(false);
             abortRef.current = null;
@@ -382,8 +385,10 @@ export default function QuickCreatePage() {
             message.warning("PSD 生成至少需要一张参考图");
             return;
         }
+        const fileId = nanoid();
+        const patchFile = (patch: Partial<QuickFileResult>) => setFiles((value) => value.map((item) => (item.id === fileId ? { ...item, ...patch } : item)));
+        setFiles((value) => [...value, { id: fileId, status: "pending" }]);
         setRunning(true);
-        setFileResult({ status: "pending" });
         try {
             const task = await createEditableFileTask(effectiveConfig, fileModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: references.map((item) => item.dataUrl) });
             let current = task;
@@ -395,9 +400,9 @@ export default function QuickCreatePage() {
             const url = current.result?.primary_url;
             if (!url) throw new Error("接口没有返回文件地址");
             const extension = fileKind === "psd" ? "psd" : fileKind === "svg" ? "svg" : "pptx";
-            setFileResult({ status: "success", url, name: `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}` });
+            patchFile({ status: "success", url, name: `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}` });
         } catch (error) {
-            setFileResult({ status: "failed", error: error instanceof Error ? error.message : "文件生成失败" });
+            patchFile({ status: "failed", error: error instanceof Error ? error.message : "文件生成失败" });
         } finally {
             setRunning(false);
         }
@@ -590,28 +595,8 @@ export default function QuickCreatePage() {
                 <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
                     <div className="mx-auto flex min-h-full max-w-5xl flex-col justify-end">
                         {mode === "video" ? (
-                            media ? (
-                                <div className="mx-auto w-full max-w-3xl overflow-hidden rounded-xl border border-line bg-surface">
-                                    <div className="flex aspect-video items-center justify-center bg-black">
-                                        {media.status === "success" && media.url ? (
-                                            <video src={media.url} controls autoPlay className="size-full object-contain" />
-                                        ) : media.status === "failed" ? (
-                                            <div className="px-4 text-center text-xs text-red-400">{media.error || "视频生成失败"}</div>
-                                        ) : (
-                                            <div className="flex flex-col items-center gap-2 text-white/70">
-                                                <LoaderCircle className="size-5 animate-spin" />
-                                                <span className="text-xs">视频生成中，通常需要 1–5 分钟</span>
-                                            </div>
-                                        )}
-                                    </div>
-                                    {media.status === "success" && media.url ? (
-                                        <div className="flex items-center gap-1 border-t border-line px-1.5 py-1">
-                                            <button type="button" onClick={() => saveAs(media.url!, `quick-video-${Date.now()}.mp4`)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                                                <span className={TEXT_MUTED}>下载</span>
-                                            </button>
-                                        </div>
-                                    ) : null}
-                                </div>
+                            videos.length ? (
+                                <VideoCarousel videos={videos} onDownload={(url) => saveAs(url, `quick-video-${Date.now()}.mp4`)} />
                             ) : (
                                 <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
                                     <div className="text-sm text-fg-muted">描述你想要的画面，按 Enter 生成视频</div>
@@ -619,40 +604,15 @@ export default function QuickCreatePage() {
                                 </div>
                             )
                         ) : mode === "file" ? (
-                            fileResult ? (
-                                <div className="mx-auto w-full max-w-2xl overflow-hidden rounded-xl border border-line bg-surface">
-                                    <div className="flex aspect-[4/3] flex-col items-center justify-center gap-3 bg-subtle">
-                                        {fileResult.status === "success" ? (
-                                            <>
-                                                <FileStack className="size-10 text-fg-faint" />
-                                                <div className="px-6 text-center text-sm text-fg">{fileResult.name}</div>
-                                                <div className="text-xs text-fg-faint">浏览器无法直接预览 PPT/PSD，下载后用本地软件打开</div>
-                                            </>
-                                        ) : fileResult.status === "failed" ? (
-                                            <div className="px-6 text-center text-xs text-red-600">{fileResult.error || "文件生成失败"}</div>
-                                        ) : (
-                                            <>
-                                                <LoaderCircle className="size-5 animate-spin text-fg-faint" />
-                                                <div className="text-xs text-fg-faint">正在生成文件，通常需要 3–7 分钟</div>
-                                            </>
-                                        )}
-                                    </div>
-                                    {fileResult.status === "success" && fileResult.url ? (
-                                        <div className="flex items-center gap-1 border-t border-line px-1.5 py-1">
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    void downloadEditableFile(effectiveConfig, effectiveConfig.fileModel || effectiveConfig.model, fileResult.url!, fileResult.name || "file").catch((error) =>
-                                                        message.error(error instanceof Error ? error.message : "文件下载失败"),
-                                                    )
-                                                }
-                                                className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover"
-                                            >
-                                                <span className={TEXT_MUTED}>下载</span>
-                                            </button>
-                                        </div>
-                                    ) : null}
-                                </div>
+                            files.length ? (
+                                <FileCarousel
+                                    files={files}
+                                    onDownload={(file) =>
+                                        void downloadEditableFile(effectiveConfig, effectiveConfig.fileModel || effectiveConfig.model, file.url || "", file.name || "file").catch((error) =>
+                                            message.error(error instanceof Error ? error.message : "文件下载失败"),
+                                        )
+                                    }
+                                />
                             ) : (
                                 <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
                                     <div className="text-sm text-fg-muted">描述你要做的东西，按 Enter 生成 PPT / PSD</div>
@@ -839,136 +799,6 @@ export default function QuickCreatePage() {
                 }}
             />
             <AssetPickerModal open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onInsert={(payload) => void insertPickedAsset(payload)} />
-        </div>
-    );
-}
-
-/** 图片结果：3D 封面流轮播——中间完整展示，两侧旋转并淡出，像退回背景。 */
-function ResultCarousel({
-    items,
-    onSave,
-    onReference,
-    onDownload,
-}: {
-    items: ImageGenerationLogItem[];
-    onSave: (image: GeneratedImage) => void;
-    onReference: (image: GeneratedImage) => void;
-    onDownload: (image: GeneratedImage, index: number) => void;
-}) {
-    const [index, setIndex] = useState(0);
-    const prevCount = useRef(items.length);
-    // 会话内新追加的图排在后面，生成完自动跳到第一张新图。
-    useEffect(() => {
-        if (items.length > prevCount.current) setIndex(prevCount.current);
-        prevCount.current = items.length;
-    }, [items.length]);
-    useEffect(() => {
-        if (index > items.length - 1) setIndex(Math.max(0, items.length - 1));
-    }, [items.length, index]);
-    const active = items[index];
-    const move = (delta: number) => setIndex((value) => Math.min(items.length - 1, Math.max(0, value + delta)));
-
-    return (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2">
-            <div className="relative flex w-full flex-1 items-center justify-center overflow-hidden" style={{ perspective: "1700px" }}>
-                {items.map((item, i) => {
-                    const offset = i - index;
-                    const abs = Math.abs(offset);
-                    const sign = Math.sign(offset);
-                    // 卡片跟着图片比例走，避免横图上下留大白边。
-                    const ratio = item.image?.width && item.image?.height ? item.image.width / item.image.height : 0.75;
-                    const boxWidth = Math.min(620, 430 * ratio);
-                    const boxHeight = boxWidth / ratio;
-                    return (
-                        <motion.div
-                            key={item.id}
-                            className="absolute overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
-                            style={{ width: `min(${Math.round(boxWidth)}px, 44vw)`, height: `min(${Math.round(boxHeight)}px, 54vh)`, zIndex: 20 - abs }}
-                            animate={{
-                                x: sign * (abs === 1 ? 300 : abs === 2 ? 520 : 700),
-                                rotateY: -sign * (abs === 1 ? 34 : 46),
-                                scale: abs === 0 ? 1 : abs === 1 ? 0.82 : 0.68,
-                                opacity: abs === 0 ? 1 : abs === 1 ? 0.85 : abs === 2 ? 0.35 : 0,
-                            }}
-                            transition={{ type: "spring", stiffness: 240, damping: 28 }}
-                            onClick={() => {
-                                if (abs === 1 || abs === 2) setIndex(i);
-                            }}
-                        >
-                            <div className="flex size-full items-center justify-center bg-subtle">
-                                {item.image?.dataUrl ? (
-                                    abs === 0 ? (
-                                        // 中间的图可直接点开大图预览（带缩放/旋转/下载），两侧只用于切换。
-                                        <Image src={item.image.dataUrl} alt="" className="size-full object-contain" rootClassName="!size-full" preview={{ mask: null }} />
-                                    ) : (
-                                        <img src={item.image.dataUrl} alt="" className="size-full object-contain" draggable={false} />
-                                    )
-                                ) : item.image?.resourceDeleted ? (
-                                    <div className="px-4 text-center text-xs text-fg-faint">原图已清理</div>
-                                ) : item.status === "failed" ? (
-                                    <div className="px-4 text-center text-xs text-red-600">{item.error || "生成失败"}</div>
-                                ) : (
-                                    <div className="flex flex-col items-center gap-2 text-fg-faint">
-                                        <LoaderCircle className="size-5 animate-spin" />
-                                        <span className="text-xs">{item.status === "waiting" ? "生成中" : item.status === "rendering" ? "保存中" : "提交中"}</span>
-                                    </div>
-                                )}
-                            </div>
-                        </motion.div>
-                    );
-                })}
-
-                {items.length > 1 ? (
-                    <>
-                        <button
-                            type="button"
-                            aria-label="上一张"
-                            disabled={index === 0}
-                            onClick={() => move(-1)}
-                            className="absolute left-1 top-1/2 z-30 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-surface shadow-md transition hover:bg-surface-hover disabled:opacity-30 sm:left-4"
-                        >
-                            <ChevronLeft className="size-5 text-fg-muted" />
-                        </button>
-                        <button
-                            type="button"
-                            aria-label="下一张"
-                            disabled={index === items.length - 1}
-                            onClick={() => move(1)}
-                            className="absolute right-1 top-1/2 z-30 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-surface shadow-md transition hover:bg-surface-hover disabled:opacity-30 sm:right-4"
-                        >
-                            <ChevronRight className="size-5 text-fg-muted" />
-                        </button>
-                    </>
-                ) : null}
-            </div>
-
-            {items.length > 1 ? (
-                <div className="flex items-center gap-1.5">
-                    {items.map((item, i) => (
-                        <button
-                            key={item.id}
-                            type="button"
-                            aria-label={`第 ${i + 1} 张`}
-                            onClick={() => setIndex(i)}
-                            className={`size-1.5 rounded-full transition ${i === index ? "bg-fg" : "bg-line-strong opacity-40"}`}
-                        />
-                    ))}
-                </div>
-            ) : null}
-
-            {active?.image ? (
-                <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => onSave(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                        <span className={TEXT_MUTED}>存为资产</span>
-                    </button>
-                    <button type="button" onClick={() => onReference(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                        <span className={TEXT_MUTED}>作参考</span>
-                    </button>
-                    <button type="button" onClick={() => onDownload(active.image!, index)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
-                        <Download className={`size-3.5 ${TEXT_MUTED}`} />
-                    </button>
-                </div>
-            ) : null}
         </div>
     );
 }
