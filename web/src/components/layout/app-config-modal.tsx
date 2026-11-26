@@ -5,10 +5,9 @@ import { Cloud, Download, Pencil, Plus, RefreshCw, Trash2, Upload, Wifi } from "
 import { useEffect, useRef, useState } from "react";
 
 import { ModelPicker } from "@/components/model-picker";
-import { videoResolutionOptions } from "@/components/video-settings-panel";
 import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
-import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
+import { normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
 import { useConfigStore, type AiConfig, type ConfigTabKey, type ModelCapability } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -19,14 +18,8 @@ type ModelGroup = {
     defaultLabel: string;
 };
 
-const modelGroups: ModelGroup[] = [
-    { capability: "image", modelKey: "imageModel", defaultLabel: "默认生图模型" },
-    { capability: "video", modelKey: "videoModel", defaultLabel: "默认视频模型" },
-    { capability: "text", modelKey: "textModel", defaultLabel: "默认文本模型" },
-    { capability: "audio", modelKey: "audioModel", defaultLabel: "默认音频模型" },
-];
 
-export function AppConfigPanel({ showDoneButton = false, initialTab = "preferences" }: { showDoneButton?: boolean; initialTab?: ConfigTabKey }) {
+export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-sources" }: { showDoneButton?: boolean; initialTab?: ConfigTabKey }) {
     const { message } = App.useApp();
     const configInputRef = useRef<HTMLInputElement>(null);
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
@@ -51,7 +44,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "preferenc
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const webdavReady = Boolean(webdav.url.trim() && webdav.username.trim() && webdav.publicUrlPrefix.trim() && (webdav.password.trim() || webdav.passwordConfigured));
-    useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav") && !canManagePromptSources ? "preferences" : initialTab), [canManagePromptSources, initialTab]);
+    useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav") && !canManagePromptSources ? "webdav" : initialTab), [canManagePromptSources, initialTab]);
     const saveConfig = (nextConfig: AiConfig) => {
         (Object.keys(nextConfig) as Array<keyof AiConfig>).forEach((key) => updateConfig(key, nextConfig[key]));
     };
@@ -160,70 +153,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "preferenc
                 activeKey={activeTab}
                 onChange={(key) => setActiveTab(key as ConfigTabKey)}
                 items={[
-                    /*
-                     * 渠道由 Go 后端的 channels 表统一维护，配置弹窗不再提供渠道编辑：
-                     * 保存走的是偏好白名单，渠道改动本来就不会落库，
-                     * 留着入口只会让人改了以为生效。管理员请到「渠道管理」页维护。
-                     *
-                     * 「我的模型」也不再单独成页——它的内容（按能力选模型）已经完整包含在
-                     * 下面「偏好设置」的默认模型区里，两个标签页会让人以为是两处配置。
-                     */
-                    {
-                        key: "preferences",
-                        label: "偏好设置",
-                        children: (
-                            <Form layout="vertical" requiredMark={false}>
-                                <div className="mb-2 text-sm font-semibold">默认模型</div>
-                                <div className="mb-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-                                    {modelGroups.map((group) => (
-                                        <Form.Item key={group.modelKey} label={group.defaultLabel} className="mb-0">
-                                            <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} fullWidth />
-                                        </Form.Item>
-                                    ))}
-                                </div>
-                                <div className="mb-2 text-sm font-semibold">生成偏好</div>
-                                <div className="grid gap-4 md:grid-cols-4">
-                                    <Form.Item label="默认生图分辨率" className="mb-4"><Select value={config.resolution} options={[{ value: "auto", label: "自动" }, ...["1K", "2K", "4K"].map((value) => ({ value, label: value }))]} onChange={(value) => updateConfig("resolution", value)} /></Form.Item>
-                                    <Form.Item label="默认视频分辨率" className="mb-4"><Select value={config.vquality} options={videoResolutionOptions} onChange={(value) => updateConfig("vquality", value)} /></Form.Item>
-                                    <Form.Item label="已有图片节点再次生成" className="mb-4"><Select value={config.nodeRegenerateBehavior} options={[{ value: "overwrite", label: "原地重新生成" }, { value: "new-node", label: "新建节点" }]} onChange={(value) => updateConfig("nodeRegenerateBehavior", value)} /></Form.Item>
-                                    <Form.Item label="选中节点自动居中" className="mb-4"><Checkbox checked={config.autoFocusOnSelect} onChange={(event) => updateConfig("autoFocusOnSelect", event.target.checked)}>启用</Checkbox></Form.Item>
-                                    <Form.Item label="画布默认生图张数" extra="新建画布生图和配置节点默认使用，单个节点仍可单独覆盖。" className="mb-4">
-                                        <Input
-                                            type="number"
-                                            min={1}
-                                            max={15}
-                                            value={config.canvasImageCount}
-                                            onChange={(event) => updateConfig("canvasImageCount", event.target.value)}
-                                            onBlur={(event) => updateConfig("canvasImageCount", normalizeImageCount(event.target.value))}
-                                        />
-                                    </Form.Item>
-                                    <Form.Item label="默认音频声音" className="mb-4">
-                                        <Select value={config.audioVoice} options={audioVoiceOptions} onChange={(value) => updateConfig("audioVoice", value)} />
-                                    </Form.Item>
-                                    <Form.Item label="默认音频格式" className="mb-4">
-                                        <Select value={config.audioFormat} options={audioFormatOptions} onChange={(value) => updateConfig("audioFormat", value)} />
-                                    </Form.Item>
-                                    <Form.Item label="默认音频语速" className="mb-4">
-                                        <Input
-                                            type="number"
-                                            min={0.25}
-                                            max={4}
-                                            step={0.05}
-                                            value={config.audioSpeed}
-                                            onChange={(event) => updateConfig("audioSpeed", event.target.value)}
-                                            onBlur={(event) => updateConfig("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
-                                        />
-                                    </Form.Item>
-                                </div>
-                                <Form.Item label="默认音频指令" className="mb-4">
-                                    <Input.TextArea rows={2} value={config.audioInstructions} placeholder="例如：自然、温暖、适合旁白。" onChange={(event) => updateConfig("audioInstructions", event.target.value)} />
-                                </Form.Item>
-                                <Form.Item label="系统提示词" className="mb-0">
-                                    <Input.TextArea rows={4} value={config.systemPrompt} placeholder="例如：你是一位擅长视觉叙事的创作者。" onChange={(event) => updateConfig("systemPrompt", event.target.value)} />
-                                </Form.Item>
-                            </Form>
-                        ),
-                    },
+                    /* 偏好设置已移到「管理 → 默认配置」，这里只保留管理员的高级项。 */
                     ...(canManagePromptSources
                         ? [
                               {
@@ -313,8 +243,8 @@ export function AppConfigModal() {
         <Modal
             title={
                 <div>
-                    <div className="text-lg font-semibold">{managedForUser ? "偏好设置" : "配置与用户偏好"}</div>
-                    <div className="mt-1 text-xs font-normal text-fg-muted">{managedForUser ? "选择要使用的模型与生成偏好，渠道由平台统一维护" : "默认模型、生成偏好与同步设置"}</div>
+                    <div className="text-lg font-semibold">高级设置</div>
+                    <div className="mt-1 text-xs font-normal text-fg-muted">提示词来源、WebDAV 与配置导入导出</div>
                 </div>
             }
             open={isConfigOpen}
@@ -329,9 +259,6 @@ export function AppConfigModal() {
     );
 }
 
-function normalizeImageCount(value: string) {
-    return String(Math.max(1, Math.min(500, Math.floor(Math.abs(Number(value)) || 3))));
-}
 
 function formatWebdavTime(value: string) {
     return new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });

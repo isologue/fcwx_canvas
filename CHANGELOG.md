@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [调整] 管理员「高级设置」去掉重复的「偏好设置」标签，只留提示词来源与 WebDAV。
+
 + [修复] 文件下载同样缺 channelId 的问题；PPT 生成已用 GO 渠道 gpt-6 验证通过。
 
 + [新增] 视频模式补齐 MiniMax 工作流等参数；托管渠道补上 supportsWorkflowId，视频链路已用 minimax_h3 验证通过。

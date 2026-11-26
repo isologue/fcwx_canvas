@@ -93,7 +93,7 @@ export type WebdavSyncConfig = {
     passwordConfigured?: boolean;
     lastSyncedAt: string;
 };
-export type ConfigTabKey = "channels" | "preferences" | "prompt-sources" | "webdav" | "local-storage";
+export type ConfigTabKey = "prompt-sources" | "webdav";
 
 export type ChannelCredentialsImportResult = {
     status: "created" | "updated" | "missing-base-url" | "invalid-base-url";
@@ -263,7 +263,7 @@ export const useConfigStore = create<ConfigStore>()(
             config: defaultConfig,
             webdav: defaultWebdavSyncConfig,
             isConfigOpen: false,
-            configTab: "preferences",
+            configTab: "prompt-sources",
             shouldPromptContinue: false,
             configLoaded: false,
             canManageConfig: false,
@@ -302,7 +302,7 @@ export const useConfigStore = create<ConfigStore>()(
                     canManageUrl: Boolean(canManageUrl),
                 }),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
-            openConfigDialog: (shouldPromptContinue = false, configTab = "preferences") => {
+            openConfigDialog: (shouldPromptContinue = false, configTab = "prompt-sources") => {
                 if (!get().canManageConfig) return;
                 set({ isConfigOpen: true, shouldPromptContinue, configTab });
             },
