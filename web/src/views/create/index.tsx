@@ -278,23 +278,39 @@ export default function QuickCreatePage() {
         const controller = new AbortController();
         abortRef.current = controller;
         const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
-        const log = buildImageGenerationLog({
-            prompt: text,
-            model,
-            config: { ...effectiveConfig, count: String(count) },
-            references: [...references],
-            durationMs: 0,
-            successCount: 0,
-            failCount: 0,
-            status: "生成中",
-            images: [],
-            items: Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const })),
-        });
-        setLogState([log, ...logsRef.current]);
+        const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const }));
+        /*
+         * 同一次会话里多次生成要累加，不能把上一次的结果冲掉。
+         * 只有点了「新建」（activeLogId 为空）才另起一条记录。
+         */
+        const existing = activeLogId ? logsRef.current.find((entry) => entry.id === activeLogId) : undefined;
+        const log: GenerationLog = existing
+            ? finalizeImageLog({
+                  ...existing,
+                  prompt: text,
+                  model,
+                  references: [...references],
+                  config: { ...effectiveConfig, count: String(count) },
+                  status: "生成中",
+                  items: [...existing.items, ...newItems],
+              })
+            : buildImageGenerationLog({
+                  prompt: text,
+                  model,
+                  config: { ...effectiveConfig, count: String(count) },
+                  references: [...references],
+                  durationMs: 0,
+                  successCount: 0,
+                  failCount: 0,
+                  status: "生成中",
+                  images: [],
+                  items: newItems,
+              });
+        setLogState(existing ? logsRef.current.map((entry) => (entry.id === log.id ? log : entry)) : [log, ...logsRef.current]);
         setActiveLogId(log.id);
         setRunning(true);
         try {
-            await Promise.all(log.items.map((item) => runSlot(log.id, item.id, text, snapshotConfig, references, controller.signal)));
+            await Promise.all(newItems.map((item) => runSlot(log.id, item.id, text, snapshotConfig, references, controller.signal)));
         } finally {
             setRunning(false);
             abortRef.current = null;
@@ -833,6 +849,12 @@ function ResultCarousel({
     onDownload: (image: GeneratedImage, index: number) => void;
 }) {
     const [index, setIndex] = useState(0);
+    const prevCount = useRef(items.length);
+    // 会话内新追加的图排在后面，生成完自动跳到第一张新图。
+    useEffect(() => {
+        if (items.length > prevCount.current) setIndex(prevCount.current);
+        prevCount.current = items.length;
+    }, [items.length]);
     useEffect(() => {
         if (index > items.length - 1) setIndex(Math.max(0, items.length - 1));
     }, [items.length, index]);
