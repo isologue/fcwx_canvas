@@ -7,6 +7,7 @@ import { LoaderCircle, Save, Settings2 } from "lucide-react";
 import { AdminRequired } from "@/components/layout/admin-required";
 import { imageAspectOptions, imageQualityOptions, imageResolutionOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
+import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 /** 管理员可配置的全站默认偏好；新用户和访客拿到就是这套值。 */
@@ -18,7 +19,7 @@ const MODEL_FIELDS: Array<{ key: (typeof DEFAULT_FIELDS)[number]; label: string;
     { key: "fileModel", label: "文件模型", capability: "file" },
 ];
 
-const DEFAULT_FIELDS = ["imageModel", "videoModel", "textModel", "audioModel", "fileModel", "resolution", "size", "quality", "count", "vquality", "videoSeconds", "canvasImageCount", "nodeRegenerateBehavior", "systemPrompt"] as const;
+const DEFAULT_FIELDS = ["imageModel", "videoModel", "textModel", "audioModel", "fileModel", "resolution", "size", "quality", "count", "vquality", "videoSeconds", "canvasImageCount", "nodeRegenerateBehavior", "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "systemPrompt"] as const;
 
 type DefaultsState = Partial<Pick<AiConfig, (typeof DEFAULT_FIELDS)[number]>>;
 
@@ -158,6 +159,33 @@ export default function AdminDefaultsPage() {
                                             onChange={(value) => patch("nodeRegenerateBehavior", value)}
                                         />
                                     </Labeled>
+                                </div>
+                            </section>
+
+                            <section className="rounded-xl border border-line bg-surface p-4">
+                                <h2 className="mb-3 text-sm font-semibold text-fg">音频默认参数</h2>
+                                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                                    <Labeled label="声音">
+                                        <Select className="w-full" value={(defaults.audioVoice as string) || "alloy"} options={audioVoiceOptions} onChange={(value) => patch("audioVoice", value)} />
+                                    </Labeled>
+                                    <Labeled label="格式">
+                                        <Select className="w-full" value={(defaults.audioFormat as string) || "mp3"} options={audioFormatOptions} onChange={(value) => patch("audioFormat", value)} />
+                                    </Labeled>
+                                    <Labeled label="语速（0.25–4）">
+                                        <Input
+                                            type="number"
+                                            min={0.25}
+                                            max={4}
+                                            step={0.05}
+                                            value={(defaults.audioSpeed as string) || "1"}
+                                            onChange={(event) => patch("audioSpeed", event.target.value)}
+                                            onBlur={(event) => patch("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
+                                        />
+                                    </Labeled>
+                                </div>
+                                <div className="mt-4">
+                                    <div className="mb-1.5 text-xs text-fg-muted">音频指令</div>
+                                    <Input.TextArea rows={2} value={(defaults.audioInstructions as string) || ""} placeholder="例如：自然、温暖、适合旁白。" onChange={(event) => patch("audioInstructions", event.target.value)} />
                                 </div>
                             </section>
 
