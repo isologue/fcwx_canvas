@@ -255,6 +255,23 @@ export default function QuickCreatePage() {
         setReferences([]);
     };
 
+    /** 点历史记录：结果、提示词、参考图和参数一起还原，方便直接改一版重生成。 */
+    const selectLog = (logId: string) => {
+        setActiveLogId(logId);
+        setMobileSessionsOpen(false);
+        const log = logsRef.current.find((entry) => entry.id === logId);
+        if (!log) return;
+        setPrompt(log.prompt || "");
+        setReferences(log.references || []);
+        const nextResolution = log.config?.resolution;
+        if (nextResolution && RESOLUTION_OPTIONS.some((option) => option.value === nextResolution)) setResolution(nextResolution);
+        const nextQuality = log.config?.quality;
+        if (nextQuality && QUALITY_OPTIONS.some((option) => option.value === nextQuality)) setQuality(nextQuality);
+        if (log.config?.size) setSize(log.config.size);
+        const nextCount = Math.round(Number(log.config?.count));
+        if (Number.isFinite(nextCount) && nextCount >= 1) setCount(Math.min(500, nextCount));
+    };
+
     const removeLog = (logId: string) => {
         setLogState(logsRef.current.filter((log) => log.id !== logId));
         void logStore.removeItem(logId);
@@ -352,7 +369,7 @@ export default function QuickCreatePage() {
                 className="relative z-[60] hidden h-full shrink-0 md:block"
             >
                 <div className="flex h-full w-56 flex-col border-r border-line">
-                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={setActiveLogId} onRemove={removeLog} />
+                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} />
                 </div>
             </motion.aside>
 
@@ -381,10 +398,7 @@ export default function QuickCreatePage() {
                         reset();
                         setMobileSessionsOpen(false);
                     }}
-                    onSelect={(logId) => {
-                        setActiveLogId(logId);
-                        setMobileSessionsOpen(false);
-                    }}
+                    onSelect={selectLog}
                     onRemove={removeLog}
                 />
             </Drawer>
