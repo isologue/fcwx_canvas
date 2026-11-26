@@ -293,9 +293,21 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	if s.db.Where("id = ?", id).First(&existing).Error == nil {
 		return s.db.Model(&model.ChannelModel{}).Where("id = ?", id).Updates(updates).Error
 	}
-	updates["id"] = id
-	updates["created_at"] = time.Now()
-	return s.db.Model(&model.ChannelModel{}).Create(updates).Error
+	/*
+	 * 新增走显式 INSERT：
+	 * 1) Create(map) 在 Postgres 下会带 RETURNING 把整行扫回来，jsonb 的 capabilities 被当成
+	 *    []byte 直接塞进 []string，绕过 serializer:json，报 "unsupported Scan ... into type *[]string"；
+	 * 2) Create(&struct) 虽然能带上序列化，但 enabled / credit_cost 有 default 标签，
+	 *    零值会被省略、被数据库默认值覆盖（传 false 也变成 true）。
+	 * 直接写 SQL 两个问题都没有。
+	 */
+	now := time.Now()
+	return s.db.Exec(
+		`INSERT INTO channel_models
+			(id, channel_id, model_name, display_name, capabilities, credit_cost, enabled, sort_order, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+		row.ID, row.ChannelID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.CreditCost, row.Enabled, row.SortOrder, now, now,
+	).Error
 }
 
 func (s *ChannelService) DeleteModel(id string) error {
