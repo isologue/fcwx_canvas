@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 
 import { AuthRequired } from "@/components/layout/auth-required";
 import { AgentPanel } from "@/components/agent/agent-panel";
+import { AppConfigModal } from "@/components/layout/app-config-modal";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { AppTopNav } from "@/components/layout/app-top-nav";
 
@@ -25,6 +26,8 @@ export default function UserLayout({ children }: { children: ReactNode }) {
                 <Suspense fallback={null}>
                     <AgentPanel />
                 </Suspense>
+                {/* 画布编辑页没有顶栏，配置弹窗要单独挂一份，否则点配置只会改状态、没人渲染。 */}
+                <AppConfigModal />
             </div>
         );
     }

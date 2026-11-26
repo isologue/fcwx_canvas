@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from "react";
 
 import { ModelPicker } from "@/components/model-picker";
 import { videoResolutionOptions } from "@/components/video-settings-panel";
-import { ManagedConfigPanel } from "@/components/layout/managed-config-panel";
 import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
@@ -165,16 +164,10 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "preferenc
                      * 渠道由 Go 后端的 channels 表统一维护，配置弹窗不再提供渠道编辑：
                      * 保存走的是偏好白名单，渠道改动本来就不会落库，
                      * 留着入口只会让人改了以为生效。管理员请到「渠道管理」页维护。
+                     *
+                     * 「我的模型」也不再单独成页——它的内容（按能力选模型）已经完整包含在
+                     * 下面「偏好设置」的默认模型区里，两个标签页会让人以为是两处配置。
                      */
-                    ...(managedForUser
-                        ? [
-                              {
-                                  key: "channels" as ConfigTabKey,
-                                  label: "我的模型",
-                                  children: <ManagedConfigPanel />,
-                              },
-                          ]
-                        : []),
                     {
                         key: "preferences",
                         label: "偏好设置",
@@ -320,8 +313,8 @@ export function AppConfigModal() {
         <Modal
             title={
                 <div>
-                    <div className="text-lg font-semibold">{managedForUser ? "模型与偏好" : "配置与用户偏好"}</div>
-                    <div className="mt-1 text-xs font-normal text-fg-muted">{managedForUser ? "选择要使用的模型，渠道由平台统一维护" : "渠道聚合、默认模型和同步偏好"}</div>
+                    <div className="text-lg font-semibold">{managedForUser ? "偏好设置" : "配置与用户偏好"}</div>
+                    <div className="mt-1 text-xs font-normal text-fg-muted">{managedForUser ? "选择要使用的模型与生成偏好，渠道由平台统一维护" : "默认模型、生成偏好与同步设置"}</div>
                 </div>
             }
             open={isConfigOpen}
