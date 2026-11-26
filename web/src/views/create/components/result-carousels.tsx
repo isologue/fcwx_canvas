@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Image } from "antd";
-import { ChevronLeft, ChevronRight, Download, FileStack, LoaderCircle } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileStack } from "lucide-react";
 import { motion } from "motion/react";
 
 import type { GeneratedImage, ImageGenerationLogItem } from "@/types/image-generation";
+import { DotMatrixLoader } from "./dot-matrix-loader";
 
 const TEXT_MUTED = "text-fg-muted";
 
@@ -159,10 +160,10 @@ export function ResultCarousel({
                         ) : item?.status === "failed" ? (
                             <div className="px-4 text-center text-xs text-red-600">{item.error || "生成失败"}</div>
                         ) : (
-                            <div className="flex flex-col items-center gap-2 text-fg-faint">
-                                <LoaderCircle className="size-5 animate-spin" />
-                                <span className="text-xs">{item?.status === "waiting" ? "生成中" : item?.status === "rendering" ? "保存中" : "提交中"}</span>
-                            </div>
+                            <DotMatrixLoader
+                                label={item?.status === "waiting" ? "正在创建图像" : item?.status === "rendering" ? "保存中" : "提交中"}
+                                progress={typeof item?.progress === "number" ? item.progress : undefined}
+                            />
                         )}
                     </div>
                 );
@@ -205,10 +206,7 @@ export function VideoCarousel({ videos, onDownload }: { videos: QuickVideoResult
                         ) : video?.status === "failed" ? (
                             <div className="px-4 text-center text-xs text-red-400">{video.error || "视频生成失败"}</div>
                         ) : (
-                            <div className="flex flex-col items-center gap-2 text-white/70">
-                                <LoaderCircle className="size-5 animate-spin" />
-                                <span className="text-xs">视频生成中，通常需要 1–5 分钟</span>
-                            </div>
+                            <DotMatrixLoader label="正在生成视频，通常需要 1–5 分钟" onDark />
                         )}
                     </div>
                 );
@@ -249,10 +247,7 @@ export function FileCarousel({ files, onDownload }: { files: QuickFileResult[]; 
                         ) : file?.status === "failed" ? (
                             <div className="text-xs text-red-600">{file.error || "文件生成失败"}</div>
                         ) : (
-                            <>
-                                <LoaderCircle className="size-5 animate-spin text-fg-faint" />
-                                <div className="text-xs text-fg-faint">正在生成文件，通常需要 3–7 分钟</div>
-                            </>
+                            <DotMatrixLoader label="正在生成文件，通常需要 3–7 分钟" />
                         )}
                     </div>
                 );
