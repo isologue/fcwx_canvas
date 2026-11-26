@@ -615,7 +615,7 @@ export default function QuickCreatePage() {
                 className="relative z-[60] hidden h-full shrink-0 md:block"
             >
                 <div className="flex h-full w-56 flex-col border-r border-line">
-                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} onRemoveMany={removeLogs} onHoldOpen={(hold) => { sessionsHoldRef.current = hold; }} />
+                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} onRemoveMany={removeLogs} onHoldOpen={(hold) => { sessionsHoldRef.current = hold; }} onClose={() => setSessionsOpen(false)} />
                 </div>
             </motion.aside>
 
@@ -648,6 +648,7 @@ export default function QuickCreatePage() {
                     onRemove={removeLog}
                     onRemoveMany={removeLogs}
                     onHoldOpen={(hold) => { sessionsHoldRef.current = hold; }}
+                    onClose={() => setMobileSessionsOpen(false)}
                 />
             </Drawer>
 
@@ -872,6 +873,7 @@ function SessionPanel({
     onRemove,
     onRemoveMany,
     onHoldOpen,
+    onClose,
 }: {
     logs: GenerationLog[];
     activeLogId: string | null;
@@ -880,6 +882,7 @@ function SessionPanel({
     onRemove: (logId: string) => void;
     onRemoveMany: (logIds: string[]) => void;
     onHoldOpen: (hold: boolean) => void;
+    onClose: () => void;
 }) {
     const [selecting, setSelecting] = useState(false);
     const [selected, setSelected] = useState<string[]>([]);
@@ -912,6 +915,8 @@ function SessionPanel({
                 onRemoveMany(selected);
                 exitSelecting();
                 onHoldOpen(false);
+                // 确认删除后把面板收起来，回到干净状态。
+                onClose();
             },
             onCancel: () => onHoldOpen(false),
         });

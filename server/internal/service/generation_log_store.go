@@ -103,11 +103,20 @@ func (s *GenerationLogService) RemoveLogs(userID, kind string, ids []string) err
 	if len(ids) == 0 {
 		return nil
 	}
+	// 不能直接把 []string 丢给 ANY(?)：驱动会按字符串编码，Postgres 报
+	// "malformed array literal"。这里展开成普通占位符，行为最稳定。
+	placeholders := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+2)
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	args = append(args, userID, kind)
 	return s.db.Exec(`UPDATE user_generation_logs SET data_json = COALESCE(
 			(SELECT jsonb_agg(item) FROM jsonb_array_elements(data_json) item
-			 WHERE NOT (item->>'id' = ANY(?))), '[]'::jsonb),
+			 WHERE NOT (item->>'id' IN (`+strings.Join(placeholders, ", ")+`))), '[]'::jsonb),
 			updated_at = NOW()
-		WHERE user_id = ? AND kind = ?`, ids, userID, kind).Error
+		WHERE user_id = ? AND kind = ?`, args...).Error
 }
 
 // compactLogList 批量压缩图片记录。
