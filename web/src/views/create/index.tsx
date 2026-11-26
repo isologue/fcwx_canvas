@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Drawer, Tooltip } from "antd";
-import { ArrowUp, ChevronRight, Download, FolderPlus, History, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Download, FolderPlus, History, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -334,12 +334,12 @@ export default function QuickCreatePage() {
             {!sessionsOpen ? (
                 <button
                     type="button"
-                    aria-label="展开会话"
+                    aria-label="展开记录"
                     onMouseEnter={() => setSessionsOpen(true)}
                     onClick={() => setSessionsOpen(true)}
-                    className="absolute left-0 top-1/2 z-[90] hidden -translate-y-1/2 rounded-r-full border border-l-0 border-line px-1 py-3 shadow-sm transition hover:px-1.5 md:block"
+                    className="absolute left-0 top-1/2 z-[90] hidden -translate-y-1/2 rounded-r-lg border border-l-0 border-line bg-surface px-1.5 py-3 shadow-sm transition hover:bg-surface-hover md:block"
                 >
-                    <ChevronRight className={`size-3.5 ${TEXT_MUTED}`} />
+                    <span className="block text-xs tracking-[0.2em] text-fg-muted [writing-mode:vertical-rl]">展开记录</span>
                 </button>
             ) : null}
             <motion.aside
@@ -575,7 +575,7 @@ function SessionPanel({
     return (
         <>
             <div className="flex h-12 shrink-0 items-center justify-between px-3">
-                <span className="text-sm font-semibold">会话</span>
+                <span className="text-sm font-semibold">记录</span>
                 <Tooltip title="新建">
                     <button type="button" onClick={onNew} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="新建">
                         <Plus className={`size-4 ${TEXT_MUTED}`} />

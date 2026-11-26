@@ -3770,10 +3770,10 @@ function InfiniteCanvasPage() {
                     aria-label="展开侧栏"
                     onMouseEnter={openSidePanel}
                     onClick={openSidePanel}
-                    className="absolute left-0 top-1/2 z-[90] -translate-y-1/2 rounded-r-full border border-l-0 border-line px-1 py-3 shadow-sm transition hover:px-1.5"
+                    className="absolute left-0 top-1/2 z-[90] -translate-y-1/2 rounded-r-lg border border-l-0 border-line px-1.5 py-3 shadow-sm transition hover:opacity-90"
                     style={{ background: theme.toolbar.panel, color: theme.node.text }}
                 >
-                    <ChevronRight className="size-3.5" />
+                    <span className="block text-xs tracking-[0.2em] [writing-mode:vertical-rl]">展开侧栏</span>
                 </button>
             ) : null}
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={setPreviewNodeId} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} />
