@@ -34,7 +34,9 @@ function Coverflow({
 }) {
     const move = (delta: number) => onIndex(Math.min(count - 1, Math.max(0, index + delta)));
 
-    // 按住左右拖动切换：滑动超过一个阈值就翻一张，可以一直拖着连续翻。
+    // 按住左右拖动切换：滑动超过一个阈值就翻一张。
+    // 注意不要用 setPointerCapture：捕获之后 click 会被重定向到容器，
+    // 里面 antd Image 的点击放大就收不到事件了。
     const dragRef = useRef<{ x: number } | null>(null);
     const draggedRef = useRef(false);
     const [dragging, setDragging] = useState(false);
@@ -57,7 +59,6 @@ function Coverflow({
                     dragRef.current = { x: event.clientX };
                     draggedRef.current = false;
                     setDragging(true);
-                    event.currentTarget.setPointerCapture(event.pointerId);
                 }}
                 onPointerMove={(event) => {
                     const drag = dragRef.current;
@@ -70,6 +71,7 @@ function Coverflow({
                 }}
                 onPointerUp={endDrag}
                 onPointerCancel={endDrag}
+                onPointerLeave={endDrag}
                 onDragStart={(event) => event.preventDefault()}
                 onClickCapture={(event) => {
                     if (!draggedRef.current) return;

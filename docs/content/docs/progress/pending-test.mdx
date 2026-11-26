@@ -4,6 +4,7 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
+- 修复结果图点击无法放大预览：拖动逻辑在 pointerdown 时调了 `setPointerCapture`，后续 click 被重定向到容器，antd Image 的点击事件收不到。去掉捕获后预览恢复，拖动仍可用。
 - 修复渠道管理「新增模型」报 `sql: Scan error ... capabilities ... []uint8 into *[]string`：新增走的是 `Create(map)`，Postgres 下会带 RETURNING 把整行扫回来，jsonb 的 capabilities 绕过了 `serializer:json`。改成显式 INSERT，顺带修掉另一个问题——`enabled=false` / `credit_cost=0` 之前会被数据库默认值覆盖（传 false 存成 true）。- 确认删除后侧栏自动收起（弹窗打开期间保持展开，点确定后收起）。
 - 修复删除记录接口：`RemoveLogs` 把 `[]string` 直接丢给 `ANY(?)`，驱动按字符串编码，Postgres 报 `malformed array literal`，接口返回 `code: 500`——前端虽然把行去掉了，但数据库里其实没删。改成展开占位符后恢复正常，单条删除和批量删除都受益。- 视频工作流胶囊的选项改了名：「默认」→「不指定」（真的什么都不传，交给上游判断）、「自动」→「自动匹配」（按参考素材推断工作流）。
 - 批量删除加了二次确认（弹窗显示「删除 N 条记录？」，说明会连同生成的图片一起删除、不可恢复）；弹窗期间侧栏保持展开，不会因为鼠标离开而自动收起。

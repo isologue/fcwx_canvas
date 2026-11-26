@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [修复] 轮播结果图点击无法放大预览（拖动用的 pointer capture 吞掉了 click）。
+
 + [修复] 渠道管理新增模型报 scan 错误；同时修正 `enabled=false` 被默认值覆盖的问题。
 
 + [修复] 删除生成记录实际没生效（后端 `ANY(?)` 报 malformed array literal）；确认删除后侧栏自动收起。
