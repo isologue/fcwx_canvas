@@ -149,21 +149,40 @@ function AspectGlyph({ ratio, max = 20 }: { ratio: string; max?: number }) {
     return <span className="shrink-0 border border-fg" style={{ width, height }} />;
 }
 
-/** 张数：直接输入，范围 1–500。 */
+/** 张数：可清空重填，失焦或回车时收敛到 1–500，空值回填 1。 */
 export function CountPill({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+    const [draft, setDraft] = useState(String(value));
+    const [editing, setEditing] = useState(false);
+
+    // 外部改动（比如切历史会话）在非编辑状态下同步回输入框。
+    useEffect(() => {
+        if (!editing) setDraft(String(value));
+    }, [value, editing]);
+
+    const commit = () => {
+        const parsed = Math.round(Number(draft));
+        const next = Number.isFinite(parsed) && parsed > 0 ? Math.min(500, parsed) : 1;
+        setDraft(String(next));
+        if (next !== value) onChange(next);
+    };
+
     return (
         <div className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5">
             <input
-                type="number"
-                min={1}
-                max={500}
-                value={value}
+                type="text"
+                inputMode="numeric"
+                value={draft}
                 aria-label="生成张数"
-                onChange={(event) => {
-                    const next = Math.round(Number(event.target.value));
-                    onChange(Number.isFinite(next) ? Math.min(500, Math.max(1, next)) : 1);
+                onFocus={() => setEditing(true)}
+                onChange={(event) => setDraft(event.target.value.replace(/\D/g, "").slice(0, 3))}
+                onBlur={() => {
+                    setEditing(false);
+                    commit();
                 }}
-                className="w-7 bg-transparent text-center text-xs text-fg outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                }}
+                className="w-7 bg-transparent text-center text-xs text-fg outline-none"
             />
             <span className="text-xs text-fg-muted">张</span>
         </div>
