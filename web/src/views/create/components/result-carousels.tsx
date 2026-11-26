@@ -33,9 +33,50 @@ function Coverflow({
     footer?: React.ReactNode;
 }) {
     const move = (delta: number) => onIndex(Math.min(count - 1, Math.max(0, index + delta)));
+
+    // 按住左右拖动切换：滑动超过一个阈值就翻一张，可以一直拖着连续翻。
+    const dragRef = useRef<{ x: number } | null>(null);
+    const draggedRef = useRef(false);
+    const [dragging, setDragging] = useState(false);
+
+    const endDrag = () => {
+        dragRef.current = null;
+        setDragging(false);
+        // 拖完紧跟着的那次 click 不要当成点击（否则会误触预览或切换）。
+        if (draggedRef.current) window.setTimeout(() => (draggedRef.current = false), 0);
+    };
+
     return (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2">
-            <div className="relative flex w-full flex-1 items-center justify-center overflow-hidden" style={{ perspective: "1700px" }}>
+            <div
+                className={`relative flex w-full flex-1 select-none items-center justify-center overflow-hidden ${count > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""}`}
+                style={{ perspective: "1700px" }}
+                onPointerDown={(event) => {
+                    if (count <= 1) return;
+                    if ((event.target as HTMLElement).closest("button")) return;
+                    dragRef.current = { x: event.clientX };
+                    draggedRef.current = false;
+                    setDragging(true);
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={(event) => {
+                    const drag = dragRef.current;
+                    if (!drag || draggedRef.current) return;
+                    // 一次拖拽只翻一张：过阈值翻页后就不再响应，直到松手。
+                    if (Math.abs(event.clientX - drag.x) < 60) return;
+                    draggedRef.current = true;
+                    if (event.clientX < drag.x) move(1);
+                    else move(-1);
+                }}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                onDragStart={(event) => event.preventDefault()}
+                onClickCapture={(event) => {
+                    if (!draggedRef.current) return;
+                    event.stopPropagation();
+                    event.preventDefault();
+                }}
+            >
                 {Array.from({ length: count }, (_, i) => {
                     const offset = i - index;
                     const abs = Math.abs(offset);
