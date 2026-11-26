@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, FolderPlus, History, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, FolderPlus, History, ListChecks, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -17,7 +17,7 @@ import { createImageGenerationTask, pollImageGenerationTask, type ImageGeneratio
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
 import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask } from "@/services/api/editable-files";
 import type { EditableFileKind } from "@/types/file-generation";
-import { resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { deleteStoredImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { storageFileUrl } from "@/services/storage-url";
 import { uploadMediaFile } from "@/services/file-storage";
 import { buildVideoConfig } from "@/lib/video-config";
@@ -491,10 +491,17 @@ export default function QuickCreatePage() {
         if (Number.isFinite(nextCount) && nextCount >= 1) updateConfig("count", String(Math.min(500, nextCount)));
     };
 
-    const removeLog = (logId: string) => {
-        setLogState(logsRef.current.filter((log) => log.id !== logId));
-        void logStore.removeItem(logId);
-        if (activeLogId === logId) setActiveLogId(null);
+    const removeLog = (logId: string) => removeLogs([logId]);
+
+    /** 批量删除：连同这些记录产出的图片一起清掉，避免存储里留孤儿文件。 */
+    const removeLogs = (logIds: string[]) => {
+        if (!logIds.length) return;
+        const targets = logsRef.current.filter((log) => logIds.includes(log.id));
+        const storageKeys = targets.flatMap((log) => log.items.map((item) => item.image?.storageKey).filter((key): key is string => Boolean(key)));
+        setLogState(logsRef.current.filter((log) => !logIds.includes(log.id)));
+        void logStore.removeItems(logIds);
+        if (storageKeys.length) void deleteStoredImages(storageKeys);
+        if (activeLogId && logIds.includes(activeLogId)) setActiveLogId(null);
     };
 
     const addReferenceFiles = async (files: File[]) => {
@@ -606,7 +613,7 @@ export default function QuickCreatePage() {
                 className="relative z-[60] hidden h-full shrink-0 md:block"
             >
                 <div className="flex h-full w-56 flex-col border-r border-line">
-                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} />
+                    <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} onRemoveMany={removeLogs} />
                 </div>
             </motion.aside>
 
@@ -637,6 +644,7 @@ export default function QuickCreatePage() {
                     }}
                     onSelect={selectLog}
                     onRemove={removeLog}
+                    onRemoveMany={removeLogs}
                 />
             </Drawer>
 
@@ -859,43 +867,120 @@ function SessionPanel({
     onNew,
     onSelect,
     onRemove,
+    onRemoveMany,
 }: {
     logs: GenerationLog[];
     activeLogId: string | null;
     onNew: () => void;
     onSelect: (logId: string) => void;
     onRemove: (logId: string) => void;
+    onRemoveMany: (logIds: string[]) => void;
 }) {
+    const [selecting, setSelecting] = useState(false);
+    const [selected, setSelected] = useState<string[]>([]);
+    // 记录变化（比如别处删了）时，把不存在的选中项清掉。
+    useEffect(() => {
+        setSelected((value) => {
+            const next = value.filter((id) => logs.some((log) => log.id === id));
+            return next.length === value.length ? value : next;
+        });
+    }, [logs]);
+
+    const allSelected = logs.length > 0 && selected.length === logs.length;
+    const toggle = (logId: string) => setSelected((value) => (value.includes(logId) ? value.filter((id) => id !== logId) : [...value, logId]));
+    const exitSelecting = () => {
+        setSelecting(false);
+        setSelected([]);
+    };
+
     return (
         <>
             <div className="flex h-12 shrink-0 items-center justify-between px-3">
-                <span className="text-sm font-semibold">记录</span>
-                <Tooltip title="新建">
-                    <button type="button" onClick={onNew} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="新建">
-                        <Plus className={`size-4 ${TEXT_MUTED}`} />
-                    </button>
-                </Tooltip>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-                {logs.length ? (
-                    logs.map((log) => (
-                        <div key={log.id} className={`group mb-0.5 flex items-center gap-2 rounded-lg px-2 py-2 transition ${log.id === activeLogId ? "bg-surface-hover" : "hover:bg-surface-hover"}`}>
-                            <button type="button" onClick={() => onSelect(log.id)} className="min-w-0 flex-1 text-left">
-                                <div className="truncate text-sm text-fg">{log.prompt || "未命名"}</div>
-                                <div className="mt-0.5 truncate text-xs text-fg-faint">
-                                    {log.status} · {log.time}
-                                </div>
+                {selecting ? (
+                    <>
+                        <span className="text-sm font-semibold">已选 {selected.length}</span>
+                        <div className="flex items-center gap-0.5">
+                            <button type="button" onClick={() => setSelected(allSelected ? [] : logs.map((log) => log.id))} className="rounded px-1.5 py-1 transition hover:bg-surface-hover">
+                                <span className={`text-xs ${TEXT_MUTED}`}>{allSelected ? "取消全选" : "全选"}</span>
                             </button>
                             <button
                                 type="button"
-                                onClick={() => onRemove(log.id)}
-                                className="shrink-0 rounded p-1 opacity-0 transition hover:bg-surface group-hover:opacity-100"
-                                aria-label="删除记录"
+                                disabled={!selected.length}
+                                onClick={() => {
+                                    onRemoveMany(selected);
+                                    exitSelecting();
+                                }}
+                                className="rounded px-1.5 py-1 transition hover:bg-surface-hover disabled:opacity-40"
                             >
-                                <Trash2 className={`size-3.5 ${TEXT_MUTED}`} />
+                                <span className="text-xs text-red-600">删除</span>
+                            </button>
+                            <button type="button" onClick={exitSelecting} className="rounded p-1.5 transition hover:bg-surface-hover" aria-label="取消选择">
+                                <X className={`size-4 ${TEXT_MUTED}`} />
                             </button>
                         </div>
-                    ))
+                    </>
+                ) : (
+                    <>
+                        <span className="text-sm font-semibold">记录</span>
+                        <div className="flex items-center gap-0.5">
+                            {logs.length ? (
+                                <Tooltip title="批量删除">
+                                    <button type="button" onClick={() => setSelecting(true)} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="批量删除">
+                                        <ListChecks className={`size-4 ${TEXT_MUTED}`} />
+                                    </button>
+                                </Tooltip>
+                            ) : null}
+                            <Tooltip title="新建">
+                                <button type="button" onClick={onNew} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="新建">
+                                    <Plus className={`size-4 ${TEXT_MUTED}`} />
+                                </button>
+                            </Tooltip>
+                        </div>
+                    </>
+                )}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+                {logs.length ? (
+                    logs.map((log) => {
+                        const checked = selected.includes(log.id);
+                        return (
+                            <div
+                                key={log.id}
+                                className={`group mb-0.5 flex items-center gap-2 rounded-lg px-2 py-2 transition ${checked ? "bg-surface-hover" : log.id === activeLogId && !selecting ? "bg-surface-hover" : "hover:bg-surface-hover"}`}
+                            >
+                                {selecting ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => toggle(log.id)}
+                                        aria-label={checked ? "取消选择" : "选择"}
+                                        className={`flex size-4 shrink-0 items-center justify-center rounded border transition ${checked ? "border-fg bg-fg" : "border-line-strong"}`}
+                                    >
+                                        {checked ? <Check className="size-3 text-background" /> : null}
+                                    </button>
+                                ) : null}
+                                <button
+                                    type="button"
+                                    onClick={() => (selecting ? toggle(log.id) : onSelect(log.id))}
+                                    className="min-w-0 flex-1 text-left"
+                                >
+                                    <div className="truncate text-sm text-fg">{log.prompt || "未命名"}</div>
+                                    <div className="mt-0.5 truncate text-xs text-fg-faint">
+                                        {log.status} · {log.time}
+                                    </div>
+                                </button>
+                                {selecting ? null : (
+                                    <button
+                                        type="button"
+                                        onClick={() => onRemove(log.id)}
+                                        className="shrink-0 rounded p-1 opacity-0 transition hover:bg-surface group-hover:opacity-100"
+                                        aria-label="删除记录"
+                                    >
+                                        <Trash2 className={`size-3.5 ${TEXT_MUTED}`} />
+                                    </button>
+                                )}
+                            </div>
+                        );
+                    })
                 ) : (
                     <div className="px-2 py-8 text-center text-xs text-fg-faint">还没有创作记录</div>
                 )}
