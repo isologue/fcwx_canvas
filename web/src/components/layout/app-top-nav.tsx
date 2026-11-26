@@ -15,6 +15,7 @@ import { useEffect, useRef } from "react";
 
 /** 页面标题表：key 是路由前缀，value 是顶栏显示的标题。 */
 const PAGE_TITLES: Array<{ prefix: string; title: string }> = [
+    { prefix: "/create", title: "快速创作" },
     { prefix: "/files", title: "PPT/PSD" },
     { prefix: "/image", title: "图片创作" },
     { prefix: "/video", title: "视频创作" },

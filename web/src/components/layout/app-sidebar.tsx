@@ -1,7 +1,7 @@
 "use client";
 
 import type { LucideIcon } from "lucide-react";
-import { Bot, Coins, Database, FileStack, FileText, GalleryHorizontal, ImagePlus, Images, Plug, ScrollText, Sparkles, Ticket, Users, Video } from "lucide-react";
+import { Bot, Coins, Database, FileStack, FileText, GalleryHorizontal, ImagePlus, Images, Plug, ScrollText, Sparkles, Ticket, Users, Video, Wand2 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -25,6 +25,7 @@ export function AppSidebar({ collapsed = false }: { collapsed?: boolean } = {}) 
         {
             title: "项目",
             items: [
+                { href: "/create", label: "快速创作", icon: Wand2 },
                 { href: "/canvas", label: "画布", icon: Sparkles },
                 { href: "/image", label: "图片创作", icon: ImagePlus },
                 { href: "/video", label: "视频创作", icon: Video },

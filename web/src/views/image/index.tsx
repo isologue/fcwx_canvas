@@ -28,7 +28,7 @@ import type { ReferenceImage } from "@/types/image";
 import { WorkbenchLogList, type WorkbenchLogRow } from "@/components/workbench-log-list";
 
 import type { GeneratedImage, GenerationResult, ImageGenerationLogItem, GenerationLog, GenerationLogConfig } from "@/types/image-generation";
-import { compactImageLogTraces, canPollImageItem, finalizeImageLog, normalizeImageLogItem } from "@/lib/image-generation-log";
+import { buildImageGenerationLog as buildLog, compactImageLogTraces, canPollImageItem, finalizeImageLog, normalizeImageLogItem } from "@/lib/image-generation-log";
 
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 
@@ -961,61 +961,4 @@ function ReferenceOrderButtons({ index, total, onMove }: { index: number; total:
             <Button size="small" className="!h-6 !w-6 !min-w-6 !rounded-full !bg-white/85 !p-0 !shadow-sm" icon={<ArrowRight className="size-3" />} disabled={index >= total - 1} onClick={() => onMove(1)} />
         </div>
     );
-}
-
-function buildLog({
-    prompt,
-    model,
-    config,
-    references,
-    durationMs,
-    successCount,
-    failCount,
-    status,
-    images,
-    items = [],
-    agentTaskId,
-}: {
-    prompt: string;
-    model: string;
-    config: GenerationLogConfig;
-    references: ReferenceImage[];
-    durationMs: number;
-    successCount: number;
-    failCount: number;
-    status: GenerationLog["status"];
-    images: GeneratedImage[];
-    items?: ImageGenerationLogItem[];
-    agentTaskId?: string;
-}): GenerationLog {
-    const logConfig = {
-        model: config.model,
-        imageModel: config.imageModel,
-        quality: config.quality,
-        resolution: config.resolution,
-        size: config.size,
-        count: config.count,
-    };
-    return {
-        id: nanoid(),
-        createdAt: Date.now(),
-        title: prompt.slice(0, 12) || "未命名",
-        prompt,
-        time: new Date().toLocaleString("zh-CN", { hour12: false }),
-        model,
-        config: logConfig,
-        references,
-        durationMs,
-        successCount,
-        failCount,
-        imageCount: Number(logConfig.count) || successCount,
-        size: logConfig.size,
-        quality: logConfig.quality,
-        resolution: logConfig.resolution,
-        status,
-        items,
-        images,
-        thumbnails: images.map((image) => image.dataUrl).filter(Boolean),
-        agentTaskId,
-    };
 }

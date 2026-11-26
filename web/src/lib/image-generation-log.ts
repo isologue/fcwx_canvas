@@ -1,5 +1,9 @@
+import { nanoid } from "nanoid";
+
 import { prepareAiLogValue } from "@/lib/ai-log-value";
-import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
+import type { AiConfig } from "@/stores/use-config-store";
+import type { ReferenceImage } from "@/types/image";
+import type { GeneratedImage, GenerationLog, GenerationLogConfig, ImageGenerationLogItem } from "@/types/image-generation";
 
 // 仅压缩诊断字段，图片本身和恢复轮询所需的任务参数保持原样。
 export function compactImageLogTraces(log: GenerationLog): GenerationLog {
@@ -75,4 +79,62 @@ export function restoreImageLogResources(logs: GenerationLog[], resources: Image
             return normalizeImageLogItem({ ...item, image });
         }) });
     });
+}
+
+// 图片创作页与快速创作页共用同一份日志结构，保证历史记录互通。
+export function buildImageGenerationLog({
+    prompt,
+    model,
+    config,
+    references,
+    durationMs,
+    successCount,
+    failCount,
+    status,
+    images,
+    items = [],
+    agentTaskId,
+}: {
+    prompt: string;
+    model: string;
+    config: AiConfig;
+    references: ReferenceImage[];
+    durationMs: number;
+    successCount: number;
+    failCount: number;
+    status: GenerationLog["status"];
+    images: GeneratedImage[];
+    items?: ImageGenerationLogItem[];
+    agentTaskId?: string;
+}): GenerationLog {
+    const logConfig: GenerationLogConfig = {
+        model: config.model,
+        imageModel: config.imageModel,
+        quality: config.quality,
+        resolution: config.resolution,
+        size: config.size,
+        count: config.count,
+    };
+    return {
+        id: nanoid(),
+        createdAt: Date.now(),
+        title: prompt.slice(0, 12) || "未命名",
+        prompt,
+        time: new Date().toLocaleString("zh-CN", { hour12: false }),
+        model,
+        config: logConfig,
+        references,
+        durationMs,
+        successCount,
+        failCount,
+        imageCount: Number(logConfig.count) || successCount,
+        size: logConfig.size,
+        quality: logConfig.quality,
+        resolution: logConfig.resolution,
+        status,
+        items,
+        images,
+        thumbnails: images.map((image) => image.dataUrl).filter(Boolean),
+        agentTaskId,
+    };
 }

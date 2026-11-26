@@ -1,0 +1,539 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { App, Dropdown, Tooltip } from "antd";
+import { ArrowUp, ChevronDown, Download, FolderPlus, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
+import { saveAs } from "file-saver";
+import { nanoid } from "nanoid";
+
+import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { imageAspectOptions, imageQualityOptions, imageResolutionOptions } from "@/components/image-settings-panel";
+import { ModelPicker } from "@/components/model-picker";
+import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
+import { buildImageGenerationLog, compactImageLogTraces, finalizeImageLog } from "@/lib/image-generation-log";
+import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
+import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
+import { resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { createUserLogStore } from "@/services/user-log-store";
+import { useAssetStore } from "@/stores/use-asset-store";
+import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import type { ReferenceImage } from "@/types/image";
+import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
+
+/*
+ * 注意：项目里有一条未分层的 `input, button, select { color: inherit }` 规则，
+ * 它优先于 Tailwind 的 @layer utilities，所以 <button> 上的 text-* 类不会生效。
+ * 本页所有按钮的文字色都放在内层 <span>/<svg> 上，不要写在 <button> 自身。
+ */
+const TEXT_MUTED = "text-fg-muted";
+
+const logStore = createUserLogStore<GenerationLog>("image");
+const POLL_INTERVAL_MS = 4000;
+const COUNT_OPTIONS = ["1", "2", "3", "4"].map((value) => ({ value, label: `${value} 张` }));
+const EXAMPLES = ["赛博朋克风格的机械蝴蝶，霓虹蓝紫光", "雪山日出与云海，长曝光，电影感", "极简产品图，磨砂玻璃咖啡杯，纯白背景"];
+
+type CreateMode = "image" | "video" | "file";
+
+const MODES: Array<{ key: CreateMode; label: string }> = [
+    { key: "image", label: "图片" },
+    { key: "video", label: "视频" },
+    { key: "file", label: "PPT&PSD" },
+];
+
+export default function QuickCreatePage() {
+    const { message } = App.useApp();
+    const effectiveConfig = useEffectiveConfig();
+    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    const openConfigDialog = useSharedConfigGate();
+    const addAsset = useAssetStore((state) => state.addAsset);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const abortRef = useRef<AbortController | null>(null);
+    const [mode, setMode] = useState<CreateMode>("image");
+    const [prompt, setPrompt] = useState("");
+    const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const [logs, setLogs] = useState<GenerationLog[]>([]);
+    const logsRef = useRef<GenerationLog[]>([]);
+    const [activeLogId, setActiveLogId] = useState<string | null>(null);
+    const [running, setRunning] = useState(false);
+    const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    const [dragging, setDragging] = useState(false);
+
+    const model = effectiveConfig.imageModel || effectiveConfig.model;
+    const count = Math.max(1, Math.min(4, Number(effectiveConfig.count) || 1));
+
+    const setLogState = useCallback((next: GenerationLog[]) => {
+        logsRef.current = next;
+        setLogs(next);
+    }, []);
+
+    const patchLog = useCallback(
+        (logId: string, updater: (log: GenerationLog) => GenerationLog) => {
+            setLogState(logsRef.current.map((log) => (log.id === logId ? finalizeImageLog(updater(log)) : log)));
+        },
+        [setLogState],
+    );
+
+    const patchItem = useCallback(
+        (logId: string, itemId: string, patch: Partial<ImageGenerationLogItem>) => {
+            patchLog(logId, (log) => ({ ...log, items: log.items.map((item) => (item.id === itemId ? { ...item, ...patch } : item)) }));
+        },
+        [patchLog],
+    );
+
+    // 历史会话与图片创作页共用同一份日志，两边看到的是同一条记录。
+    useEffect(() => {
+        const loaded: GenerationLog[] = [];
+        void logStore
+            .iterate((log) => {
+                loaded.push(log);
+            })
+            .then(() => setLogState(loaded.sort((a, b) => b.createdAt - a.createdAt)))
+            .catch(() => undefined);
+        return () => {
+            abortRef.current?.abort();
+        };
+    }, [setLogState]);
+
+    const activeLog = logs.find((log) => log.id === activeLogId) ?? null;
+    const items = activeLog?.items ?? [];
+
+    // 落库的日志只保留 storageKey，历史会话的图片要在打开时才解析出可访问地址。
+    useEffect(() => {
+        if (!activeLogId) return;
+        const log = logsRef.current.find((entry) => entry.id === activeLogId);
+        const missing = log?.items.filter((item) => item.image && !item.image.dataUrl && item.image.storageKey) ?? [];
+        if (!missing.length) return;
+        let cancelled = false;
+        void Promise.all(missing.map(async (item) => ({ itemId: item.id, url: await resolveImageUrl(item.image!.storageKey, "") }))).then((resolved) => {
+            if (cancelled) return;
+            patchLog(activeLogId, (entry) => ({
+                ...entry,
+                items: entry.items.map((item) => {
+                    const hit = resolved.find((row) => row.itemId === item.id);
+                    return hit?.url && item.image ? { ...item, image: { ...item.image, dataUrl: hit.url } } : item;
+                }),
+            }));
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [activeLogId, patchLog]);
+
+    useEffect(() => {
+        const el = scrollRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+    }, [items.length, activeLogId]);
+
+    const pollUntilSettled = async (config: AiConfig, task: ImageGenerationTask, signal: AbortSignal) => {
+        let state = await pollImageGenerationTask(config, task, { signal });
+        while (state.status === "pending") {
+            await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+            if (signal.aborted) throw new DOMException("已取消", "AbortError");
+            state = await pollImageGenerationTask(config, task, { signal });
+        }
+        return state;
+    };
+
+    const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], signal: AbortSignal) => {
+        const startedAt = Date.now();
+        patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
+        try {
+            const start = await createImageGenerationTask(config, text, refs, undefined, { signal });
+            let images: Array<{ id: string; dataUrl: string }>;
+            if (start.mode === "immediate") {
+                images = start.images;
+            } else {
+                patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0 });
+                const state = await pollUntilSettled(config, start.task, signal);
+                if (state.status === "failed") throw new Error(state.error);
+                if (state.status !== "completed") throw new Error("生成任务未完成");
+                images = state.images;
+            }
+            const raw = images[0];
+            if (!raw) throw new Error("接口没有返回图片");
+            patchItem(logId, itemId, { status: "rendering", progress: 100 });
+            const stored = await uploadImage(raw.dataUrl, { title: text.slice(0, 80), source: "generated", metadata: { logId, itemId, imageId: raw.id, taskCreatedAt: startedAt } });
+            const image: GeneratedImage = {
+                id: raw.id,
+                dataUrl: stored.url,
+                storageKey: stored.storageKey,
+                durationMs: Date.now() - startedAt,
+                width: stored.width,
+                height: stored.height,
+                bytes: stored.bytes,
+                mimeType: stored.mimeType,
+            };
+            patchItem(logId, itemId, { status: "success", image, error: undefined });
+        } catch (error) {
+            if (signal.aborted) {
+                patchItem(logId, itemId, { status: "failed", error: "已取消生成" });
+                return;
+            }
+            patchItem(logId, itemId, { status: "failed", error: error instanceof Error ? error.message : "生成失败" });
+        }
+    };
+
+    const generate = async () => {
+        const text = prompt.trim();
+        if (!text) {
+            message.error("请先描述你想要的画面");
+            return;
+        }
+        if (!isAiConfigReady(effectiveConfig, model)) {
+            message.warning("请先完成配置");
+            openConfigDialog(true);
+            return;
+        }
+        const referenceError = await referenceImagesError(references);
+        if (referenceError) {
+            message.error(referenceError);
+            return;
+        }
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
+        const log = buildImageGenerationLog({
+            prompt: text,
+            model,
+            config: { ...effectiveConfig, count: String(count) },
+            references: [...references],
+            durationMs: 0,
+            successCount: 0,
+            failCount: 0,
+            status: "生成中",
+            images: [],
+            items: Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const })),
+        });
+        setLogState([log, ...logsRef.current]);
+        setActiveLogId(log.id);
+        setRunning(true);
+        try {
+            await Promise.all(log.items.map((item) => runSlot(log.id, item.id, text, snapshotConfig, references, controller.signal)));
+        } finally {
+            setRunning(false);
+            abortRef.current = null;
+            const settled = logsRef.current.find((entry) => entry.id === log.id);
+            if (settled) void logStore.setItem(settled.id, compactImageLogTraces(settled));
+        }
+    };
+
+    const stop = () => {
+        abortRef.current?.abort();
+        abortRef.current = null;
+    };
+
+    const reset = () => {
+        setActiveLogId(null);
+        setPrompt("");
+        setReferences([]);
+    };
+
+    const removeLog = (logId: string) => {
+        setLogState(logsRef.current.filter((log) => log.id !== logId));
+        void logStore.removeItem(logId);
+        if (activeLogId === logId) setActiveLogId(null);
+    };
+
+    const addReferenceFiles = async (files: File[]) => {
+        const images = files.filter((file) => file.type.startsWith("image/"));
+        if (!images.length) return;
+        const totalBytes = (await Promise.all(references.map(referenceImageBytes))).reduce((sum, bytes) => sum + bytes, 0);
+        let accumulated = totalBytes;
+        for (const file of images) {
+            const error = referenceImageFileError({ size: file.size, name: file.name }, accumulated);
+            if (error) {
+                message.warning(error);
+                continue;
+            }
+            try {
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result));
+                    reader.onerror = () => reject(new Error("读取文件失败"));
+                    reader.readAsDataURL(file);
+                });
+                const stored = await uploadImage(dataUrl, { title: file.name });
+                accumulated += stored.bytes;
+                setReferences((value) => [...value, { id: nanoid(), name: file.name, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "参考图上传失败");
+            }
+        }
+    };
+
+    const insertPickedAsset = async (payload: InsertAssetPayload) => {
+        setAssetPickerOpen(false);
+        if (payload.kind === "text") {
+            setPrompt(payload.content);
+            return;
+        }
+        if (payload.kind !== "image") {
+            message.warning("这里只能使用文本或图片素材");
+            return;
+        }
+        const totalBytes = (await Promise.all(references.map(referenceImageBytes))).reduce((sum, bytes) => sum + bytes, 0);
+        const error = referenceImageFileError({ size: payload.bytes || 0, name: payload.title }, totalBytes);
+        if (error) {
+            message.warning(error);
+            return;
+        }
+        const stored = payload.storageKey ? { ...payload, url: payload.dataUrl, mimeType: payload.mimeType || "" } : await uploadImage(payload.dataUrl, { title: payload.title });
+        setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
+    };
+
+    const saveToAssets = (image: GeneratedImage) => {
+        addAsset({
+            kind: "image",
+            title: activeLog?.title || "快速创作",
+            coverUrl: image.dataUrl,
+            tags: [],
+            source: "快速创作",
+            data: { dataUrl: image.dataUrl, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType || "image/png" },
+            metadata: { source: "quick-create", prompt: activeLog?.prompt || "" },
+        });
+        message.success("已加入我的资产");
+    };
+
+    const reuseAsReference = (image: GeneratedImage) => {
+        setReferences((value) => [...value, { id: nanoid(), name: `结果-${value.length + 1}`, type: image.mimeType || "image/png", dataUrl: image.dataUrl, storageKey: image.storageKey, bytes: image.bytes }]);
+        message.success("已加入参考图");
+    };
+
+    const isImageMode = mode === "image";
+
+    return (
+        <div className="flex h-full min-h-0 bg-background text-foreground">
+            <aside className="hidden w-56 shrink-0 flex-col border-r border-line md:flex">
+                <div className="flex h-12 shrink-0 items-center justify-between px-3">
+                    <span className="text-sm font-semibold">会话</span>
+                    <Tooltip title="新建">
+                        <button type="button" onClick={reset} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="新建">
+                            <Plus className={`size-4 ${TEXT_MUTED}`} />
+                        </button>
+                    </Tooltip>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+                    {logs.length ? (
+                        logs.map((log) => (
+                            <div key={log.id} className={`group mb-0.5 flex items-center gap-2 rounded-lg px-2 py-2 transition ${log.id === activeLogId ? "bg-surface-hover" : "hover:bg-surface-hover"}`}>
+                                <button type="button" onClick={() => setActiveLogId(log.id)} className="min-w-0 flex-1 text-left">
+                                    <div className="truncate text-sm text-fg">{log.prompt || "未命名"}</div>
+                                    <div className="mt-0.5 truncate text-xs text-fg-faint">
+                                        {log.status} · {log.time}
+                                    </div>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => removeLog(log.id)}
+                                    className="shrink-0 rounded p-1 opacity-0 transition hover:bg-surface group-hover:opacity-100"
+                                    aria-label="删除记录"
+                                >
+                                    <Trash2 className={`size-3.5 ${TEXT_MUTED}`} />
+                                </button>
+                            </div>
+                        ))
+                    ) : (
+                        <div className="px-2 py-8 text-center text-xs text-fg-faint">还没有创作记录</div>
+                    )}
+                </div>
+            </aside>
+
+            <div className="flex min-w-0 flex-1 flex-col">
+                <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+                    <div className="mx-auto flex min-h-full max-w-5xl flex-col justify-end">
+                        {!isImageMode ? (
+                            <div className="flex flex-1 items-center justify-center text-sm text-fg-muted">
+                                {MODES.find((entry) => entry.key === mode)?.label} 模式正在接入，可先用左侧对应的工作台
+                            </div>
+                        ) : items.length ? (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                                {items.map((item, index) => (
+                                    <div key={item.id} className="overflow-hidden rounded-xl border border-line bg-surface">
+                                        <div className="relative flex aspect-square items-center justify-center bg-subtle">
+                                            {item.image?.dataUrl ? (
+                                                <img src={item.image.dataUrl} alt="" className="size-full object-contain" />
+                                            ) : item.image?.resourceDeleted ? (
+                                                <div className="px-4 text-center text-xs text-fg-faint">原图已清理</div>
+                                            ) : item.status === "failed" ? (
+                                                <div className="px-4 text-center text-xs text-red-600">{item.error || "生成失败"}</div>
+                                            ) : (
+                                                <div className="flex flex-col items-center gap-2 text-fg-faint">
+                                                    <LoaderCircle className="size-5 animate-spin" />
+                                                    <span className="text-xs">{item.status === "waiting" ? "生成中" : item.status === "rendering" ? "保存中" : "提交中"}</span>
+                                                </div>
+                                            )}
+                                        </div>
+                                        {item.image ? (
+                                            <div className="flex items-center gap-1 border-t border-line px-1.5 py-1">
+                                                <button type="button" onClick={() => saveToAssets(item.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                                    <span className={TEXT_MUTED}>存为资产</span>
+                                                </button>
+                                                <button type="button" onClick={() => reuseAsReference(item.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                                    <span className={TEXT_MUTED}>作参考</span>
+                                                </button>
+                                                <button type="button" onClick={() => saveAs(item.image!.dataUrl, `quick-${index + 1}.png`)} className="ml-auto rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
+                                                    <Download className={`size-3.5 ${TEXT_MUTED}`} />
+                                                </button>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
+                                <div className="text-sm text-fg-muted">描述你想要的画面，按 Enter 生成</div>
+                                <div className="flex max-w-xl flex-wrap justify-center gap-2">
+                                    {EXAMPLES.map((example) => (
+                                        <button key={example} type="button" onClick={() => setPrompt(example)} className="rounded-full border border-line px-3 py-1.5 text-xs transition hover:bg-surface-hover">
+                                            <span className={TEXT_MUTED}>{example}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+
+                <div
+                    className={`shrink-0 border-t border-line px-4 py-3 ${dragging ? "bg-surface-hover" : ""}`}
+                    onDragOver={(event) => {
+                        event.preventDefault();
+                        setDragging(true);
+                    }}
+                    onDragLeave={() => setDragging(false)}
+                    onDrop={(event) => {
+                        event.preventDefault();
+                        setDragging(false);
+                        void addReferenceFiles(Array.from(event.dataTransfer.files));
+                    }}
+                    onPaste={(event) => {
+                        const files = Array.from(event.clipboardData.files);
+                        if (files.length) void addReferenceFiles(files);
+                    }}
+                >
+                    <div className="mx-auto max-w-4xl">
+                        {references.length ? (
+                            <div className="mb-2 flex flex-wrap gap-2">
+                                {references.map((reference) => (
+                                    <div key={reference.id} className="group relative size-16 overflow-hidden rounded-lg border border-line bg-subtle">
+                                        <img src={reference.dataUrl} alt={reference.name} className="size-full object-cover" />
+                                        <button
+                                            type="button"
+                                            onClick={() => setReferences((value) => value.filter((entry) => entry.id !== reference.id))}
+                                            className="absolute right-0.5 top-0.5 rounded-full bg-black/55 p-0.5 text-white opacity-0 transition group-hover:opacity-100"
+                                            aria-label="移除参考图"
+                                        >
+                                            <X className="size-3" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : null}
+
+                        <div className="rounded-2xl border border-line bg-surface p-2">
+                            <textarea
+                                value={prompt}
+                                onChange={(event) => setPrompt(event.target.value)}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                        event.preventDefault();
+                                        if (!running && isImageMode) void generate();
+                                    }
+                                }}
+                                rows={2}
+                                placeholder={isImageMode ? "描述你想要的画面…" : "该模式正在接入"}
+                                disabled={!isImageMode}
+                                className="w-full resize-none bg-transparent px-2 py-1.5 text-sm text-fg outline-none placeholder:text-fg-faint"
+                            />
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                {MODES.map((entry) => (
+                                    <button
+                                        key={entry.key}
+                                        type="button"
+                                        onClick={() => setMode(entry.key)}
+                                        className={`rounded-full px-2.5 py-1 text-xs transition ${mode === entry.key ? "bg-accent-solid" : "hover:bg-surface-hover"}`}
+                                    >
+                                        <span className={mode === entry.key ? "text-accent-solid-fg" : TEXT_MUTED}>{entry.label}</span>
+                                    </button>
+                                ))}
+                                <span className="mx-1 h-4 w-px bg-line" />
+                                {isImageMode ? (
+                                    <>
+                                        <ParamPill options={imageResolutionOptions} value={effectiveConfig.resolution || "auto"} onChange={(value) => updateConfig("resolution", value)} />
+                                        <ParamPill options={imageAspectOptions} value={effectiveConfig.size || "auto"} onChange={(value) => updateConfig("size", value)} />
+                                        <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" />
+                                        <ParamPill options={imageQualityOptions} value={effectiveConfig.quality || "auto"} onChange={(value) => updateConfig("quality", value)} />
+                                        <ParamPill options={COUNT_OPTIONS} value={String(count)} onChange={(value) => updateConfig("count", value)} />
+                                    </>
+                                ) : null}
+                                <div className="ml-auto flex items-center gap-1">
+                                    <Tooltip title="添加参考图">
+                                        <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-full p-1.5 transition hover:bg-surface-hover" aria-label="添加参考图">
+                                            <Plus className={`size-4 ${TEXT_MUTED}`} />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip title="从我的资产选择">
+                                        <button type="button" onClick={() => setAssetPickerOpen(true)} className="rounded-full p-1.5 transition hover:bg-surface-hover" aria-label="从我的资产选择">
+                                            <FolderPlus className={`size-4 ${TEXT_MUTED}`} />
+                                        </button>
+                                    </Tooltip>
+                                    {running ? (
+                                        <button type="button" onClick={stop} className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90" aria-label="停止">
+                                            <Square className="size-3.5 text-accent-solid-fg" />
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => void generate()}
+                                            disabled={!isImageMode}
+                                            className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90 disabled:opacity-40"
+                                            aria-label="生成"
+                                        >
+                                            <ArrowUp className="size-4 text-accent-solid-fg" />
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                        <div className="mt-1.5 px-1 text-xs text-fg-faint">Enter 生成 · Shift + Enter 换行 · 可直接拖入或粘贴图片作参考</div>
+                    </div>
+                </div>
+            </div>
+
+            <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                    void addReferenceFiles(Array.from(event.target.files || []));
+                    event.target.value = "";
+                }}
+            />
+            <AssetPickerModal open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onInsert={(payload) => void insertPickedAsset(payload)} />
+        </div>
+    );
+}
+
+function ParamPill({ options, value, onChange }: { options: Array<{ value: string; label: string }>; value: string; onChange: (value: string) => void }) {
+    const current = options.find((option) => option.value === value)?.label ?? value;
+    return (
+        <Dropdown
+            trigger={["click"]}
+            menu={{
+                items: options.map((option) => ({ key: option.value, label: option.label })),
+                selectable: true,
+                selectedKeys: [value],
+                onClick: ({ key }) => onChange(key),
+            }}
+        >
+            <button type="button" className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
+                <span className={TEXT_MUTED}>{current}</span>
+                <ChevronDown className={`size-3 shrink-0 opacity-60 ${TEXT_MUTED}`} />
+            </button>
+        </Dropdown>
+    );
+}
