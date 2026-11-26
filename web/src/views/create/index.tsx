@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, Check, FolderPlus, History, ListChecks, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, FolderPlus, History, ListChecks, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -32,6 +32,7 @@ import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/ty
 
 import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
 import { FileCarousel, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
+import { PromptExpandOverlay } from "./components/prompt-expand";
 
 /*
  * 注意：项目里有一条未分层的 `input, button, select { color: inherit }` 规则，
@@ -135,6 +136,10 @@ export default function QuickCreatePage() {
     const userId = useUserStore((state) => state.user?.id ?? "");
     const [activeLogId, setActiveLogId] = useState<string | null>(null);
     const [restoreReady, setRestoreReady] = useState(false);
+    // 提示词放大浮层：记录触发按钮的横坐标，让气泡尾巴对准它。
+    const [promptExpanded, setPromptExpanded] = useState(false);
+    const [promptAnchorX, setPromptAnchorX] = useState(0);
+    const promptExpandRef = useRef<HTMLButtonElement>(null);
     const [running, setRunning] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [dragging, setDragging] = useState(false);
@@ -654,6 +659,14 @@ export default function QuickCreatePage() {
                 />
             </Drawer>
 
+            <PromptExpandOverlay
+                open={promptExpanded}
+                value={prompt}
+                onChange={setPrompt}
+                onClose={() => setPromptExpanded(false)}
+                placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "描述你想要的 PPT / PSD 内容…"}
+                anchorX={promptAnchorX}
+            />
             <div className="flex min-w-0 flex-1 flex-col">
                 <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
                     <div className="mx-auto flex min-h-full max-w-5xl flex-col justify-end">
@@ -779,7 +792,20 @@ export default function QuickCreatePage() {
                             </div>
                         ) : null}
 
-                        <div className="rounded-2xl border border-line bg-surface p-2">
+                        <div className="relative rounded-2xl border border-line bg-surface p-2">
+                            <button
+                                ref={promptExpandRef}
+                                type="button"
+                                aria-label="放大输入"
+                                onClick={() => {
+                                    const rect = promptExpandRef.current?.getBoundingClientRect();
+                                    setPromptAnchorX(rect ? rect.left + rect.width / 2 : window.innerWidth / 2);
+                                    setPromptExpanded(true);
+                                }}
+                                className="absolute right-2 top-2 z-10 rounded-md p-1 transition hover:bg-surface-hover"
+                            >
+                                <Maximize2 className={`size-3.5 ${TEXT_MUTED}`} />
+                            </button>
                             <textarea
                                 value={prompt}
                                 onChange={(event) => setPrompt(event.target.value)}
@@ -791,7 +817,7 @@ export default function QuickCreatePage() {
                                 }}
                                 rows={2}
                                 placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "描述你想要的 PPT / PSD 内容…"}
-                                className="w-full resize-none bg-transparent px-2 py-1.5 text-sm text-fg outline-none placeholder:text-fg-faint"
+                                className="w-full resize-none bg-transparent py-1.5 pl-2 pr-8 text-sm text-fg outline-none placeholder:text-fg-faint"
                             />
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                 <ModePill modes={MODES} value={mode} onChange={(value) => setMode(value as CreateMode)} />
