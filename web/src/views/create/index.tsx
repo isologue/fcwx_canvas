@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { App, Dropdown, Tooltip } from "antd";
-import { ArrowUp, ChevronDown, ChevronRight, Download, FolderPlus, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
+import { App, Tooltip } from "antd";
+import { ArrowUp, ChevronRight, Download, FolderPlus, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
-import { imageAspectOptions, imageQualityOptions, imageResolutionOptions } from "@/components/image-settings-panel";
+import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { buildImageGenerationLog, compactImageLogTraces, finalizeImageLog } from "@/lib/image-generation-log";
@@ -21,6 +21,8 @@ import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-
 import type { ReferenceImage } from "@/types/image";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
 
+import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
+
 /*
  * 注意：项目里有一条未分层的 `input, button, select { color: inherit }` 规则，
  * 它优先于 Tailwind 的 @layer utilities，所以 <button> 上的 text-* 类不会生效。
@@ -32,8 +34,22 @@ const logStore = createUserLogStore<GenerationLog>("image");
 const POLL_INTERVAL_MS = 4000;
 const PANEL_MOTION_SECONDS = 0.5;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
-const COUNT_OPTIONS = ["1", "2", "3", "4"].map((value) => ({ value, label: `${value} 张` }));
 const EXAMPLES = ["赛博朋克风格的机械蝴蝶，霓虹蓝紫光", "雪山日出与云海，长曝光，电影感", "极简产品图，磨砂玻璃咖啡杯，纯白背景"];
+
+// 快速创作使用自己的默认参数：画质 auto / 质量 高 / 比例 auto / 张数 1。
+const RESOLUTION_OPTIONS: ParamOption[] = [
+    { value: "auto", label: "Auto" },
+    { value: "1K", label: "1K" },
+    { value: "2K", label: "2K" },
+    { value: "4K", label: "4K" },
+];
+const QUALITY_OPTIONS: ParamOption[] = [
+    { value: "low", label: "低" },
+    { value: "medium", label: "中" },
+    { value: "high", label: "高" },
+    { value: "xhigh", label: "极高" },
+    { value: "max", label: "最高" },
+];
 
 type CreateMode = "image" | "video" | "file";
 
@@ -63,9 +79,13 @@ export default function QuickCreatePage() {
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [dragging, setDragging] = useState(false);
     const [sessionsOpen, setSessionsOpen] = useState(false);
+    // 本页参数独立于工作台：固定从 auto / 高 / auto / 1 起步，只影响这里的生成请求。
+    const [resolution, setResolution] = useState("auto");
+    const [quality, setQuality] = useState("high");
+    const [size, setSize] = useState("auto");
+    const [count, setCount] = useState(1);
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
-    const count = Math.max(1, Math.min(4, Number(effectiveConfig.count) || 1));
 
     const setLogState = useCallback((next: GenerationLog[]) => {
         logsRef.current = next;
@@ -197,11 +217,11 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
-        const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
+        const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1", resolution, quality, size };
         const log = buildImageGenerationLog({
             prompt: text,
             model,
-            config: { ...effectiveConfig, count: String(count) },
+            config: { ...effectiveConfig, resolution, quality, size, count: String(count) },
             references: [...references],
             durationMs: 0,
             successCount: 0,
@@ -474,24 +494,15 @@ export default function QuickCreatePage() {
                                 className="w-full resize-none bg-transparent px-2 py-1.5 text-sm text-fg outline-none placeholder:text-fg-faint"
                             />
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                {MODES.map((entry) => (
-                                    <button
-                                        key={entry.key}
-                                        type="button"
-                                        onClick={() => setMode(entry.key)}
-                                        className={`rounded-full px-2.5 py-1 text-xs transition ${mode === entry.key ? "bg-accent-solid" : "hover:bg-surface-hover"}`}
-                                    >
-                                        <span className={mode === entry.key ? "text-accent-solid-fg" : TEXT_MUTED}>{entry.label}</span>
-                                    </button>
-                                ))}
-                                <span className="mx-1 h-4 w-px bg-line" />
+                                <ModePill modes={MODES} value={mode} onChange={(value) => setMode(value as CreateMode)} />
+                                <span className="mx-0.5 h-4 w-px bg-line" />
                                 {isImageMode ? (
                                     <>
-                                        <ParamPill options={imageResolutionOptions} value={effectiveConfig.resolution || "auto"} onChange={(value) => updateConfig("resolution", value)} />
-                                        <ParamPill options={imageAspectOptions} value={effectiveConfig.size || "auto"} onChange={(value) => updateConfig("size", value)} />
+                                        <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={setResolution} />
+                                        <AspectPill options={imageAspectOptions} value={size} onChange={setSize} />
                                         <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" />
-                                        <ParamPill options={imageQualityOptions} value={effectiveConfig.quality || "auto"} onChange={(value) => updateConfig("quality", value)} />
-                                        <ParamPill options={COUNT_OPTIONS} value={String(count)} onChange={(value) => updateConfig("count", value)} />
+                                        <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={setQuality} />
+                                        <CountPill value={count} onChange={setCount} />
                                     </>
                                 ) : null}
                                 <div className="ml-auto flex items-center gap-1">
@@ -541,25 +552,5 @@ export default function QuickCreatePage() {
             />
             <AssetPickerModal open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onInsert={(payload) => void insertPickedAsset(payload)} />
         </div>
-    );
-}
-
-function ParamPill({ options, value, onChange }: { options: Array<{ value: string; label: string }>; value: string; onChange: (value: string) => void }) {
-    const current = options.find((option) => option.value === value)?.label ?? value;
-    return (
-        <Dropdown
-            trigger={["click"]}
-            menu={{
-                items: options.map((option) => ({ key: option.value, label: option.label })),
-                selectable: true,
-                selectedKeys: [value],
-                onClick: ({ key }) => onChange(key),
-            }}
-        >
-            <button type="button" className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
-                <span className={TEXT_MUTED}>{current}</span>
-                <ChevronDown className={`size-3 shrink-0 opacity-60 ${TEXT_MUTED}`} />
-            </button>
-        </Dropdown>
     );
 }
