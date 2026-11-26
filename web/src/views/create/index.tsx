@@ -71,7 +71,7 @@ const RESOLUTION_OPTIONS: ParamOption[] = [
     { value: "4K", label: "4K" },
 ];
 const QUALITY_OPTIONS: ParamOption[] = [
-    { value: "auto", label: "自动" },
+    { value: "auto", label: "自动匹配" },
     { value: "low", label: "低" },
     { value: "medium", label: "中" },
     { value: "high", label: "高" },
@@ -93,8 +93,8 @@ const VSECONDS_OPTIONS: ParamOption[] = [
 ];
 // MiniMax 的工作流决定视频怎么生成（文生 / 首尾帧 / 多参考…），其余渠道没有这个概念。
 const VWORKFLOW_OPTIONS: ParamOption[] = [
-    { value: "none", label: "默认" },
-    { value: "auto", label: "自动" },
+    { value: "none", label: "不指定" },
+    { value: "auto", label: "自动匹配" },
     { value: "text-to-video", label: "文生" },
     { value: "fl2v", label: "首尾帧" },
     { value: "multi-reference", label: "多参考" },
