@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, Music2, Plus, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, VideoIcon, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Progress, Tag, Typography } from "antd";
+import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Progress, Tag, Typography } from "antd";
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
 
@@ -105,6 +105,7 @@ export default function VideoPage() {
     const [references, setReferences] = useState<ReferenceImage[]>([]);
     const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
     const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
+    const [previewVideo, setPreviewVideo] = useState<string | null>(null);
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [running, setRunning] = useState(false);
@@ -589,7 +590,7 @@ export default function VideoPage() {
                                 >
                                     {references.map((item, index) => (
                                         <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-line">
-                                            <img src={previewUrlFor(item.storageKey) || item.dataUrl} alt={item.name} className="size-full object-cover" />
+                                            <Image src={previewUrlFor(item.storageKey) || item.dataUrl} alt={item.name} className="size-full object-cover" rootClassName="!size-full" preview={{ mask: null }} />
                                             <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{videoReferenceLabel("image", index)}</span>
                                             <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
                                             <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考图">
@@ -620,7 +621,7 @@ export default function VideoPage() {
                                 >
                                     {videoReferences.map((item, index) => (
                                         <div key={item.id} className="group relative h-20 w-32 shrink-0 overflow-hidden rounded-md border border-line bg-black">
-                                            <video src={item.url} className="size-full object-cover" muted preload="metadata" />
+                                            <video src={item.url} className="size-full cursor-zoom-in object-cover" muted preload="metadata" onClick={() => setPreviewVideo(item.url)} />
                                             <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{videoReferenceLabel("video", index)}</span>
                                             <ReferenceOrderButtons index={index} total={videoReferences.length} onMove={(offset) => setVideoReferences((value) => moveListItem(value, index, offset))} />
                                             <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => setVideoReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label="移除参考视频">
@@ -666,6 +667,10 @@ export default function VideoPage() {
                                     {!audioReferences.length ? <div className="flex min-w-full items-center justify-center text-center text-sm text-fg-muted">{referenceDragTarget === "audio" ? "松开即可上传参考资产" : "暂无参考音频，可拖入文件，最多 3 个，mp3/wav，单个 15MB 内"}</div> : null}
                                 </div>
                             </div>
+
+                            <Modal open={Boolean(previewVideo)} onCancel={() => setPreviewVideo(null)} footer={null} width={880} centered destroyOnHidden title="参考视频" styles={{ body: { padding: 0 } }}>
+                                {previewVideo ? <video src={previewVideo} controls autoPlay className="max-h-[70vh] w-full rounded-lg bg-black" /> : null}
+                            </Modal>
 
                             <div className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-sm sm:hidden">
                                 <span className="truncate text-fg-muted">

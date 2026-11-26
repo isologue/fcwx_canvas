@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { App, Drawer, Tooltip } from "antd";
+import { App, Drawer, Image, Tooltip } from "antd";
 import { ArrowUp, Download, FolderPlus, History, LoaderCircle, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
@@ -467,7 +467,13 @@ export default function QuickCreatePage() {
                             <div className="mb-2 flex flex-wrap gap-2">
                                 {references.map((reference) => (
                                     <div key={reference.id} className="group relative size-16 overflow-hidden rounded-lg border border-line bg-subtle">
-                                        <img src={reference.dataUrl} alt={reference.name} className="size-full object-cover" />
+                                        <Image
+                                            src={reference.dataUrl}
+                                            alt={reference.name}
+                                            className="size-full object-cover"
+                                            rootClassName="!size-full"
+                                            preview={{ mask: null }}
+                                        />
                                         <button
                                             type="button"
                                             onClick={() => setReferences((value) => value.filter((entry) => entry.id !== reference.id))}

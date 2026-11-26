@@ -1,6 +1,6 @@
 "use client";
 
-import { App, Button, Drawer, Input, Segmented, Spin, Tag, Upload } from "antd";
+import { App, Button, Drawer, Image, Input, Segmented, Spin, Tag, Upload } from "antd";
 import type { UploadFile, UploadProps } from "antd";
 import { Archive, Download, FileImage, FileStack, FileText, History, Plus, RefreshCw, Sparkles, Trash2, UploadCloud } from "lucide-react";
 import { nanoid } from "nanoid";
@@ -236,14 +236,17 @@ export default function FilesWorkbench() {
                             <Upload accept="image/*" multiple disabled={referenceFiles.length >= MAX_REFERENCE_IMAGES} showUploadList={false} beforeUpload={handleUpload}>
                                 <Button icon={<UploadCloud className="size-4" />}>添加图片</Button>
                             </Upload>
-                            {referenceFiles.length ? <div className="mt-3 flex flex-wrap gap-2">{referenceFiles.map((file, index) => <div key={`${file.name}-${file.lastModified}-${index}`} className="group relative size-20 overflow-hidden rounded border border-border"><img src={draftImageUrls[index]} alt={file.name} className="size-full object-cover" /><button type="button" aria-label={`移除 ${file.name}`} className="absolute right-1 top-1 rounded bg-black/70 p-1 text-white opacity-0 transition group-hover:opacity-100 focus:opacity-100" onClick={() => setReferenceFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Trash2 className="size-3" /></button></div>)}</div> : null}
+                            {referenceFiles.length ? <div className="mt-3 flex flex-wrap gap-2">{referenceFiles.map((file, index) => <div key={`${file.name}-${file.lastModified}-${index}`} className="group relative size-20 overflow-hidden rounded border border-border"><Image src={draftImageUrls[index]} alt={file.name} className="size-full object-cover" rootClassName="!size-full" preview={{ mask: null }} /><button type="button" aria-label={`移除 ${file.name}`} className="absolute right-1 top-1 rounded bg-black/70 p-1 text-white opacity-0 transition group-hover:opacity-100 focus:opacity-100" onClick={() => setReferenceFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Trash2 className="size-3" /></button></div>)}</div> : null}
                         </div>
                         <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={busy} onClick={() => void createTask()}>开始生成</Button>
                     </div>
                     {/* 结果区 */}
                     <div className="thin-scrollbar rounded-lg border border-border bg-card p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto lg:p-5">
                         <div className="mb-4 flex items-center justify-between gap-3">
-                            <h2 className="text-xl font-semibold">生成结果</h2>
+                            <div>
+                                <h2 className="text-xl font-semibold">生成结果</h2>
+                                <p className="mt-1 text-xs text-muted-foreground">PSD / PPTX 浏览器无法直接预览，下载后会用本地软件打开。</p>
+                            </div>
                             {selectedLog ? <Tag className="m-0 px-2 py-1">{STATUS_LABEL[selectedLog.status]}</Tag> : null}
                         </div>
                         {selectedLog ? <TaskDetail log={selectedLog} polling={pollingIds.includes(selectedLog.id)} onRefresh={() => void refreshTask(selectedLog.id, true)} storing={storingIds.includes(selectedLog.id)} onStore={() => void storeFiles(selectedLog.id)} onDownload={(url, name, stored) => void downloadEditableFile(config, selectedLog.model, url, name, stored).catch((error) => message.error(error instanceof Error ? error.message : "文件下载失败"))} /> : <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-border text-center lg:min-h-[520px]"><FileStack className="mb-4 size-11 text-muted-foreground/50" /><p className="text-sm text-muted-foreground">左侧填写需求并生成，或从记录里选一条查看结果</p></div>}
