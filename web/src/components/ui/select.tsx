@@ -97,7 +97,8 @@ function SelectContent({
         {/* 气泡尾巴：内容容器默认会裁掉溢出部分，所以开启箭头时把滚动收到内层。 */}
         {arrow ? (
           <SelectPrimitive.Arrow asChild>
-            <span className="z-10 size-2.5 rotate-45 rounded-[2px] bg-popover" />
+            {/* 旋转方块的中线要正好落在弹层边缘：否则边线会从尾巴中间穿过去，看起来像贴了个菱形。 */}
+            <span className="z-10 size-3 rotate-45 rounded-[2px] bg-popover [[data-side=top]_&]:-translate-y-1.5 [[data-side=bottom]_&]:translate-y-1.5 [[data-side=left]_&]:-translate-x-1.5 [[data-side=right]_&]:translate-x-1.5" />
           </SelectPrimitive.Arrow>
         ) : null}
         {arrow ? <div className="relative max-h-[min(var(--radix-select-content-available-height),18rem)] overflow-y-auto">{body}</div> : body}
