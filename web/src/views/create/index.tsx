@@ -42,12 +42,6 @@ const TEXT_MUTED = "text-fg-muted";
 const logStore = createUserLogStore<GenerationLog>("image");
 const ACTIVE_SESSION_KEY = "quick-create-active-session";
 
-function isReload() {
-    if (typeof window === "undefined") return false;
-    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-    return nav?.type === "reload";
-}
-
 function readStoredSession(): { userId: string; logId: string } | null {
     if (typeof window === "undefined") return null;
     try {
@@ -201,16 +195,13 @@ export default function QuickCreatePage() {
     }, [setLogState]);
 
     /*
-     * 刷新保持会话：只有 F5/刷新才恢复上次选中的那条，
-     * 从别的菜单页切回来、或换了账号，都当成新会话。
+     * 保持会话：只要这个标签页里存过，就恢复上次选中的那条。
+     * 刷新、切到别的菜单再回来都算同一个会话；换账号不恢复，点「新建」才清空。
+     * 注意不要用 performance 的 navigation type 判断——那是「文档加载」的类型，
+     * 一次刷新之后它就一直是 reload，区分不了后续的客户端路由跳转。
      */
     useEffect(() => {
         if (restoreReady || !userId) return;
-        if (!isReload()) {
-            clearStoredSession();
-            setRestoreReady(true);
-            return;
-        }
         if (!logs.length) return;
         const stored = readStoredSession();
         setRestoreReady(true);
