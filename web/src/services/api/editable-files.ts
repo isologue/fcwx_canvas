@@ -46,7 +46,7 @@ export async function downloadEditableFile(config: AiConfig, model: string, file
         const base = new URL(resolveFileRequestConfig(config, model).baseUrl);
         const url = new URL(fileUrl, base);
         if (url.origin !== base.origin) throw new Error("上游文件链接与当前模型渠道域名不一致");
-        downloadUrl = buildAiProxyUrl(url.toString());
+        downloadUrl = buildAiProxyUrl(url.toString(), proxyChannelId(resolveFileRequestConfig(config, model)));
     }
     const { start, update, setCollapsed } = useUploadStore.getState();
     const transferId = start(filename, "file", 0, "download");

@@ -610,7 +610,7 @@ export default function QuickCreatePage() {
                                         ) : (
                                             <>
                                                 <LoaderCircle className="size-5 animate-spin text-fg-faint" />
-                                                <div className="text-xs text-fg-faint">正在生成文件，通常需要 1–3 分钟</div>
+                                                <div className="text-xs text-fg-faint">正在生成文件，通常需要 3–7 分钟</div>
                                             </>
                                         )}
                                     </div>
