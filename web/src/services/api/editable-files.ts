@@ -1,7 +1,7 @@
 import axios from "axios";
 import { useUploadStore } from "@/stores/use-upload-store";
 
-import { buildAiProxyUrl, buildApiUrl, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { EditableFileKind, EditableFileLog, EditableFileTask, StoredEditableFile } from "@/types/file-generation";
 
 export const FILE_TASK_POLL_INTERVAL_MS = 5_000;
@@ -80,7 +80,7 @@ async function requestJson<T>(config: AiConfig, url: string, data?: unknown): Pr
     try {
         response = await axios.request<{ error?: { message?: string }; msg?: string; message?: string; [key: string]: unknown }>({
             method: data === undefined ? "GET" : "POST",
-            url: buildAiProxyUrl(url),
+            url: buildAiProxyUrl(url, proxyChannelId(config)),
             headers: { Authorization: `Bearer ${config.apiKey}`, ...(data === undefined ? {} : { "Content-Type": "application/json" }) },
             ...(data === undefined ? {} : { data }),
         });

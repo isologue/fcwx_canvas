@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, Download, FolderPlus, History, LoaderCircle, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Download, FileStack, FolderPlus, History, LoaderCircle, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -15,6 +15,8 @@ import { buildImageGenerationLog, compactImageLogTraces, finalizeImageLog } from
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
+import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask } from "@/services/api/editable-files";
+import type { EditableFileKind } from "@/types/file-generation";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { uploadMediaFile } from "@/services/file-storage";
 import { buildVideoConfig } from "@/lib/video-config";
@@ -65,6 +67,11 @@ const VSECONDS_OPTIONS: ParamOption[] = [
     { value: "6", label: "6s" },
     { value: "10", label: "10s" },
 ];
+const FILE_KIND_OPTIONS: ParamOption[] = [
+    { value: "ppt", label: "PPTX" },
+    { value: "psd", label: "PSD" },
+    { value: "svg", label: "SVG" },
+];
 
 type CreateMode = "image" | "video" | "file";
 
@@ -99,6 +106,9 @@ export default function QuickCreatePage() {
     const [videoRefs, setVideoRefs] = useState<ReferenceVideo[]>([]);
     const [audioRefs, setAudioRefs] = useState<ReferenceAudio[]>([]);
     const [media, setMedia] = useState<{ status: "pending" | "success" | "failed"; url?: string; error?: string } | null>(null);
+    // PPT/PSD 模式：一次生成一个文件，结果可直接下载。
+    const [fileKind, setFileKind] = useState<EditableFileKind>("ppt");
+    const [fileResult, setFileResult] = useState<{ status: "pending" | "success" | "failed"; url?: string; name?: string; error?: string } | null>(null);
     /*
      * 参数直接读写全局配置：默认值来自管理员在「默认配置」里设的全站默认，
      * 用户改任何一项都会通过 updateConfig 无感写进自己的偏好。
@@ -225,16 +235,21 @@ export default function QuickCreatePage() {
     const generate = async () => {
         const text = prompt.trim();
         if (!text) {
-            message.error("请先描述你想要的画面");
+            message.error(mode === "file" ? "请先描述你要做的东西" : "请先描述你想要的画面");
+            return;
+        }
+        // 视频/文件各自校验对应能力的模型，不要先卡生图模型。
+        if (mode === "video") {
+            await generateVideo(text);
+            return;
+        }
+        if (mode === "file") {
+            await generateFile(text);
             return;
         }
         if (!isAiConfigReady(effectiveConfig, model)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
-            return;
-        }
-        if (mode === "video") {
-            await generateVideo(text);
             return;
         }
         const referenceError = await referenceImagesError(references);
@@ -317,6 +332,39 @@ export default function QuickCreatePage() {
         } finally {
             setRunning(false);
             abortRef.current = null;
+        }
+    };
+
+    /** PPT/PSD 模式：提交任务 → 轮询 → 拿到文件地址，下载交给服务端代理。 */
+    const generateFile = async (text: string) => {
+        const fileModel = effectiveConfig.fileModel || effectiveConfig.model;
+        if (!isAiConfigReady(effectiveConfig, fileModel)) {
+            message.warning("当前没有可用的文件模型");
+            openConfigDialog(true);
+            return;
+        }
+        if (fileKind === "psd" && !references.length) {
+            message.warning("PSD 生成至少需要一张参考图");
+            return;
+        }
+        setRunning(true);
+        setFileResult({ status: "pending" });
+        try {
+            const task = await createEditableFileTask(effectiveConfig, fileModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: references.map((item) => item.dataUrl) });
+            let current = task;
+            while (current.status === "queued" || current.status === "running") {
+                await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
+                current = await pollEditableFileTask(effectiveConfig, fileModel, current);
+            }
+            if (current.status === "error") throw new Error(current.error?.message || "文件生成失败");
+            const url = current.result?.primary_url;
+            if (!url) throw new Error("接口没有返回文件地址");
+            const extension = fileKind === "psd" ? "psd" : fileKind === "svg" ? "svg" : "pptx";
+            setFileResult({ status: "success", url, name: `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}` });
+        } catch (error) {
+            setFileResult({ status: "failed", error: error instanceof Error ? error.message : "文件生成失败" });
+        } finally {
+            setRunning(false);
         }
     };
 
@@ -529,6 +577,47 @@ export default function QuickCreatePage() {
                                     <div className="text-xs text-fg-faint">支持参考图、参考视频和参考音频</div>
                                 </div>
                             )
+                        ) : mode === "file" ? (
+                            fileResult ? (
+                                <div className="mx-auto w-full max-w-2xl overflow-hidden rounded-xl border border-line bg-surface">
+                                    <div className="flex aspect-[4/3] flex-col items-center justify-center gap-3 bg-subtle">
+                                        {fileResult.status === "success" ? (
+                                            <>
+                                                <FileStack className="size-10 text-fg-faint" />
+                                                <div className="px-6 text-center text-sm text-fg">{fileResult.name}</div>
+                                                <div className="text-xs text-fg-faint">浏览器无法直接预览 PPT/PSD，下载后用本地软件打开</div>
+                                            </>
+                                        ) : fileResult.status === "failed" ? (
+                                            <div className="px-6 text-center text-xs text-red-600">{fileResult.error || "文件生成失败"}</div>
+                                        ) : (
+                                            <>
+                                                <LoaderCircle className="size-5 animate-spin text-fg-faint" />
+                                                <div className="text-xs text-fg-faint">正在生成文件，通常需要 1–3 分钟</div>
+                                            </>
+                                        )}
+                                    </div>
+                                    {fileResult.status === "success" && fileResult.url ? (
+                                        <div className="flex items-center gap-1 border-t border-line px-1.5 py-1">
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    void downloadEditableFile(effectiveConfig, effectiveConfig.fileModel || effectiveConfig.model, fileResult.url!, fileResult.name || "file").catch((error) =>
+                                                        message.error(error instanceof Error ? error.message : "文件下载失败"),
+                                                    )
+                                                }
+                                                className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover"
+                                            >
+                                                <span className={TEXT_MUTED}>下载</span>
+                                            </button>
+                                        </div>
+                                    ) : null}
+                                </div>
+                            ) : (
+                                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                                    <div className="text-sm text-fg-muted">描述你要做的东西，按 Enter 生成 PPT / PSD</div>
+                                    <div className="text-xs text-fg-faint">PSD 需要至少一张参考图；SVG 可直接生成矢量稿</div>
+                                </div>
+                            )
                         ) : !isImageMode ? (
                             <div className="flex flex-1 items-center justify-center text-sm text-fg-muted">
                                 {MODES.find((entry) => entry.key === mode)?.label} 模式正在接入
@@ -659,12 +748,11 @@ export default function QuickCreatePage() {
                                 onKeyDown={(event) => {
                                     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                                         event.preventDefault();
-                                        if (!running && mode !== "file") void generate();
+                                        if (!running) void generate();
                                     }
                                 }}
                                 rows={2}
-                                placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "该模式正在接入"}
-                                disabled={mode === "file"}
+                                placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "描述你想要的 PPT / PSD 内容…"}
                                 className="w-full resize-none bg-transparent px-2 py-1.5 text-sm text-fg outline-none placeholder:text-fg-faint"
                             />
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -685,7 +773,12 @@ export default function QuickCreatePage() {
                                         <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "5"} onChange={(value) => updateConfig("videoSeconds", value)} />
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                     </>
-                                ) : null}
+                                ) : (
+                                    <>
+                                        <ModelPicker config={effectiveConfig} value={effectiveConfig.fileModel || effectiveConfig.model} onChange={(value) => updateConfig("fileModel", value)} capability="file" arrow />
+                                        <SliderPill ariaLabel="类型" options={FILE_KIND_OPTIONS} value={fileKind} onChange={(value) => setFileKind(value as EditableFileKind)} />
+                                    </>
+                                )}
                                 <div className="ml-auto flex items-center gap-1">
                                     <Tooltip title="添加参考图">
                                         <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-full p-1.5 transition hover:bg-surface-hover" aria-label="添加参考图">
@@ -705,7 +798,6 @@ export default function QuickCreatePage() {
                                         <button
                                             type="button"
                                             onClick={() => void generate()}
-                                            disabled={mode === "file"}
                                             className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90 disabled:opacity-40"
                                             aria-label="生成"
                                         >
