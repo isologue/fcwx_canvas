@@ -361,18 +361,21 @@ export default function AdminShowcasePage() {
                 </div>
 
                 {items.length ? (
-                    <div className="columns-2 gap-4 sm:columns-3 lg:columns-4 [&>*]:mb-4">
+                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                         {items.map((item, index) => (
                             <div
                                 key={item.id}
                                 className={`break-inside-avoid overflow-hidden rounded-xl border bg-surface ${selecting ? "cursor-pointer" : ""} ${selectedIds.has(item.id) ? "border-accent-solid ring-2 ring-accent-solid/40" : "border-line"}`}
                                 onClick={selecting ? () => toggleSelected(item.id) : undefined}
                             >
-                                <div className="relative bg-subtle">
+                                <div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-subtle">
                                     {item.mediaType === "video" ? (
-                                        <video src={item.imageUrl} muted loop playsInline preload="metadata" className="block h-auto w-full" />
+                                        <video src={item.imageUrl} muted loop playsInline preload="metadata" className="size-full object-contain" />
                                     ) : (
-                                        <PromptCover src={item.imageUrl} alt={item.title} className="block h-auto w-full" />
+                                        <>
+                                            <PromptCover src={item.imageUrl} alt="" className="absolute inset-0 size-full scale-110 object-cover opacity-35 blur-xl" />
+                                            <PromptCover src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" />
+                                        </>
                                     )}
                                     {selecting ? (
                                         <span className={`absolute right-2 top-2 z-10 flex size-6 items-center justify-center rounded-full border ${selectedIds.has(item.id) ? "border-accent-solid bg-accent-solid text-accent-solid-fg" : "border-white/80 bg-black/35 text-white"}`}>
