@@ -47,6 +47,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 
 	// 前端用 ?channel= 指明渠道，服务端据此取真实密钥；同时兼容 X-Canvas-Channel 头。
 	// 两者都不传说明请求不带渠道，无法托管密钥，也无法计费。
+	userModelID := strings.TrimSpace(c.Query("um"))
 	channelID := strings.TrimSpace(c.Query("channel"))
 	if channelID == "" {
 		channelID = strings.TrimSpace(c.GetHeader("X-Canvas-Channel"))
@@ -54,6 +55,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 
 	var body io.Reader
 	var modelName string
+	var rawBody []byte
 	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 		// 需要读出 model 才能算钱，因此把 JSON 体收进内存（限制大小，避免被超大请求打爆）。
 		// multipart（参考图/视频上传）不参与计费解析，直接流式转发。
@@ -65,6 +67,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 				return
 			}
 			modelName = extractModelName(raw)
+			rawBody = raw
 			body = bytes.NewReader(raw)
 		} else {
 			body = c.Request.Body
@@ -72,7 +75,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	}
 
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
-	charge, err := h.chargeBeforeGenerate(session, channelID, modelName)
+	charge, err := h.chargeBeforeGenerate(session, channelID, modelName, userModelID, extractSeconds(rawBody))
 	if err != nil {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
@@ -144,7 +147,20 @@ func extractModelName(raw []byte) string {
 }
 
 // chargeBeforeGenerate 按模型单价扣点。管理员与免费模型不扣。
-func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, channelID, modelName string) (service.ChargeResult, error) {
+func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, channelID, modelName, userModelID string, seconds int64) (service.ChargeResult, error) {
+	// 走用户模型的请求按用户模型定价（支持按次/按秒），否则退回渠道模型单价。
+	if userModelID != "" {
+		cost, displayName, err := h.credits.UserModelCost(userModelID, seconds)
+		if err == nil && displayName != "" {
+			modelName = displayName
+		} else if err != nil {
+			return service.ChargeResult{Skipped: true}, nil
+		}
+		if session.Role == "admin" {
+			return service.ChargeResult{Cost: cost, Skipped: true}, nil
+		}
+		return h.credits.Charge(session.ID, channelID, userModelID, cost, modelName)
+	}
 	if modelName == "" || channelID == "" {
 		return service.ChargeResult{Skipped: true}, nil
 	}
@@ -157,6 +173,27 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, channelID, mo
 		return service.ChargeResult{Cost: cost, Skipped: true}, nil
 	}
 	return h.credits.Charge(session.ID, channelID, modelName, cost, modelName)
+}
+
+// extractSeconds 从请求体里取时长，供按秒计费用；取不到按 1 秒算。
+func extractSeconds(raw []byte) int64 {
+	if len(raw) == 0 {
+		return 1
+	}
+	var payload struct {
+		Seconds  int64   `json:"seconds"`
+		Duration float64 `json:"duration"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return 1
+	}
+	if payload.Seconds > 0 {
+		return payload.Seconds
+	}
+	if payload.Duration > 0 {
+		return int64(payload.Duration + 0.5)
+	}
+	return 1
 }
 
 // refundAfterFailure 在上游失败时退回已扣点数，退款失败只记录日志，不影响返回给前端的结果。

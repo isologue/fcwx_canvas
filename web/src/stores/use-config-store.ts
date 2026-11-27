@@ -630,16 +630,24 @@ function normalizeDefaultModel(value: string, options: string[]) {
  */
 export const MANAGED_KEY_PLACEHOLDER = "__CANVAS_MANAGED_KEY__";
 
+// 当前请求用的是哪个用户模型：用于代理层按用户模型定价（按次/按秒）。
+let activeUserModelId = "";
+
+export function setActiveUserModelId(userModelId: string) {
+    activeUserModelId = userModelId;
+}
+
 export function buildAiProxyUrl(targetUrl: string, channelId?: string) {
+    const um = activeUserModelId ? `um=${encodeURIComponent(activeUserModelId)}` : "";
     /*
      * 托管密钥必须走本站 /api/ai-proxy 由 Go 注入真实密钥。
      * 此时忽略本地转发代理：那条路径会把请求直连上游，
      * 而浏览器手里只有占位符，密钥注入就不会发生。
      */
     if (channelId) {
-        return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}&channel=${encodeURIComponent(channelId)}`;
+        return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}&channel=${encodeURIComponent(channelId)}${um ? `&${um}` : ""}`;
     }
-    return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}`;
+    return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}${um ? `?${um}` : ""}`;
 }
 
 export function buildApiUrl(baseUrl: string, path: string) {

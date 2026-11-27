@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { App, Button, Switch, Table } from "antd";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { App, Button, Select, Switch, Table } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { Plus, Trash2 } from "lucide-react";
+import { GripVertical, Plus, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CapabilityPicker } from "@/app/admin/components/capability-picker";
@@ -26,6 +26,7 @@ type UserModel = {
     name: string;
     capabilities: string[];
     creditCost: number;
+    billingMode: "per_call" | "per_second";
     sortOrder: number;
     enabled: boolean;
     candidates: Candidate[];
@@ -58,6 +59,9 @@ export default function AdminUserModelsPage() {
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [candidateTarget, setCandidateTarget] = useState<UserModel | null>(null);
+    const [draggingId, setDraggingId] = useState("");
+    const groupsRef = useRef(groups);
+    groupsRef.current = groups;
 
     const load = async () => {
         setLoading(true);
@@ -167,6 +171,7 @@ export default function AdminUserModelsPage() {
             name: next.name,
             capabilities: next.capabilities,
             creditCost: next.creditCost,
+            billingMode: next.billingMode,
             sortOrder: next.sortOrder,
             enabled: next.enabled,
         }).catch(async (error) => {
@@ -182,6 +187,7 @@ export default function AdminUserModelsPage() {
             name: "",
             capabilities: ["image"],
             creditCost: 0,
+            billingMode: "per_call",
             sortOrder: group.models.length,
             enabled: true,
             candidates: [],
@@ -247,7 +253,86 @@ export default function AdminUserModelsPage() {
         }
     };
 
+    /** 拖动排序：先本地调整顺序，松手把新的 sortOrder 依次写回。 */
+    const startReorder = (group: Group, index: number, event: React.PointerEvent) => {
+        event.preventDefault();
+        setDraggingId(group.models[index]?.id || "");
+        let current = index;
+        const onMove = (moveEvent: PointerEvent) => {
+            const rows = Array.from(document.querySelectorAll<HTMLTableRowElement>(`tr[data-user-model-row="${group.id}"]`));
+            if (!rows.length) return;
+            const hovered = rows.findIndex((row) => {
+                const rect = row.getBoundingClientRect();
+                return moveEvent.clientY < rect.top + rect.height / 2;
+            });
+            const to = hovered < 0 ? rows.length - 1 : hovered;
+            if (to === current) return;
+            const from = current;
+            current = to;
+            setGroups((prev) =>
+                prev.map((item) => {
+                    if (item.id !== group.id) return item;
+                    const models = [...item.models];
+                    const [moved] = models.splice(from, 1);
+                    models.splice(to, 0, moved);
+                    return { ...item, models };
+                }),
+            );
+        };
+        const onUp = async () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            setDraggingId("");
+            const latest = groupsRef.current.find((item) => item.id === group.id);
+            if (!latest) return;
+            for (const [order, model] of latest.models.entries()) {
+                if (isDraft(model) || model.sortOrder === order) continue;
+                await saveModelOrder(latest, model, order);
+            }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+    };
+
+    const saveModelOrder = async (group: Group, model: UserModel, sortOrder: number) => {
+        setGroups((prev) => prev.map((item) => (item.id !== group.id ? item : { ...item, models: item.models.map((row) => (row.id === model.id ? { ...row, sortOrder } : row)) })));
+        try {
+            await post("/go-api/admin/user-models", {
+                id: model.id,
+                groupId: group.id,
+                name: model.name,
+                capabilities: model.capabilities,
+                creditCost: model.creditCost,
+                billingMode: model.billingMode,
+                sortOrder,
+                enabled: model.enabled,
+            });
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
+            await load();
+        }
+    };
+
     const modelColumns: ColumnsType<UserModel> = [
+        {
+            title: "",
+            key: "drag",
+            width: 36,
+            render: (_, row) => {
+                const group = groups.find((item) => item.id === row.groupId);
+                return (
+                    <button
+                        type="button"
+                        aria-label="拖动排序"
+                        disabled={!group}
+                        onPointerDown={(event) => group && startReorder(group, group.models.findIndex((item) => item.id === row.id), event)}
+                        className="cursor-grab touch-none rounded p-1 text-fg-faint transition hover:bg-surface-hover active:cursor-grabbing"
+                    >
+                        <GripVertical className="size-3.5" />
+                    </button>
+                );
+            },
+        },
         {
             title: "模型名称",
             dataIndex: "name",
@@ -300,6 +385,26 @@ export default function AdminUserModelsPage() {
             render: (value: number, row) => {
                 const group = groups.find((item) => item.id === row.groupId);
                 return <InlineNumber value={value} min={0} onCommit={(next) => group && updateGroupModel(group, row, { creditCost: next })} />;
+            },
+        },
+        {
+            title: "计费方式",
+            dataIndex: "billingMode",
+            width: 100,
+            render: (value: string, row) => {
+                const group = groups.find((item) => item.id === row.groupId);
+                return (
+                    <Select
+                        size="small"
+                        variant="borderless"
+                        value={value || "per_call"}
+                        options={[
+                            { value: "per_call", label: "按次" },
+                            { value: "per_second", label: "按秒" },
+                        ]}
+                        onChange={(next) => group && updateGroupModel(group, row, { billingMode: next as UserModel["billingMode"] })}
+                    />
+                );
             },
         },
         {
@@ -404,7 +509,8 @@ export default function AdminUserModelsPage() {
                                             dataSource={group.models}
                                             columns={modelColumns}
                                             pagination={false}
-                                            scroll={{ x: 820 }}
+                                            scroll={{ x: 860 }}
+                                            onRow={(model) => ({ "data-user-model-row": model.groupId, className: model.id === draggingId ? "opacity-50 [&>td]:border-t-2 [&>td]:border-t-accent-solid" : "" }) as React.HTMLAttributes<HTMLTableRowElement>}
                                         />
                                     ) : (
                                         <div className="px-2 py-4 text-center text-xs text-fg-faint">这个分组还没有模型</div>

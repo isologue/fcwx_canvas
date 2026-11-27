@@ -55,6 +55,22 @@ func (s *CreditService) ModelCost(channelID, modelName string) (int64, error) {
 	return item.CreditCost, nil
 }
 
+// UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
+func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64, string, error) {
+	var item model.UserModel
+	if err := s.db.Where("id = ? AND enabled = ?", userModelID, true).First(&item).Error; err != nil {
+		return 0, "", ErrUnknownModel
+	}
+	cost := item.CreditCost
+	if item.BillingMode == "per_second" {
+		if seconds <= 0 {
+			seconds = 1
+		}
+		cost = cost * seconds
+	}
+	return cost, item.Name, nil
+}
+
 // Charge 从用户余额中扣除 cost 点并写入流水。
 //
 // 扣减用带条件的 UPDATE 完成，把「余额足够」作为数据库层的过滤条件，

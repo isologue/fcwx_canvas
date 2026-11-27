@@ -7,6 +7,7 @@ export type UserModelItem = {
     name: string;
     capabilities: string[];
     creditCost: number;
+    billingMode: "per_call" | "per_second";
     groupId: string;
     groupName: string;
 };
@@ -63,12 +64,21 @@ export function userModelsByCapability(groups: UserModelGroup[], capability?: st
     return groups
         .map((group) => ({
             label: group.name,
-            options: group.models.filter((model) => !capability || model.capabilities.includes(capability)).map((model) => ({
-                value: `${USER_MODEL_PREFIX}${model.id}`,
-                label: model.name,
-            })),
+            options: group.models
+                .filter((model) => !capability || model.capabilities.includes(capability))
+                .map((model) => ({
+                    value: `${USER_MODEL_PREFIX}${model.id}`,
+                    // 标签带上点数，用户选之前就知道要花多少。
+                    label: model.creditCost > 0 ? `${model.name} · ${formatUserModelCost(model)}` : model.name,
+                })),
         }))
         .filter((group) => group.options.length > 0);
+}
+
+/** 点数展示文案：按次显示「N 点/次」，按秒显示「N 点/秒」。 */
+export function formatUserModelCost(model?: Pick<UserModelItem, "creditCost" | "billingMode">) {
+    if (!model || model.creditCost <= 0) return "免费";
+    return model.billingMode === "per_second" ? `${model.creditCost} 点/秒` : `${model.creditCost} 点/次`;
 }
 
 export function findUserModel(groups: UserModelGroup[], value?: string | null) {

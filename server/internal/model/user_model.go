@@ -21,8 +21,10 @@ type UserModel struct {
 	Name         string    `gorm:"column:name;type:text;not null" json:"name"`
 	Capabilities []string  `gorm:"column:capabilities;type:jsonb;not null;default:'[]';serializer:json" json:"capabilities"`
 	CreditCost   int64     `gorm:"column:credit_cost;type:bigint;not null;default:0" json:"creditCost"`
-	SortOrder    int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
-	Enabled      bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
+	// BillingMode 取 per_call（按次）或 per_second（按秒）；按秒时点数乘以实际秒数。
+	BillingMode string `gorm:"column:billing_mode;type:text;not null;default:'per_call'" json:"billingMode"`
+	SortOrder   int    `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
+	Enabled     bool   `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
 	CreatedAt    time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
 	UpdatedAt    time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }

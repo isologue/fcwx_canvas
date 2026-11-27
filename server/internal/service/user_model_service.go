@@ -30,6 +30,7 @@ type AdminUserModelView struct {
 	Name         string                   `json:"name"`
 	Capabilities []string                 `json:"capabilities"`
 	CreditCost   int64                    `json:"creditCost"`
+	BillingMode  string                   `json:"billingMode"`
 	SortOrder    int                      `json:"sortOrder"`
 	Enabled      bool                     `json:"enabled"`
 	Candidates   []UserModelCandidateView `json:"candidates"`
@@ -48,6 +49,7 @@ type PublicUserModelView struct {
 	Name         string   `json:"name"`
 	Capabilities []string `json:"capabilities"`
 	CreditCost   int64    `json:"creditCost"`
+	BillingMode  string   `json:"billingMode"`
 	GroupID      string   `json:"groupId"`
 	GroupName    string   `json:"groupName"`
 }
@@ -78,6 +80,7 @@ type UserModelInput struct {
 	Name         string   `json:"name"`
 	Capabilities []string `json:"capabilities"`
 	CreditCost   int64    `json:"creditCost"`
+	BillingMode  string   `json:"billingMode"`
 	SortOrder    int      `json:"sortOrder"`
 	Enabled      *bool    `json:"enabled"`
 }
@@ -156,6 +159,7 @@ func (s *UserModelService) ListAdmin() ([]AdminUserModelGroupView, error) {
 			Name:         item.Name,
 			Capabilities: item.Capabilities,
 			CreditCost:   item.CreditCost,
+			BillingMode:  item.BillingMode,
 			SortOrder:    item.SortOrder,
 			Enabled:      item.Enabled,
 			Candidates:   candidates,
@@ -204,6 +208,7 @@ func (s *UserModelService) ListPublic() ([]PublicUserModelGroupView, error) {
 				Name:         item.Name,
 				Capabilities: item.Capabilities,
 				CreditCost:   item.CreditCost,
+				BillingMode:  item.BillingMode,
 				GroupID:      group.ID,
 				GroupName:    group.Name,
 			})
@@ -312,17 +317,22 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
+	billingMode := strings.TrimSpace(input.BillingMode)
+	if billingMode != "per_second" {
+		billingMode = "per_call"
+	}
 	capabilitiesJSON, err := json.Marshal(capabilities)
 	if err != nil {
 		return "", err
 	}
 	now := time.Now()
-	err = s.db.Exec(`INSERT INTO user_models (id, group_id, name, capabilities, credit_cost, sort_order, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
+	err = s.db.Exec(`INSERT INTO user_models (id, group_id, name, capabilities, credit_cost, billing_mode, sort_order, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET group_id = EXCLUDED.group_id, name = EXCLUDED.name,
 			capabilities = EXCLUDED.capabilities, credit_cost = EXCLUDED.credit_cost,
+			billing_mode = EXCLUDED.billing_mode,
 			sort_order = EXCLUDED.sort_order, enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at`,
-		id, input.GroupID, name, string(capabilitiesJSON), input.CreditCost, input.SortOrder, enabled, now, now).Error
+		id, input.GroupID, name, string(capabilitiesJSON), input.CreditCost, billingMode, input.SortOrder, enabled, now, now).Error
 	return id, err
 }
 

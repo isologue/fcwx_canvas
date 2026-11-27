@@ -24,9 +24,9 @@ import { uploadMediaFile } from "@/services/file-storage";
 import { buildVideoConfig } from "@/lib/video-config";
 import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { selectableModelsByCapability, setActiveUserModelId, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { findUserModel, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
+import { findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
@@ -149,12 +149,17 @@ export default function QuickCreatePage() {
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const logsRef = useRef<GenerationLog[]>([]);
     const userId = useUserStore((state) => state.user?.id ?? "");
+    const isAdmin = useUserStore((state) => state.user?.role === "admin");
     const userModelGroups = useUserModelStore((state) => state.groups);
     const imageUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "image"), [userModelGroups]);
+    // 管理员切到「渠道」时用这份列表。
+    const imageChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "image"), [effectiveConfig]);
     const [activeLogId, setActiveLogId] = useState<string | null>(null);
     const [restoreReady, setRestoreReady] = useState(false);
     // 提示词放大浮层：记录触发按钮的横坐标，让气泡尾巴对准它。
     const [promptExpanded, setPromptExpanded] = useState(false);
+    // 管理员可以临时切到渠道模型（调试具体渠道用），普通用户只能看到用户模型。
+    const [channelModelMode, setChannelModelMode] = useState(false);
     // 最近一次槽位失败原因：转存失败属于本地问题，不该触发换渠道重试。
     const lastSlotErrorRef = useRef("");
     const [promptAnchorX, setPromptAnchorX] = useState(0);
@@ -365,6 +370,7 @@ export default function QuickCreatePage() {
         const userModel = usingUserModel ? findUserModel(userModelGroups, model) : undefined;
         let candidates: Array<{ channelId: string; modelId: string; modelName: string }> = [];
         if (usingUserModel) {
+            setActiveUserModelId(userModelIdOf(model));
             candidates = await resolveUserModelCandidates(userModelIdOf(model));
             if (!candidates.length) {
                 message.error("这个模型暂时没有可用渠道，请联系管理员");
@@ -438,6 +444,7 @@ export default function QuickCreatePage() {
                 message.error("所有渠道都失败了，请稍后再试或联系管理员");
             }
         } finally {
+            setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
             const settled = logsRef.current.find((entry) => entry.id === log.id);
@@ -462,8 +469,23 @@ export default function QuickCreatePage() {
         const startedAt = Date.now();
         let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
         try {
-            const taskConfig = buildVideoConfig({ ...effectiveConfig, model: videoModel }, videoModel);
-            task = await createVideoGenerationTask(taskConfig, text, references, videoRefs, audioRefs);
+            // 用户模型：创建任务阶段按候选顺序重试；一旦建成功就沿用该渠道跑完。
+            setActiveUserModelId(isUserModelValue(videoModel) ? userModelIdOf(videoModel) : "");
+            const videoCandidates = isUserModelValue(videoModel) ? await resolveUserModelCandidates(userModelIdOf(videoModel)) : [];
+            const videoModels = videoCandidates.length ? videoCandidates.map((item) => item.modelId) : [videoModel];
+            let taskConfig = buildVideoConfig({ ...effectiveConfig, model: videoModels[0] }, videoModels[0]);
+            let lastVideoError = "";
+            for (const [attemptIndex, attemptModel] of videoModels.entries()) {
+                try {
+                    taskConfig = buildVideoConfig({ ...effectiveConfig, model: attemptModel }, attemptModel);
+                    task = await createVideoGenerationTask(taskConfig, text, references, videoRefs, audioRefs);
+                    break;
+                } catch (attemptError) {
+                    lastVideoError = attemptError instanceof Error ? attemptError.message : "视频任务创建失败";
+                    if (attemptIndex === videoModels.length - 1) throw new Error(lastVideoError);
+                }
+            }
+            if (!task) throw new Error(lastVideoError || "视频任务创建失败");
             let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
             while (state.status === "pending") {
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task!)));
@@ -492,6 +514,7 @@ export default function QuickCreatePage() {
             if (task) await settleVideoTaskCredits(task, "failed", { errorMessage, upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
             patchVideo({ status: "failed", error: errorMessage });
         } finally {
+            setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
         }
@@ -514,7 +537,21 @@ export default function QuickCreatePage() {
         setFiles((value) => [...value, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
         setRunning(true);
         try {
-            const task = await createEditableFileTask(effectiveConfig, fileModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: references.map((item) => item.dataUrl) });
+            setActiveUserModelId(isUserModelValue(fileModel) ? userModelIdOf(fileModel) : "");
+            const fileCandidates = isUserModelValue(fileModel) ? await resolveUserModelCandidates(userModelIdOf(fileModel)) : [];
+            const fileModels = fileCandidates.length ? fileCandidates.map((item) => item.modelId) : [fileModel];
+            let task: Awaited<ReturnType<typeof createEditableFileTask>> | null = null;
+            let lastFileError = "";
+            for (const [attemptIndex, attemptModel] of fileModels.entries()) {
+                try {
+                    task = await createEditableFileTask({ ...effectiveConfig, model: attemptModel }, attemptModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: references.map((item) => item.dataUrl) });
+                    break;
+                } catch (attemptError) {
+                    lastFileError = attemptError instanceof Error ? attemptError.message : "文件任务创建失败";
+                    if (attemptIndex === fileModels.length - 1) throw new Error(lastFileError);
+                }
+            }
+            if (!task) throw new Error(lastFileError || "文件任务创建失败");
             let current = task;
             while (current.status === "queued" || current.status === "running") {
                 await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
@@ -528,6 +565,7 @@ export default function QuickCreatePage() {
         } catch (error) {
             patchFile({ status: "failed", error: error instanceof Error ? error.message : "文件生成失败" });
         } finally {
+            setActiveUserModelId("");
             setRunning(false);
         }
     };
@@ -900,10 +938,35 @@ export default function QuickCreatePage() {
                                             value={model}
                                             onChange={(value) => updateConfig("imageModel", value)}
                                             capability="image"
-                                            groups={imageUserGroups.length ? imageUserGroups : undefined}
-                                            labelOf={(value) => findUserModel(userModelGroups, value)?.name || value}
+                                            groups={imageUserGroups.length && !channelModelMode ? imageUserGroups : undefined}
+                                            labelOf={(value) => {
+                                                const userModel = findUserModel(userModelGroups, value);
+                                                if (!userModel) return value;
+                                                return userModel.creditCost > 0 ? `${userModel.name} · ${formatUserModelCost(userModel)}` : userModel.name;
+                                            }}
                                             arrow
                                         />
+                                        {isAdmin && imageUserGroups.length ? (
+                                            <Tooltip title={channelModelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，自动失败重试）"}>
+                                                <button
+                                                    type="button"
+                                                    aria-label="切换模型来源"
+                                                    onClick={() => {
+                                                        const next = !channelModelMode;
+                                                        setChannelModelMode(next);
+                                                        if (next) {
+                                                            const first = imageChannelModels[0];
+                                                            if (first) updateConfig("imageModel", first);
+                                                        } else if (imageUserGroups[0]) {
+                                                            updateConfig("imageModel", imageUserGroups[0].options[0].value);
+                                                        }
+                                                    }}
+                                                    className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${channelModelMode ? "border-fg bg-surface-hover" : "border-line hover:bg-surface-hover"}`}
+                                                >
+                                                    <span className="text-fg-muted">{channelModelMode ? "渠道" : "分组"}</span>
+                                                </button>
+                                            </Tooltip>
+                                        ) : null}
                                         <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
                                         <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
                                     </>

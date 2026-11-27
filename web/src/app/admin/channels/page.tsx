@@ -457,12 +457,6 @@ export default function AdminChannelsPage() {
             ),
         },
         {
-            title: "点数",
-            dataIndex: "creditCost",
-            width: 80,
-            render: (value: number, row) => <InlineNumber value={value} min={0} onCommit={(next) => void updateModel(row, { creditCost: next })} />,
-        },
-        {
             title: "启用",
             dataIndex: "enabled",
             width: 68,
