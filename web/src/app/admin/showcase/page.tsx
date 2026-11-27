@@ -336,20 +336,25 @@ export default function AdminShowcasePage() {
                 </Form>
             </Modal>
 
-            <Modal open={assetOpen} title="从我的资产选择" footer={null} onCancel={() => setAssetOpen(false)} width={820}>
+            <Modal open={assetOpen} title="从我的资产选择" footer={null} onCancel={() => setAssetOpen(false)} width={960}>
+                <p className="mb-3 text-xs text-fg-faint">图片按原始比例完整展示，点击选用。</p>
                 {assetImages.length ? (
-                    <div className="grid max-h-[62vh] grid-cols-3 gap-3 overflow-y-auto pr-1 sm:grid-cols-4">
-                        {assetImages.map((asset) => (
-                            <button
-                                key={asset.id}
-                                type="button"
-                                onClick={() => void pickAsset(asset)}
-                                className="group overflow-hidden rounded-lg border border-line bg-surface text-left transition hover:border-line-strong"
-                            >
-                                <img src={asset.coverUrl || asset.data.dataUrl} alt={asset.title} className="aspect-square w-full object-cover" loading="lazy" />
-                                <div className="truncate px-2 py-1.5 text-xs text-fg-muted">{asset.title}</div>
-                            </button>
-                        ))}
+                    <div className="thin-scrollbar max-h-[62vh] overflow-y-auto pr-1">
+                        <div className="columns-2 gap-3 sm:columns-3 lg:columns-4">
+                            {assetImages.map((asset) => (
+                                <button
+                                    key={asset.id}
+                                    type="button"
+                                    onClick={() => void pickAsset(asset)}
+                                    className="group relative mb-3 block w-full break-inside-avoid overflow-hidden rounded-xl border border-line bg-surface text-left transition hover:border-line-strong hover:shadow-md"
+                                >
+                                    <img src={asset.coverUrl || asset.data.dataUrl} alt={asset.title} className="block h-auto w-full" loading="lazy" />
+                                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent px-2.5 pb-2 pt-7 opacity-0 transition group-hover:opacity-100">
+                                        <div className="line-clamp-2 text-[11px] font-medium text-white">{asset.title}</div>
+                                    </div>
+                                </button>
+                            ))}
+                        </div>
                     </div>
                 ) : (
                     <div className="py-16 text-center text-sm text-fg-muted">「我的资产」里还没有图片，先在画布或生成页保存几张吧。</div>

@@ -126,36 +126,40 @@ const kindOptions = [
     { label: "组", value: "group" },
 ];
 
-/** 资产卡片：以图为主，悬浮才显示标题；多选时右上角显示勾选态。 */
+/**
+ * 资产卡片：图片按原始比例完整展示，不做裁切。
+ * 文字/音频/组这类没有封面的资产用固定比例卡片兜底。
+ */
 function PickerCard({ title, kind, cover, dataUrl, deleted, selected, disabled = false, onClick }: { title: string; kind: string; cover: string; dataUrl?: string; deleted: boolean; selected?: boolean; disabled?: boolean; onClick: () => void }) {
     const src = cover || dataUrl || "";
+    const isVisual = kind === "image" || kind === "video";
     return (
         <button
             type="button"
             title={title}
             className={cn(
-                "group relative aspect-square overflow-hidden rounded-xl border bg-subtle text-left transition",
+                "group relative block w-full overflow-hidden rounded-xl border bg-subtle text-left transition",
                 selected ? "border-accent-solid ring-2 ring-accent-solid/40" : "border-line",
-                deleted || disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer hover:-translate-y-0.5 hover:shadow-md",
+                deleted || disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer hover:shadow-md",
             )}
             onClick={onClick}
             disabled={deleted || disabled}
         >
             {deleted ? (
-                <div className="flex size-full items-center justify-center p-3 text-center text-xs text-fg-muted">资源已删除</div>
-            ) : src ? (
-                kind === "video" ? (
-                    <video src={src} muted playsInline className="size-full object-cover" />
+                <div className="flex aspect-[4/3] items-center justify-center p-3 text-center text-xs text-fg-muted">资源已删除</div>
+            ) : isVisual && src ? (
+                kind === "video" && !cover ? (
+                    <video src={src} muted playsInline className="block h-auto w-full" />
                 ) : (
-                    <img src={src} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.03]" />
+                    <img src={src} alt={title} className="block h-auto w-full" loading="lazy" referrerPolicy="no-referrer" />
                 )
             ) : kind === "text" ? (
-                <div className="flex size-full flex-col gap-1.5 p-3">
+                <div className="flex aspect-[4/3] flex-col gap-1.5 p-3">
                     <FileText className="size-4 shrink-0 text-fg-faint" />
                     <span className="line-clamp-4 text-xs leading-5 text-fg-muted">{title}</span>
                 </div>
             ) : (
-                <div className="flex size-full flex-col items-center justify-center gap-2 p-3 text-fg-faint">
+                <div className="flex aspect-[4/3] flex-col items-center justify-center gap-2 p-3 text-fg-faint">
                     {kind === "audio" ? <Music4 className="size-6" /> : kind === "group" ? <Layers className="size-6" /> : kind === "video" ? <Film className="size-6" /> : <FileText className="size-6" />}
                     <span className="line-clamp-2 text-center text-[11px] leading-4">{title}</span>
                 </div>
@@ -277,24 +281,27 @@ function MyAssetsTab({
             </div>
 
             {visible.length ? (
-                <div className="grid max-h-[52vh] grid-cols-3 gap-3 overflow-y-auto pr-1 sm:grid-cols-4 lg:grid-cols-5">
-                    {visible.map((asset) => {
-                        const selected = selectedIds.has(asset.id);
-                        const disabled = isMultiSelect && (asset.kind !== "image" || (selectedIds.size + externalSelectedCount >= (selectionLimit || 0) && !selected));
-                        return (
-                            <PickerCard
-                                key={asset.id}
-                                title={asset.title}
-                                kind={asset.kind}
-                                cover={asset.coverUrl || ""}
-                                dataUrl={asset.kind === "image" ? asset.data.dataUrl : ""}
-                                deleted={asset.metadata?.resourceDeleted === true}
-                                selected={selected}
-                                disabled={disabled}
-                                onClick={() => handleInsert(asset)}
-                            />
-                        );
-                    })}
+                <div className="thin-scrollbar max-h-[52vh] overflow-y-auto pr-1">
+                    <div className="columns-2 gap-3 sm:columns-3 lg:columns-4 xl:columns-5">
+                        {visible.map((asset) => {
+                            const selected = selectedIds.has(asset.id);
+                            const disabled = isMultiSelect && (asset.kind !== "image" || (selectedIds.size + externalSelectedCount >= (selectionLimit || 0) && !selected));
+                            return (
+                                <div key={asset.id} className="mb-3 break-inside-avoid">
+                                    <PickerCard
+                                        title={asset.title}
+                                        kind={asset.kind}
+                                        cover={asset.coverUrl || ""}
+                                        dataUrl={asset.kind === "image" ? asset.data.dataUrl : ""}
+                                        deleted={asset.metadata?.resourceDeleted === true}
+                                        selected={selected}
+                                        disabled={disabled}
+                                        onClick={() => handleInsert(asset)}
+                                    />
+                                </div>
+                            );
+                        })}
+                    </div>
                 </div>
             ) : (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有资产" className="py-12" />
