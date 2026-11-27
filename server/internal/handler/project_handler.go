@@ -97,9 +97,20 @@ func (h *ProjectHandler) Update(c *gin.Context) {
 		return
 	}
 
-	var payload service.ProjectPayload
-	if err := c.ShouldBindJSON(&payload); err != nil {
+	/*
+	 * 前端保存画布时发的是 { project: {...} } 包裹结构（和 POST 一致）。
+	 * 这里必须兼容这种包裹，否则绑定出来的 payload 全是零值，
+	 * 会把整张画布覆盖成空节点（曾导致刷新后节点全丢）。
+	 * 同时保留直接传项目结构的旧格式。
+	 */
+	var wrapped createInput
+	if err := c.ShouldBindJSON(&wrapped); err != nil {
 		response.Fail(c, 400, "请求参数格式错误")
+		return
+	}
+	payload := wrapped.Project
+	if payload.ID == "" && payload.Title == "" && payload.Nodes == nil {
+		response.Fail(c, 400, "缺少画布数据")
 		return
 	}
 	// 以路径参数为准，防止请求体里的 id 与 URL 不一致。

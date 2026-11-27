@@ -62,6 +62,8 @@ export async function deleteCanvasProjects(ids: string[]) {
 }
 
 export function queueCanvasProjectSave(project: CanvasProject) {
+    // 防御：nodes 还没加载好时不要保存，否则会把整张画布覆盖成空节点。
+    if (!Array.isArray(project.nodes) || !Array.isArray(project.connections)) return;
     const state = saveStates.get(project.id) || { timer: null, queued: null, active: null };
     state.queued = sanitizeCanvasProject({ ...project, updatedAt: new Date().toISOString() });
     if (state.timer) clearTimeout(state.timer);

@@ -470,7 +470,8 @@ function InfiniteCanvasPage() {
             activeCanvasTaskIdsRef.current.add(nodeId);
             clearCanvasTaskTimer(nodeId);
             const controller = generationRequestsRef.current.get(nodeId)?.controller;
-            const taskModel = node.metadata?.model || task.model;
+            // 用建任务时解析出的具体渠道模型：node.metadata.model 可能是用户模型（um:xxx），拿它查渠道会报「渠道不可用」。
+            const taskModel = task.model || node.metadata?.model || "";
             const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, task.kind), model: taskModel };
             let resultReceivedAt: number | undefined;
             try {
