@@ -26,6 +26,8 @@ export default function IndexPage() {
     const [items, setItems] = useState<GalleryItem[]>([]);
     const [source, setSource] = useState<"showcase" | "prompts">("showcase");
     const [previewIndex, setPreviewIndex] = useState(0);
+    // 桌面手风琴当前展开的卡片；鼠标移入/聚焦时切换。
+    const [activeIndex, setActiveIndex] = useState(0);
     const [previewOpen, setPreviewOpen] = useState(false);
 
     useEffect(() => {
@@ -69,38 +71,66 @@ export default function IndexPage() {
                 </div>
 
                 {items.length ? (
-                    <div className="grid auto-rows-[190px] grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
-                        {items.map((item, index) => (
-                            <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => {
-                                    setPreviewIndex(index);
-                                    setPreviewOpen(true);
-                                }}
-                                className={cn(
-                                    "group relative cursor-pointer overflow-hidden rounded-xl border border-line bg-surface text-left transition hover:border-line-strong",
-                                    index === 0 && "md:col-span-2 md:row-span-2",
-                                    index === 3 && "md:col-span-2",
-                                )}
-                            >
-                                <PromptCover src={item.imageUrl} alt={item.title} className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]" />
-                                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-4 text-white opacity-100 transition duration-300 md:opacity-0 md:group-hover:opacity-100">
-                                    {item.tags.length ? (
-                                        <div className="mb-2 flex flex-wrap gap-1.5">
-                                            {item.tags.slice(0, 2).map((tag) => (
-                                                <Tag key={tag} variant="filled" className="m-0 bg-white/15 text-[11px] text-white backdrop-blur">
-                                                    {tag}
-                                                </Tag>
-                                            ))}
+                    <>
+                        {/* 桌面/平板：横向手风琴，鼠标悬停展开当前卡片。 */}
+                        <div className="hidden h-[320px] gap-2 md:flex lg:h-[440px]">
+                            {items.slice(0, 7).map((item, index) => {
+                                const active = index === activeIndex;
+                                return (
+                                    <button
+                                        key={`accordion-${item.id}`}
+                                        type="button"
+                                        onMouseEnter={() => setActiveIndex(index)}
+                                        onFocus={() => setActiveIndex(index)}
+                                        onClick={() => {
+                                            setPreviewIndex(index);
+                                            setPreviewOpen(true);
+                                        }}
+                                        className={cn(
+                                            "group relative min-w-0 cursor-pointer overflow-hidden rounded-xl border bg-surface text-left transition-[flex-grow] duration-500 ease-out",
+                                            active ? "border-line-strong" : "border-line",
+                                        )}
+                                        style={{ flexBasis: 0, flexGrow: active ? (items.length <= 2 ? 2 : 4) : 1 }}
+                                    >
+                                        <PromptCover src={item.imageUrl} alt={item.title} className={cn("size-full object-cover transition duration-700", active ? "scale-100" : "scale-105")} />
+                                        <div className={cn("pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent transition duration-500", active ? "opacity-100" : "opacity-0")} />
+                                        <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 p-4 text-white transition duration-500", active ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0")}>
+                                            {item.tags.length ? (
+                                                <div className="mb-2 flex flex-wrap gap-1.5">
+                                                    {item.tags.slice(0, 2).map((tag) => (
+                                                        <Tag key={tag} variant="filled" className="m-0 bg-white/15 text-[11px] text-white backdrop-blur">
+                                                            {tag}
+                                                        </Tag>
+                                                    ))}
+                                                </div>
+                                            ) : null}
+                                            <h3 className="truncate text-sm font-medium">{item.title || "未命名作品"}</h3>
+                                            {item.description ? <p className="mt-1 line-clamp-2 text-xs leading-5 text-white/75">{item.description}</p> : null}
                                         </div>
-                                    ) : null}
-                                    <h3 className="truncate text-sm font-medium">{item.title || "未命名作品"}</h3>
-                                    {item.description ? <p className="mt-1 line-clamp-2 text-xs leading-5 text-white/75">{item.description}</p> : null}
-                                </div>
-                            </button>
-                        ))}
-                    </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {/* 手机：横向滑动卡片。 */}
+                        <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2 md:hidden">
+                            {items.map((item, index) => (
+                                <button
+                                    key={`mobile-${item.id}`}
+                                    type="button"
+                                    onClick={() => {
+                                        setPreviewIndex(index);
+                                        setPreviewOpen(true);
+                                    }}
+                                    className="relative aspect-[3/4] w-[72%] shrink-0 snap-center cursor-pointer overflow-hidden rounded-xl border border-line bg-surface text-left"
+                                >
+                                    <PromptCover src={item.imageUrl} alt={item.title} className="size-full object-cover" />
+                                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-4 text-white">
+                                        <h3 className="truncate text-sm font-medium">{item.title || "未命名作品"}</h3>
+                                    </div>
+                                </button>
+                            ))}
+                        </div>
+                    </>
                 ) : (
                     <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line py-20 text-fg-faint">
                         <ImageOff className="size-8" />
