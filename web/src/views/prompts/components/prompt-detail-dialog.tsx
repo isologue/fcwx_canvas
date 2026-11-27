@@ -1,37 +1,56 @@
 import { Copy, FolderPlus } from "lucide-react";
-import { Button, Modal, Space, Tag } from "antd";
+import { Button, Modal, Tag } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { formatPromptDate, type Prompt } from "@/services/api/prompts";
 
+/*
+ * 提示词详情：左边大图，右边标题/标签/提示词正文和操作按钮。
+ * 以图为主，正文放在可滚动区域里，不撑高弹窗。
+ */
 export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset }: { prompt: Prompt | null; onClose: () => void; onCopy: (prompt: string) => void; onSaveAsset?: (prompt: Prompt) => void }) {
     const { i18n, t } = useTranslation();
+    const references = prompt ? prompt.referenceImageUrls.filter((url) => url !== prompt.coverUrl).slice(0, 8) : [];
 
     return (
-        <Modal title={prompt?.title} open={Boolean(prompt)} onCancel={onClose} footer={null} width={720} centered styles={{ body: { height: "calc(85vh - 55px)", overflow: "hidden" } }}>
+        <Modal open={Boolean(prompt)} onCancel={onClose} footer={null} width={1080} centered title={null} styles={{ body: { padding: 0 } }} destroyOnHidden>
             {prompt ? (
-                <div className="flex h-full min-h-0 flex-col">
-                    <div className="shrink-0 space-y-3 pb-4">
-                        <PromptCover src={prompt.coverUrl} alt={prompt.title} className="h-48 w-full rounded-lg bg-subtle object-contain sm:h-56" />
-                        {prompt.referenceImageUrls.length > 1 ? <div className="grid grid-cols-6 gap-2">{prompt.referenceImageUrls.filter((url) => url !== prompt.coverUrl).slice(0, 6).map((url) => <PromptCover key={url} src={url} alt="" className="aspect-square w-full rounded-md object-cover" />)}</div> : null}
-                    </div>
-                    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto border-y border-line py-4 pr-2">
-                        <div className="flex flex-wrap gap-1.5">
-                            {prompt.tags.map((tag) => (
-                                <Tag key={tag} className="m-0">
-                                    {tag}
-                                </Tag>
-                            ))}
+                <div className="flex h-[80dvh] max-h-[760px] min-h-0 flex-col sm:flex-row">
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 bg-subtle p-4">
+                        <div className="flex min-h-0 flex-1 items-center justify-center">
+                            <PromptCover src={prompt.coverUrl} alt={prompt.title} className="max-h-full max-w-full object-contain" />
                         </div>
-                        {prompt.description ? <p className="mt-4 text-sm leading-6 text-fg-muted">{prompt.description}</p> : null}
-                        {prompt.preview ? <pre className="mt-4 whitespace-pre-wrap rounded-lg bg-subtle p-3 text-xs leading-5 text-fg-muted">{prompt.preview}</pre> : null}
-                        <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-fg">{prompt.prompt}</p>
-                        {prompt.createdAt || prompt.updatedAt ? <div className="mt-4 text-xs text-fg-muted">{prompt.createdAt ? t("common.created", { date: formatPromptDate(prompt.createdAt, i18n.resolvedLanguage) }) : null}{prompt.createdAt && prompt.updatedAt ? " · " : null}{prompt.updatedAt ? t("common.updated", { date: formatPromptDate(prompt.updatedAt, i18n.resolvedLanguage) }) : null}</div> : null}
+                        {references.length ? (
+                            <div className="thin-scrollbar flex shrink-0 gap-2 overflow-x-auto">
+                                {references.map((url) => (
+                                    <PromptCover key={url} src={url} alt="" className="size-16 shrink-0 rounded-md object-cover" />
+                                ))}
+                            </div>
+                        ) : null}
                     </div>
-                    <div className="shrink-0 pt-4">
-                        <Space wrap>
-                            <Button type="primary" icon={<Copy className="size-4" />} onClick={() => onCopy(prompt.prompt)}>
+                    <div className="flex w-full shrink-0 flex-col gap-3 border-t border-line p-5 sm:w-[360px] sm:border-l sm:border-t-0">
+                        <div>
+                            <h2 className="text-base font-semibold text-fg">{prompt.title}</h2>
+                            <div className="mt-1 text-xs text-fg-faint">
+                                {[prompt.category, prompt.updatedAt ? formatPromptDate(prompt.updatedAt, i18n.resolvedLanguage) : ""].filter(Boolean).join(" · ")}
+                            </div>
+                        </div>
+                        {prompt.tags.length ? (
+                            <div className="flex flex-wrap gap-1.5">
+                                {prompt.tags.map((tag) => (
+                                    <Tag key={tag} className="m-0 text-[11px]">
+                                        {tag}
+                                    </Tag>
+                                ))}
+                            </div>
+                        ) : null}
+                        <div className="thin-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto">
+                            {prompt.description ? <p className="rounded-lg bg-subtle p-3 text-xs leading-6 text-fg-muted">{prompt.description}</p> : null}
+                            <div className="whitespace-pre-wrap text-xs leading-6 text-fg">{prompt.prompt}</div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <Button type="primary" className="!flex-1" icon={<Copy className="size-4" />} onClick={() => onCopy(prompt.prompt)}>
                                 {t("common.copyPrompt")}
                             </Button>
                             {onSaveAsset ? (
@@ -39,7 +58,7 @@ export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset }: { p
                                     {t("common.addToAssets")}
                                 </Button>
                             ) : null}
-                        </Space>
+                        </div>
                     </div>
                 </div>
             ) : null}
