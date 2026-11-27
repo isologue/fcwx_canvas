@@ -34,7 +34,16 @@ export function installAiRequestGuard() {
 
     axios.interceptors.response.use(
         (response) => {
-            release((response.config as { __canvasRequestId?: string }).__canvasRequestId);
+            const requestId = (response.config as { __canvasRequestId?: string }).__canvasRequestId;
+            // 把 requestId 挂到响应体上，业务层据此在任务失败时结算退款。
+            if (requestId && response.data && typeof response.data === "object") {
+                try {
+                    (response.data as Record<string, unknown>).__canvasChargeRequestId = requestId;
+                } catch {
+                    // ignore
+                }
+            }
+            release(requestId);
             return response;
         },
         (error) => {
@@ -60,4 +69,31 @@ export function installAiRequestGuard() {
 
 function release(requestId?: string) {
     if (requestId) pending.delete(requestId);
+}
+
+/** 从响应体（或 axios 响应对象）里取这次扣点对应的 requestId。 */
+export function chargeRequestIdOf(value: unknown): string {
+    if (!value || typeof value !== "object") return "";
+    const direct = (value as Record<string, unknown>).__canvasChargeRequestId;
+    if (typeof direct === "string" && direct) return direct;
+    const config = (value as { config?: { __canvasRequestId?: string } }).config;
+    return config?.__canvasRequestId || "";
+}
+
+/** 结算一次生成：任务最终失败时退款，成功时清掉服务端登记。 */
+export async function settleGenerationCharge(requestId: string, outcome: "success" | "failed", reason?: string): Promise<void> {
+    if (!requestId) return;
+    release(requestId);
+    try {
+        await axios.post("/go-api/generation/settle", { requestId, outcome, reason: reason || "" });
+    } catch {
+        // 结算失败不影响主流程；服务端登记会在一小时后自动过期。
+    }
+}
+
+/** 用户主动停止生成：把还在途的扣点标记为已消费（按规则取消不退点），避免页面离开时被误退。 */
+export function consumePendingGenerationCharges(reason = "用户取消生成"): void {
+    const ids = [...pending];
+    pending.clear();
+    for (const requestId of ids) void settleGenerationCharge(requestId, "success", reason);
 }

@@ -17,6 +17,8 @@ export type EditableFileTask = {
     elapsed_seconds: number;
     result?: EditableFileResult;
     error?: { code?: string; message?: string };
+    /** 这次创建请求的扣点 requestId，用于失败退款结算。 */
+    chargeRequestId?: string;
 };
 
 export type StoredEditableFile = {

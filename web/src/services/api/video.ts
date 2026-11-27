@@ -10,6 +10,7 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { ensurePublicMediaUrl, getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, generationDurationSeconds, prepareAiLogValue, reportAiCall } from "@/services/ai-call-log";
+import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -27,9 +28,9 @@ function boolConfig(value: string | undefined, fallback: boolean) {
 }
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; responseResult?: unknown };
-export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "minimax" | "sd"; model: string; createdAt: number; logModel?: string; logParams?: unknown; logReported?: boolean };
+export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "minimax" | "sd"; model: string; createdAt: number; logModel?: string; logParams?: unknown; logReported?: boolean; chargeRequestId?: string };
 export type VideoGenerationTaskState = { status: "pending"; progress?: number } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string; responseResult?: unknown };
-type VideoGenerationTaskHandle = Pick<VideoGenerationTask, "id" | "provider" | "model">;
+type VideoGenerationTaskHandle = Pick<VideoGenerationTask, "id" | "provider" | "model" | "chargeRequestId">;
 type CaptureRequestParams = (params: unknown) => void;
 
 /** Results for scripted (plugin) video models, which run their own create+poll in one shot at task creation. */
@@ -154,6 +155,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
             responseResult: buildAiErrorResponseResult(error),
             errorMessage: error instanceof Error ? error.message : String(error),
         });
+        void settleGenerationCharge(chargeRequestIdOf(error), "failed", error instanceof Error ? error.message : undefined);
         throw error;
     }
 }
@@ -163,10 +165,15 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
 
     const requestConfig = resolveModelRequestConfig(config, task.model);
     assertVideoConfig(requestConfig, requestConfig.model);
-    if (task.provider === "gemini") return pollGeminiVideoTask(requestConfig, task, options);
-    if (task.provider === "minimax") return pollMiniMaxTask(requestConfig, task, options);
-    if (task.provider === "sd") return pollSdVideoTask(requestConfig, task, options);
-    return pollOpenAIVideoTask(requestConfig, task, options);
+    let state: VideoGenerationTaskState;
+    if (task.provider === "gemini") state = await pollGeminiVideoTask(requestConfig, task, options);
+    else if (task.provider === "minimax") state = await pollMiniMaxTask(requestConfig, task, options);
+    else if (task.provider === "sd") state = await pollSdVideoTask(requestConfig, task, options);
+    else state = await pollOpenAIVideoTask(requestConfig, task, options);
+    // 终态结算：任务失败退款（上游对失败任务通常也会退渠道费用），成功只清登记。
+    if (state.status === "completed") void settleGenerationCharge(task.chargeRequestId || "", "success");
+    else if (state.status === "failed") void settleGenerationCharge(task.chargeRequestId || "", "failed", state.error);
+    return state;
 }
 
 
@@ -210,9 +217,11 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         };
         captureRequestParams?.(body);
         try {
-            const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data);
+            const createdPayload = (await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
+    const chargeRequestId = chargeRequestIdOf(createdPayload);
+    const created = unwrapVideoResponse(createdPayload);
             if (!created.id) throw new Error("视频接口没有返回任务 ID");
-            return { id: created.id, provider: "openai", model };
+            return { id: created.id, provider: "openai", model, ...(chargeRequestId ? { chargeRequestId } : {}) };
         } catch (error) {
             throw videoResponseError(readAxiosError(error, "视频任务创建失败"), buildAiErrorResponseResult(error));
         }
@@ -240,9 +249,11 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     audioFiles.forEach((file) => body.append("reference_audios", file));
     captureRequestParams?.(formDataRequestParams(body));
     try {
-        const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data);
+        const createdPayload = (await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data;
+    const chargeRequestId = chargeRequestIdOf(createdPayload);
+    const created = unwrapVideoResponse(createdPayload);
         if (!created.id) throw new Error("视频接口没有返回任务 ID");
-        return { id: created.id, provider: "openai", model };
+        return { id: created.id, provider: "openai", model, ...(chargeRequestId ? { chargeRequestId } : {}) };
     } catch (error) {
         throw videoResponseError(readAxiosError(error, "视频任务创建失败"), buildAiErrorResponseResult(error));
     }
@@ -294,10 +305,11 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
         captureRequestParams?.(body);
         try {
             const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal });
+        const chargeRequestId = chargeRequestIdOf(response.data);
             const created = unwrapMiniMaxResponse(response.data);
             const id = miniMaxTaskId(created);
             if (!id) throw new Error("MiniMax H3 视频接口没有返回任务 ID");
-            return { id, provider: "minimax", model };
+            return { id, provider: "minimax", model, chargeRequestId };
         } catch (error) {
             throw videoResponseError(readAxiosError(error, "MiniMax H3 视频任务创建失败"), buildAiErrorResponseResult(error));
         }
@@ -318,10 +330,11 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
     captureRequestParams?.(formDataRequestParams(body));
     try {
         const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal });
+        const chargeRequestId = chargeRequestIdOf(response.data);
         const created = unwrapMiniMaxResponse(response.data);
         const id = miniMaxTaskId(created);
         if (!id) throw new Error("MiniMax H3 接口没有返回任务 ID");
-        return { id, provider: "minimax", model };
+        return { id, provider: "minimax", model, chargeRequestId };
     } catch (error) {
         throw videoResponseError(readAxiosError(error, "MiniMax H3 视频任务创建失败"), buildAiErrorResponseResult(error));
     }
@@ -350,11 +363,13 @@ async function createSdVideoTask(config: AiConfig, model: string, prompt: string
             },
         };
         captureRequestParams?.(body);
-        const created = (await axios.post<SdVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
+        const createdPayload = (await axios.post<SdVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
+    const chargeRequestId = chargeRequestIdOf(createdPayload);
+    const created = createdPayload;
         if (created.status?.toUpperCase().startsWith("FAILED")) throw videoResponseError(sdFailureMessage(created.status), created);
         const id = created.task_id || created.id;
         if (!id) throw new Error("SD 视频接口没有返回任务 ID");
-        return { id, provider: "sd", model };
+        return { id, provider: "sd", model, chargeRequestId };
     } catch (error) {
         throw videoResponseError(readAxiosError(error, "SD 视频任务创建失败"), buildAiErrorResponseResult(error));
     }
@@ -749,7 +764,7 @@ async function createGeminiVideoTask(config: AiConfig, model: string, prompt: st
     try {
         const created = unwrapEnvelope((await axios.post<ApiEnvelope<GeminiVideoOperation>>(geminiVideoUrl(config, model, "predictLongRunning"), body, { headers: geminiVideoHeaders(config), signal: options?.signal })).data, apiText("noVideoTask"));
         if (!created.name) throw new Error(apiText("noVideoTaskId"));
-        return { id: created.name, provider: "gemini", model };
+        return { id: created.name, provider: "gemini", model, ...(chargeRequestIdOf(created) ? { chargeRequestId: chargeRequestIdOf(created) } : {}) };
     } catch (error) {
         throw videoResponseError(readAxiosError(error, apiText("videoTaskCreateFailed")), buildAiErrorResponseResult(error));
     }

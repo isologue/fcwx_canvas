@@ -22,6 +22,7 @@ import { referenceImageFileError, referenceImagesError } from "@/lib/reference-i
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { consumePendingGenerationCharges } from "@/services/ai-request-guard";
 import { isUserModelValue } from "@/stores/use-user-model-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
@@ -483,7 +484,7 @@ function InfiniteCanvasPage() {
                         task.kind === "image"
                             ? await pollImageGenerationTask(
                                   generationConfig,
-                                  { id: task.id, provider: task.provider as ImageGenerationTask["provider"], model: taskModel, requestParams: task.requestParams, createResponse: task.createResponse, pollPath: task.pollPath, pollUrl: task.pollUrl },
+                                  { id: task.id, provider: task.provider as ImageGenerationTask["provider"], model: taskModel, requestParams: task.requestParams, createResponse: task.createResponse, pollPath: task.pollPath, pollUrl: task.pollUrl, chargeRequestId: task.chargeRequestId },
                                   { signal: controller?.signal },
                               )
                             : await pollVideoGenerationTask(
@@ -539,7 +540,7 @@ function InfiniteCanvasPage() {
                 if (state.status === "failed") {
                     if (task.kind === "video")
                         await settleVideoTaskCredits(
-                            { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported },
+                            { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId },
                             "failed",
                             { errorMessage: state.error, result: state.responseResult, upstreamDurationSeconds: generationDurationSeconds(task.createdAt) },
                         );
@@ -619,7 +620,7 @@ function InfiniteCanvasPage() {
                 } catch (error) {
                     const errorMessage = error instanceof Error ? error.message : "视频本地处理失败";
                     await settleVideoTaskCredits(
-                        { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported },
+                        { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId },
                         "failed",
                         { errorMessage, result: { upstreamResponse: state.result.responseResult ?? null, localError: buildAiErrorResponseResult(error) }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: (Date.now() - resultReceivedAt) / 1000 },
                     );
@@ -641,7 +642,7 @@ function InfiniteCanvasPage() {
                     ),
                 );
                 await settleVideoTaskCredits(
-                    { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported },
+                    { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId },
                     "success",
                     { result: { upstreamResponse: state.result.responseResult ?? null, localResult: { storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType, durationMs: video.durationMs } }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: renderDurationMs / 1000 },
                 );
@@ -786,6 +787,8 @@ function InfiniteCanvasPage() {
     );
 
     const stopGenerationByRunningId = useCallback((runningId: string) => {
+        // 用户主动停止：按规则不退点，把在途扣点标记为已消费，避免页面离开时被误退。
+        consumePendingGenerationCharges("用户停止画布生成");
         const affectedNodeIds = new Set<string>();
         generationRequestsRef.current.forEach((request) => {
             if (request.runningNodeId !== runningId) return;

@@ -4,6 +4,7 @@ import axios from "axios";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
+import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 type RequestOptions = { signal?: AbortSignal };
@@ -41,6 +42,7 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
             { headers: aiHeaders(requestConfig), responseType: "blob", signal: options?.signal },
         );
         const result = await audioResponseResult(response.data, format);
+        void settleGenerationCharge(chargeRequestIdOf(response), "success");
         void reportAiCall({
             kind: "audio",
             model: modelOptionName(selectedModel),
@@ -64,6 +66,7 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
             requestParams: { model, voice: normalizeAudioVoiceValue(config.audioVoice), format, promptLength: prompt.length },
             errorMessage: messageText,
         });
+        void settleGenerationCharge(chargeRequestIdOf(error), "failed", messageText);
         throw new Error(messageText);
     }
 }

@@ -1,6 +1,7 @@
 import axios from "axios";
 import { useUploadStore } from "@/stores/use-upload-store";
 
+import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
 import { buildAiProxyUrl, buildApiUrl, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { EditableFileKind, EditableFileLog, EditableFileTask, StoredEditableFile } from "@/types/file-generation";
 
@@ -23,13 +24,19 @@ export async function createEditableFileTask(config: AiConfig, model: string, in
         client_task_id: input.clientTaskId,
         base64_images: input.images,
     });
-    return normalizeEditableFileTask(payload, input.kind);
+    const task = normalizeEditableFileTask(payload, input.kind);
+    const chargeRequestId = chargeRequestIdOf(payload);
+    return chargeRequestId ? { ...task, chargeRequestId } : task;
 }
 
 export async function pollEditableFileTask(config: AiConfig, model: string, task: EditableFileTask) {
     const requestConfig = resolveFileRequestConfig(config, model);
     const url = buildApiUrl(requestConfig.baseUrl, `/editable-file-tasks/${encodeURIComponent(task.id)}`);
-    return normalizeEditableFileTask(await requestJson<EditableFileTask>(requestConfig, url), task.kind);
+    const next = normalizeEditableFileTask(await requestJson<EditableFileTask>(requestConfig, url), task.kind);
+    const chargeRequestId = task.chargeRequestId || "";
+    if (next.status === "success") void settleGenerationCharge(chargeRequestId, "success");
+    else if (next.status === "error") void settleGenerationCharge(chargeRequestId, "failed", next.error?.message);
+    return chargeRequestId ? { ...next, chargeRequestId } : next;
 }
 
 export async function storeEditableFileResources(logId: string): Promise<EditableFileLog> {

@@ -44,6 +44,7 @@ export type CanvasGenerationTaskMetadata = {
     pollUrl?: string;
     referenceImageCount?: number;
     hasMask?: boolean;
+    chargeRequestId?: string;
 };
 
 export type CanvasNodeImage = {

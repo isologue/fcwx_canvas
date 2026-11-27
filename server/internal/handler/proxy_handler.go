@@ -148,13 +148,11 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		copyErr = err
 	}
 	/*
-	 * 结果已经完整送到浏览器：这条扣点不再需要兜底退。
-	 * 注意：Next 的 rewrite 会替浏览器接住响应，所以「浏览器真的收到了吗」无法在这里判断；
-	 * 未送达的情况由前端在页面离开时用 sendBeacon 调 Abandon 处理。
+	 * 这里不清理待送达登记：任务创建成功后，异步任务可能在中途失败（上游报错 / 超时 / 内容拒绝），
+	 * 那时前端会带同一个 requestId 调 Settle 结算退款。送达与否由前端判断：
+	 * 页面在拿到响应前就离开 → sendBeacon 调 Abandon 退款。
 	 */
-	if copyErr == nil {
-		h.clearPendingCharge(c.GetHeader("X-Canvas-Request-Id"))
-	}
+	_ = copyErr
 }
 
 // Abandon 处理客户端离开时的「这次生成没送达」通知：核对还在待送达状态的扣点后退款。
@@ -197,6 +195,55 @@ func (h *ProxyHandler) Abandon(c *gin.Context) {
 	response.OK(c, gin.H{"refunded": true, "cost": entry.cost})
 }
 
+// Settle 结算一次生成：任务最终失败时退款，成功时只清掉登记。
+//
+// 上游异步任务创建成功就算「调用完成」，但任务本身可能失败；这里允许前端在拿到终态后
+// 带同一个 requestId 回来结算，失败就退款（上游对失败任务通常也会退渠道费用）。
+func (h *ProxyHandler) Settle(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	var input struct {
+		RequestID string `json:"requestId"`
+		Outcome   string `json:"outcome"`
+		Reason    string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil || strings.TrimSpace(input.RequestID) == "" {
+		response.Abort(c, 400, 400, "无效的请求 ID")
+		return
+	}
+	requestID := strings.TrimSpace(input.RequestID)
+	h.pendingMu.Lock()
+	entry, exists := h.pending[requestID]
+	if exists && (entry.userID != session.ID || time.Since(entry.createdAt) > time.Hour) {
+		exists = false
+	}
+	if exists {
+		delete(h.pending, requestID)
+	}
+	h.pendingMu.Unlock()
+	if !exists {
+		// 已经退过（创建失败 / 未送达）或过期，重复结算按幂等处理。
+		response.OK(c, gin.H{"settled": false})
+		return
+	}
+	if input.Outcome != "failed" {
+		response.OK(c, gin.H{"settled": true, "refunded": false})
+		return
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" {
+		reason = "生成任务失败，退回点数"
+	}
+	if err := h.credits.Refund(session.ID, entry.cost, reason); err != nil {
+		log.Printf("生成失败退点失败 user=%s cost=%d: %v", session.ID, entry.cost, err)
+		response.Fail(c, 500, "退款失败")
+		return
+	}
+	response.OK(c, gin.H{"settled": true, "refunded": true, "cost": entry.cost})
+}
 func (h *ProxyHandler) trackPendingCharge(requestID, userID string, cost int64) {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" || cost <= 0 {

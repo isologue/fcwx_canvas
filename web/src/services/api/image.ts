@@ -1,3 +1,4 @@
+import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
 import { assertModelAvailable } from "@/stores/use-config-store";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
 import axios from "axios";
@@ -70,9 +71,9 @@ type ResponseApiPayload = {
 type ResponseStreamState = { buffer: string; text: string; payload?: ResponseApiPayload; error?: string };
 
 export type GeneratedImage = { id: string; dataUrl: string };
-export type ImageGenerationTask = { id: string; provider: "openai" | "gemini"; model: string; requestParams: unknown; createResponse?: unknown; pollPath?: "/images/edits" | "/images/generations"; pollUrl?: string };
+export type ImageGenerationTask = { id: string; provider: "openai" | "gemini"; model: string; requestParams: unknown; createResponse?: unknown; pollPath?: "/images/edits" | "/images/generations"; pollUrl?: string; chargeRequestId?: string };
 export type ImageGenerationStart =
-    | { mode: "immediate"; images: GeneratedImage[]; requestParams: unknown; responseResult: unknown }
+    | { mode: "immediate"; images: GeneratedImage[]; requestParams: unknown; responseResult: unknown; chargeRequestId?: string }
     | { mode: "task"; task: ImageGenerationTask };
 export type ImageGenerationTaskState =
     | { status: "pending"; progress?: number }
@@ -257,8 +258,9 @@ async function startImagesWithAsyncFallback(input: {
     };
     const finishImmediate = (payload: unknown, requestParams: unknown): ImageGenerationStart => {
         const responseResult = prepareAiLogValue(payload);
+        const chargeRequestId = chargeRequestIdOf(payload);
         try {
-            return { mode: "immediate", images: parseRequiredImages(payload, input.parseImmediate), requestParams, responseResult };
+            return { mode: "immediate", images: parseRequiredImages(payload, input.parseImmediate), requestParams, responseResult, ...(chargeRequestId ? { chargeRequestId } : {}) };
         } catch (error) {
             throw Object.assign(error instanceof Error ? error : new Error("图片接口没有返回图片"), { requestParams, responseResult });
         }
@@ -278,7 +280,10 @@ async function startImagesWithAsyncFallback(input: {
     }
     try {
         const images = input.parseImmediate(result.payload);
-        if (images?.length) return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload) };
+        if (images?.length) {
+            const chargeRequestId = chargeRequestIdOf(result.payload);
+            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}) };
+        }
     } catch (error) {
         if (!shouldFallbackWithoutAsync(error)) {
             throw Object.assign(attachImageRequestParams(error, result.requestParams), { responseResult: prepareAiLogValue(result.payload) });
@@ -298,6 +303,7 @@ async function startImagesWithAsyncFallback(input: {
                 model: input.config.model,
                 requestParams: result.requestParams,
                 createResponse: prepareAiLogValue(result.payload),
+                ...(chargeRequestIdOf(result.payload) ? { chargeRequestId: chargeRequestIdOf(result.payload) } : {}),
                 ...(input.pollPath ? { pollPath: input.pollPath } : {}),
                 ...(pollUrl ? { pollUrl } : {}),
             },
@@ -514,20 +520,38 @@ function imageTaskProgress(payload: unknown): number | undefined {
 export async function pollImageGenerationTask(config: AiConfig, task: ImageGenerationTask, options?: RequestOptions): Promise<ImageGenerationTaskState> {
     assertModelAvailable(config, config.model || task.model);
     const taskConfig = { ...resolveModelRequestConfig(config, task.model), apiFormat: task.provider };
+    // 终态结算：失败退款，成功清登记。
+    const settle = (outcome: "success" | "failed", reason?: string) => void settleGenerationCharge(task.chargeRequestId || "", outcome, reason);
     try {
         const response = await requestImageTaskStatus(taskConfig, task, options);
         const payload = response.data;
         const errorMessage = readPayloadError(payload);
-        if (errorMessage) return { status: "failed", error: errorMessage, responseResult: payload };
+        if (errorMessage) {
+            settle("failed", errorMessage);
+            return { status: "failed", error: errorMessage, responseResult: payload };
+        }
         const images = findTaskImages(payload);
         const status = imageTaskStatus(payload);
-        if (images?.length && (!status || IMAGE_TASK_SUCCESS.has(status))) return { status: "completed", images, responseResult: payload };
-        if (IMAGE_TASK_FAILED.has(status)) return { status: "failed", error: readTaskFailure(payload) || `图片任务${status === "expired" ? "已过期" : "失败"}`, responseResult: payload };
-        if (IMAGE_TASK_SUCCESS.has(status)) return { status: "failed", error: readTaskFailure(payload) || "图片任务已完成，但没有返回图片", responseResult: payload };
+        if (images?.length && (!status || IMAGE_TASK_SUCCESS.has(status))) {
+            settle("success");
+            return { status: "completed", images, responseResult: payload };
+        }
+        if (IMAGE_TASK_FAILED.has(status)) {
+            const reason = readTaskFailure(payload) || `图片任务${status === "expired" ? "已过期" : "失败"}`;
+            settle("failed", reason);
+            return { status: "failed", error: reason, responseResult: payload };
+        }
+        if (IMAGE_TASK_SUCCESS.has(status)) {
+            const reason = readTaskFailure(payload) || "图片任务已完成，但没有返回图片";
+            settle("failed", reason);
+            return { status: "failed", error: reason, responseResult: payload };
+        }
         return { status: "pending", progress: imageTaskProgress(payload) };
     } catch (error) {
         if (axios.isAxiosError(error) && error.response && !isTransientTaskError(error)) {
-            return { status: "failed", error: readAxiosError(error, "图片任务查询失败"), responseResult: error.response.data };
+            const reason = readAxiosError(error, "图片任务查询失败");
+            settle("failed", reason);
+            return { status: "failed", error: reason, responseResult: error.response.data };
         }
         throw requestError(error, "图片任务查询失败");
     }
@@ -1288,8 +1312,10 @@ export async function createImageGenerationTask(config: AiConfig, prompt: string
             }
             return references.length ? startOpenAiEdit(activeConfig, requestPrompt, references, mask, 1, options) : startOpenAiGeneration(activeConfig, prompt, 1, options);
         }, { hasMask: Boolean(mask) });
+        if (start.mode === "immediate") void settleGenerationCharge(start.chargeRequestId || "", "success");
         return start.mode === "task" ? { ...start, task: { ...start.task, model } } : start;
     } catch (error) {
+        void settleGenerationCharge(chargeRequestIdOf(error), "failed", error instanceof Error ? error.message : undefined);
         throw requestError(error, "请求失败");
     }
 }
