@@ -146,6 +146,7 @@ func Register(router *gin.Engine, deps Deps) {
 		authorized.POST("/storage/videos/import", importHandler.ImportVideo)
 		authorized.POST("/storage/audios/import", importHandler.ImportAudio)
 		authorized.POST("/storage/editable-files/import", fileLogHandler.StoreResources)
+	authorized.POST("/storage/editable-files/import-urls", fileLogHandler.StoreResourcesByURLs)
 
 		// 兑换码：用户用码充点数
 		authorized.POST("/credits/redeem", redeemHandler.Redeem)
@@ -239,3 +240,4 @@ func Register(router *gin.Engine, deps Deps) {
 		admin.DELETE("/users", authHandler.AdminDeleteUser)
 	}
 }
+

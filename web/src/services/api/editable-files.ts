@@ -38,6 +38,17 @@ export async function storeEditableFileResources(logId: string): Promise<Editabl
     return response.data.data.log;
 }
 
+/** 快速创作没有服务端文件任务记录，这里按任务 id + 产物地址直接转存到本站存储。 */
+export async function importEditableFileUrls(taskId: string, kind: EditableFileKind, primaryURL: string, zipURL?: string): Promise<{ primary?: StoredEditableFile; zip?: StoredEditableFile }> {
+    const response = await axios.post<{ code: number; msg?: string; data?: { files?: { primary?: StoredEditableFile; zip?: StoredEditableFile } } }>(
+        "/go-api/storage/editable-files/import-urls",
+        { taskId, kind, primaryUrl: primaryURL, zipUrl: zipURL || "" },
+    );
+    const files = response.data?.data?.files;
+    if (response.data?.code !== 0 || !files) throw new Error(response.data?.msg || "文件转存失败");
+    return files;
+}
+
 export async function downloadEditableFile(config: AiConfig, model: string, fileUrl: string, filename: string, stored?: StoredEditableFile) {
     let downloadUrl: string;
     if (stored?.storageKey) {

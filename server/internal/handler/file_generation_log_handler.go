@@ -103,3 +103,28 @@ func (h *FileGenerationLogHandler) StoreResources(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"log": log})
 }
+
+// StoreResourcesByURLs 直接按产物地址转存（快速创作没有服务端文件任务记录时用）。
+func (h *FileGenerationLogHandler) StoreResourcesByURLs(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	var input struct {
+		TaskID     string `json:"taskId"`
+		Kind       string `json:"kind"`
+		PrimaryURL string `json:"primaryUrl"`
+		ZipURL     string `json:"zipUrl"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil || input.TaskID == "" {
+		response.Abort(c, 400, 400, "无效的文件任务参数")
+		return
+	}
+	files, err := h.service.StoreFileResourcesFromURLs(session.ID, input.TaskID, input.Kind, input.PrimaryURL, input.ZipURL)
+	if err != nil {
+		response.Abort(c, 502, 502, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"files": files})
+}

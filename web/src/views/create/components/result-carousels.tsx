@@ -5,7 +5,7 @@ import { Image } from "antd";
 import { ChevronLeft, ChevronRight, Download, FileStack } from "lucide-react";
 import { motion } from "motion/react";
 
-import type { GeneratedImage, ImageGenerationLogItem, ItemRequestMeta } from "@/types/image-generation";
+import type { GeneratedImage, ImageGenerationLogItem, ItemRequestMeta, LogMediaResult } from "@/types/image-generation";
 import { DotMatrixLoader } from "./dot-matrix-loader";
 
 const TEXT_MUTED = "text-fg-muted";
@@ -36,8 +36,8 @@ function MetaLine({ meta }: { meta?: ItemRequestMeta }) {
     );
 }
 
-export type QuickVideoResult = { id: string; status: "pending" | "success" | "failed"; url?: string; error?: string; meta?: ItemRequestMeta };
-export type QuickFileResult = { id: string; status: "pending" | "success" | "failed"; url?: string; name?: string; error?: string; meta?: ItemRequestMeta };
+export type QuickVideoResult = LogMediaResult;
+export type QuickFileResult = LogMediaResult;
 
 /**
  * 3D 封面流：中间完整展示，两侧 rotateY + 缩放 + 淡出，像退回背景。
@@ -196,12 +196,18 @@ export function ResultCarousel({
     onSave,
     onReference,
     onDownload,
+    onRetry,
+    onCancel,
+    onRefresh,
 }: {
     items: ImageGenerationLogItem[];
     fallbackMeta?: ItemRequestMeta;
     onSave: (image: GeneratedImage) => void;
     onReference: (image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
+    onRetry?: (item: ImageGenerationLogItem) => void;
+    onCancel?: (item: ImageGenerationLogItem) => void;
+    onRefresh?: (item: ImageGenerationLogItem) => void;
 }) {
     const [index, setIndex] = useFollowTail(items.length);
     const active = items[index];
@@ -243,6 +249,24 @@ export function ResultCarousel({
             footer={
                 <div className="flex flex-col items-center gap-1">
                     <MetaLine meta={active?.requestMeta || fallbackMeta} />
+                    {active && (active.status === "failed" || active.status === "waiting" || active.status === "creating") ? (
+                        <div className="flex items-center gap-1">
+                            {active.status === "failed" ? (
+                                <button type="button" onClick={() => onRetry?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                    <span className={TEXT_MUTED}>重试</span>
+                                </button>
+                            ) : (
+                                <>
+                                    <button type="button" onClick={() => onRefresh?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                        <span className={TEXT_MUTED}>刷新</span>
+                                    </button>
+                                    <button type="button" onClick={() => onCancel?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                        <span className={TEXT_MUTED}>取消</span>
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    ) : null}
                     {active?.image ? (
                         <div className="flex items-center gap-1">
                             <button type="button" onClick={() => onSave(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
@@ -263,7 +287,7 @@ export function ResultCarousel({
 }
 
 /** 视频结果。 */
-export function VideoCarousel({ videos, onDownload }: { videos: QuickVideoResult[]; onDownload: (url: string) => void }) {
+export function VideoCarousel({ videos, onDownload, onRetry, onCancel, onRefresh }: { videos: QuickVideoResult[]; onDownload: (url: string) => void; onRetry?: (video: QuickVideoResult) => void; onCancel?: (video: QuickVideoResult) => void; onRefresh?: (video: QuickVideoResult) => void }) {
     const [index, setIndex] = useFollowTail(videos.length);
     const active = videos[index];
     return (
@@ -289,6 +313,24 @@ export function VideoCarousel({ videos, onDownload }: { videos: QuickVideoResult
             footer={
                 <div className="flex flex-col items-center gap-1">
                     <MetaLine meta={active?.meta} />
+                    {active && active.status !== "success" ? (
+                        <div className="flex items-center gap-1">
+                            {active.status === "failed" ? (
+                                <button type="button" onClick={() => onRetry?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                    <span className={TEXT_MUTED}>重试</span>
+                                </button>
+                            ) : (
+                                <>
+                                    <button type="button" onClick={() => onRefresh?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                        <span className={TEXT_MUTED}>刷新</span>
+                                    </button>
+                                    <button type="button" onClick={() => onCancel?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                        <span className={TEXT_MUTED}>取消</span>
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    ) : null}
                     {active?.status === "success" && active.url ? (
                         <div className="flex items-center gap-1">
                             <button type="button" onClick={() => onDownload(active.url!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
@@ -303,7 +345,7 @@ export function VideoCarousel({ videos, onDownload }: { videos: QuickVideoResult
 }
 
 /** PPT/PSD 结果。 */
-export function FileCarousel({ files, onDownload }: { files: QuickFileResult[]; onDownload: (file: QuickFileResult) => void }) {
+export function FileCarousel({ files, onDownload, onDownloadZip, onRetry, onCancel, onRefresh }: { files: QuickFileResult[]; onDownload: (file: QuickFileResult) => void; onDownloadZip?: (file: QuickFileResult) => void; onRetry?: (file: QuickFileResult) => void; onCancel?: (file: QuickFileResult) => void; onRefresh?: (file: QuickFileResult) => void }) {
     const [index, setIndex] = useFollowTail(files.length);
     const active = files[index];
     return (
@@ -338,6 +380,11 @@ export function FileCarousel({ files, onDownload }: { files: QuickFileResult[]; 
                             <button type="button" onClick={() => onDownload(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
                                 <span className={TEXT_MUTED}>下载</span>
                             </button>
+                            {active.zipUrl ? (
+                                <button type="button" onClick={() => onDownloadZip?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                                    <span className={TEXT_MUTED}>下载素材 ZIP</span>
+                                </button>
+                            ) : null}
                         </div>
                     ) : null}
                 </div>

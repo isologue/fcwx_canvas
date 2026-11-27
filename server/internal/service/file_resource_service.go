@@ -193,3 +193,32 @@ func validateFileContent(content []byte, contentType, mimeType string) error {
 	}
 	return nil
 }
+
+// StoreFileResourcesFromURLs 按「任务 id + 类型 + 产物地址」直接转存，
+// 供快速创作这类没有服务端文件任务记录的场景使用；storageKey 由任务 id 派生，重复调用不会重复下载。
+func (s *FileGenerationLogService) StoreFileResourcesFromURLs(userID, taskID, kind, primaryURL, zipURL string) (map[string]any, error) {
+	if strings.TrimSpace(taskID) == "" {
+		return nil, errors.New("缺少任务 ID")
+	}
+	if _, ok := editableFileMimes[kind]; !ok {
+		return nil, errors.New("未知的文件类型")
+	}
+	files := map[string]any{}
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if url := strings.TrimSpace(primaryURL); url != "" {
+			if err := s.storeOneFile(tx, userID, taskID, "primary", url, kind, files); err != nil {
+				return err
+			}
+		}
+		if url := strings.TrimSpace(zipURL); url != "" {
+			if err := s.storeOneFile(tx, userID, taskID, "zip", url, kind, files); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}

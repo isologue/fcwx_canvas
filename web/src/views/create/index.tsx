@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, Check, FolderPlus, History, ListChecks, LoaderCircle, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, ChevronLeft, ChevronRight, FolderPlus, History, ListChecks, LoaderCircle, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -11,15 +11,16 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/a
 import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
-import { buildImageGenerationLog, compactImageLogTraces, finalizeImageLog } from "@/lib/image-generation-log";
+import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, finalizeImageLog, normalizeImageLogItem } from "@/lib/image-generation-log";
 import type { ItemRequestMeta } from "@/types/image-generation";
+import { buildEditableFileImages } from "@/lib/editable-file-references";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
 import { reportAiCall } from "@/services/ai-call-log";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { audioFormatLabel, audioFormatOptions, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
-import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask } from "@/services/api/editable-files";
+import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, importEditableFileUrls, pollEditableFileTask } from "@/services/api/editable-files";
 import type { EditableFileKind } from "@/types/file-generation";
 import { deleteStoredImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { storageFileUrl } from "@/services/storage-url";
@@ -29,6 +30,7 @@ import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionName, selectableModelsByCapability, setActiveUserModelId, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
+import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -85,7 +87,13 @@ const QUALITY_OPTIONS: ParamOption[] = [
     { value: "xhigh", label: "极高" },
     { value: "max", label: "最高" },
 ];
-const VQUALITY_OPTIONS: ParamOption[] = [
+/** OpenAI / SD 兼容视频渠道只有 480p / 720p / 1080p；MiniMax 才有 768p / 2K / 4K。 */
+const VIDEO_QUALITY_OPTIONS_STANDARD: ParamOption[] = [
+    { value: "480", label: "480p" },
+    { value: "720", label: "720p" },
+    { value: "1080", label: "1080p" },
+];
+const VIDEO_QUALITY_OPTIONS_MINIMAX: ParamOption[] = [
     { value: "480", label: "480p" },
     { value: "768", label: "768p" },
     { value: "1080", label: "1080p" },
@@ -177,6 +185,8 @@ export default function QuickCreatePage() {
     const [promptExpanded, setPromptExpanded] = useState(false);
     // 管理员可以临时切到渠道模型（调试具体渠道用），普通用户只能看到用户模型。
     const [channelMode, setChannelMode] = useState({ image: false, video: false, file: false, audio: false });
+    const imageCommand = useWorkbenchAgentStore((state) => state.imageCommand);
+    const videoCommand = useWorkbenchAgentStore((state) => state.videoCommand);
     // 最近一次槽位失败原因：转存失败属于本地问题，不该触发换渠道重试。
     const lastSlotErrorRef = useRef("");
     const [promptAnchorX, setPromptAnchorX] = useState(0);
@@ -233,6 +243,12 @@ export default function QuickCreatePage() {
     const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
     const videoChannel = effectiveConfig.channels.find((channel) => videoModel.startsWith(`${channel.id}::`));
     const videoSupportsWorkflow = Boolean(videoChannel?.supportsWorkflowId) || videoChannel?.apiFormat === "minimax";
+    // OpenAI 协议只认 480p/720p/1080p；MiniMax 才有 768p/2K/4K。
+    // 用户模型（um:）拿不到渠道对象，退回按模型名判断 MiniMax 系（minimax_* / hailuo_* / omni_*）。
+    const isMiniMaxVideo = videoChannel?.apiFormat === "minimax" || /minimax|hailuo|omni/i.test(modelOptionName(effectiveConfig.videoModel || effectiveConfig.model));
+    const videoQualityOptions = isMiniMaxVideo ? VIDEO_QUALITY_OPTIONS_MINIMAX : VIDEO_QUALITY_OPTIONS_STANDARD;
+    const videoQualityDefault = isMiniMaxVideo ? "768" : "720";
+    const videoQualityValue = videoQualityOptions.some((option) => option.value === effectiveConfig.vquality) ? effectiveConfig.vquality || videoQualityDefault : videoQualityDefault;
 
     const setLogState = useCallback((next: GenerationLog[]) => {
         logsRef.current = next;
@@ -245,6 +261,11 @@ export default function QuickCreatePage() {
         },
         [setLogState],
     );
+
+    const persistLog = useCallback((logId: string) => {
+        const latest = logsRef.current.find((entry) => entry.id === logId);
+        if (latest) void logStore.setItem(latest.id, compactImageLogTraces(latest));
+    }, []);
 
     const patchItem = useCallback(
         (logId: string, itemId: string, patch: Partial<ImageGenerationLogItem>) => {
@@ -263,6 +284,10 @@ export default function QuickCreatePage() {
      */
     const mediaLogIdRef = useRef<string | null>(null);
     const mediaLogLoadedRef = useRef<string | null>(null);
+
+    const patchVideoById = (id: string, patch: Partial<QuickVideoResult>) => setVideos((value) => value.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    const patchFileById = (id: string, patch: Partial<QuickFileResult>) => setFiles((value) => value.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    const patchAudioById = (id: string, patch: Partial<LogMediaResult>) => setAudios((value) => value.map((item) => (item.id === id ? { ...item, ...patch } : item)));
 
     const ensureMediaLog = useCallback(
         (text: string, modelValue: string) => {
@@ -465,6 +490,16 @@ export default function QuickCreatePage() {
         if (el) el.scrollTop = el.scrollHeight;
     }, [items.length, activeLogId]);
 
+    // 每条结果一个 AbortController：可以单独取消，也能被全局停止一起中断。
+    const itemAbortsRef = useRef(new Map<string, AbortController>());
+    const itemController = (key: string) => {
+        const controller = new AbortController();
+        itemAbortsRef.current.set(key, controller);
+        return controller;
+    };
+    const releaseItemController = (key: string) => itemAbortsRef.current.delete(key);
+    const cancelItems = (keys: string[]) => keys.forEach((key) => itemAbortsRef.current.get(key)?.abort());
+
     const pollUntilSettled = async (config: AiConfig, task: ImageGenerationTask, signal: AbortSignal) => {
         let state = await pollImageGenerationTask(config, task, { signal });
         while (state.status === "pending") {
@@ -541,7 +576,14 @@ export default function QuickCreatePage() {
         });
     };
 
-    const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], signal: AbortSignal) => {        const startedAt = Date.now();
+    const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], globalSignal: AbortSignal) => {
+        const key = `${logId}:${itemId}`;
+        const controller = itemController(key);
+        const signal = controller.signal;
+        const onGlobalAbort = () => controller.abort();
+        globalSignal.addEventListener("abort", onGlobalAbort, { once: true });
+        if (globalSignal.aborted) controller.abort();
+        const startedAt = Date.now();
         patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
             const start = await createImageGenerationTask(config, text, refs, undefined, { signal });
@@ -550,6 +592,8 @@ export default function QuickCreatePage() {
                 images = start.images;
             } else {
                 patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0 });
+                const waitingLog = logsRef.current.find((entry) => entry.id === logId);
+                if (waitingLog) void logStore.setItem(waitingLog.id, compactImageLogTraces(waitingLog));
                 const state = await pollUntilSettled(config, start.task, signal);
                 if (state.status === "failed") throw new Error(state.error);
                 if (state.status !== "completed") throw new Error("生成任务未完成");
@@ -567,23 +611,85 @@ export default function QuickCreatePage() {
                 bytes: 0,
             };
             patchItem(logId, itemId, { status: "success", image: upstreamImage, error: undefined });
+            persistLog(logId);
             // 转存放后台：成功就把地址换成站内存储，失败只在调用日志里标记，不影响出图。
             void importInBackground({ logId, itemId, raw, text, startedAt, config });
             return true;
         } catch (error) {
             if (signal.aborted) {
                 patchItem(logId, itemId, { status: "failed", error: "已取消生成" });
+                persistLog(logId);
                 return false;
             }
             const message2 = error instanceof Error ? error.message : "生成失败";
             lastSlotErrorRef.current = message2;
             patchItem(logId, itemId, { status: "failed", error: message2 });
             return false;
+        } finally {
+            globalSignal.removeEventListener("abort", onGlobalAbort);
+            releaseItemController(key);
         }
     };
 
-    const generate = async () => {
-        const text = prompt.trim();
+    /** 刷新单个图片结果：用记录里的上游任务再查一次。 */
+    const refreshImageItem = async (logId: string, itemId: string) => {
+        const log = logsRef.current.find((entry) => entry.id === logId);
+        const item = log?.items.find((entry) => entry.id === itemId);
+        if (!log || !item?.task || !canPollImageItem(item)) return;
+        const key = `${logId}:${itemId}`;
+        if (itemAbortsRef.current.has(key)) return;
+        const controller = itemController(key);
+        patchItem(logId, itemId, { status: "waiting" });
+        try {
+            const config: AiConfig = { ...effectiveConfig, ...log.config, model: item.task.model, imageModel: item.task.model, count: "1" };
+            const state = await pollUntilSettled(config, item.task, controller.signal);
+            if (state.status === "completed") {
+                const raw = state.images[0];
+                if (!raw) throw new Error("任务已完成，但没有返回图片");
+                const image: GeneratedImage = { id: raw.id, dataUrl: raw.dataUrl, durationMs: Date.now() - (item.taskCreatedAt || log.createdAt), width: 0, height: 0, bytes: 0 };
+                patchItem(logId, itemId, { status: "success", image, error: undefined });
+                persistLog(logId);
+                void importInBackground({ logId, itemId, raw, text: log.prompt, startedAt: item.taskCreatedAt || log.createdAt, config });
+            } else if (state.status === "failed") {
+                patchItem(logId, itemId, { status: "failed", error: state.error });
+                persistLog(logId);
+            }
+        } catch (error) {
+            if (!controller.signal.aborted) patchItem(logId, itemId, { status: "failed", error: error instanceof Error ? error.message : "刷新失败" });
+        } finally {
+            releaseItemController(key);
+        }
+    };
+
+    /** 取消单条图片生成。 */
+    const cancelImageItem = (logId: string, itemId: string) => cancelItems([`${logId}:${itemId}`]);
+
+    // 刷新/重进页面时，把记录里没跑完的图片任务续上轮询（否则记录会一直停在「生成中」）。
+    const resumedImageItemsRef = useRef(new Set<string>());
+    useEffect(() => {
+        const log = logsRef.current.find((entry) => entry.id === activeLogId);
+        if (!log) return;
+        for (const item of log.items) {
+            if (!item.task || !canPollImageItem(item)) continue;
+            const key = `${log.id}:${item.id}`;
+            if (resumedImageItemsRef.current.has(key) || itemAbortsRef.current.has(key)) continue;
+            resumedImageItemsRef.current.add(key);
+            void refreshImageItem(log.id, item.id);
+        }
+    }, [activeLogId, logs]);
+
+    /** 失败重试：用当前模型和参数重跑这一条。 */
+    const retryImageItem = async (logId: string, itemId: string) => {
+        const log = logsRef.current.find((entry) => entry.id === logId);
+        const item = log?.items.find((entry) => entry.id === itemId);
+        if (!log || !item) return;
+        const retryKey = `${logId}:${itemId}`;
+        if (itemAbortsRef.current.has(retryKey)) return;
+        void runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model, count: "1" }, log.references || [], new AbortController().signal);
+    };
+
+    const generate = async (overrideText?: string) => {
+        const text = (overrideText ?? prompt).trim();
         if (!text) {
             message.error(mode === "file" ? "请先描述你要做的东西" : "请先描述你想要的画面");
             return;
@@ -656,6 +762,8 @@ export default function QuickCreatePage() {
               });
         setLogState(existing ? logsRef.current.map((entry) => (entry.id === log.id ? log : entry)) : [log, ...logsRef.current]);
         setActiveLogId(log.id);
+        // 先落库再生成：中途刷新页面也能从记录里接着恢复。
+        void logStore.setItem(log.id, compactImageLogTraces(log));
         setRunning(true);
         try {
             // 依次尝试候选渠道：任一成功就结束；全失败才提示。
@@ -689,7 +797,7 @@ export default function QuickCreatePage() {
     };
 
     /** 视频模式：单条任务，create → poll → 转存 → 结算点数。 */
-    const generateVideo = async (text: string) => {
+    const generateVideo = async (text: string, retryId?: string) => {
         const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
         if (!modelReady(videoModel)) {
             message.warning("当前没有可用的视频模型");
@@ -698,10 +806,13 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
+        const videoSnapshot = { ...effectiveConfig, vquality: videoQualityValue };
         ensureMediaLog(text, effectiveConfig.videoModel || effectiveConfig.model);
-        const videoId = nanoid();
-        const patchVideo = (patch: Partial<QuickVideoResult>) => setVideos((value) => value.map((item) => (item.id === videoId ? { ...item, ...patch } : item)));
-        setVideos((value) => [...value, { id: videoId, status: "pending", meta: { model: videoModel, resolution: effectiveConfig.vquality, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
+        const videoId = retryId || nanoid();
+        itemAbortsRef.current.set(`media:${videoId}`, controller);
+        const patchVideo = (patch: Partial<QuickVideoResult>) => patchVideoById(videoId, patch);
+        if (retryId) patchVideo({ status: "pending", error: undefined, url: undefined, task: undefined, progress: 0 });
+        else setVideos((value) => [...value, { id: videoId, status: "pending", meta: { model: videoModel, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
         setRunning(true);
         const startedAt = Date.now();
         let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
@@ -710,11 +821,11 @@ export default function QuickCreatePage() {
             setActiveUserModelId(isUserModelValue(videoModel) ? userModelIdOf(videoModel) : "");
             const videoCandidates = isUserModelValue(videoModel) ? await resolveUserModelCandidates(userModelIdOf(videoModel)) : [];
             const videoModels = videoCandidates.length ? videoCandidates.map((item) => item.modelId) : [videoModel];
-            let taskConfig = buildVideoConfig({ ...effectiveConfig, model: videoModels[0] }, videoModels[0]);
+            let taskConfig = buildVideoConfig({ ...videoSnapshot, model: videoModels[0] }, videoModels[0]);
             let lastVideoError = "";
             for (const [attemptIndex, attemptModel] of videoModels.entries()) {
                 try {
-                    taskConfig = buildVideoConfig({ ...effectiveConfig, model: attemptModel }, attemptModel);
+                    taskConfig = buildVideoConfig({ ...videoSnapshot, model: attemptModel }, attemptModel);
                     task = await createVideoGenerationTask(taskConfig, text, references, videoRefs, audioRefs);
                     break;
                 } catch (attemptError) {
@@ -723,6 +834,7 @@ export default function QuickCreatePage() {
                 }
             }
             if (!task) throw new Error(lastVideoError || "视频任务创建失败");
+            patchVideo({ task, resolvedModel: task.model || taskConfig.model });
             let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
             while (state.status === "pending") {
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task!)));
@@ -758,7 +870,7 @@ export default function QuickCreatePage() {
     };
 
     /** PPT/PSD 模式：提交任务 → 轮询 → 拿到文件地址，下载交给服务端代理。 */
-    const generateFile = async (text: string) => {
+    const generateFile = async (text: string, retryId?: string) => {
         const fileModel = effectiveConfig.fileModel || effectiveConfig.model;
         if (!modelReady(fileModel)) {
             message.warning("当前没有可用的文件模型");
@@ -770,9 +882,15 @@ export default function QuickCreatePage() {
             return;
         }
         ensureMediaLog(text, effectiveConfig.fileModel || effectiveConfig.model);
-        const fileId = nanoid();
-        const patchFile = (patch: Partial<QuickFileResult>) => setFiles((value) => value.map((item) => (item.id === fileId ? { ...item, ...patch } : item)));
-        setFiles((value) => [...value, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const fileImages = await buildEditableFileImages(references, effectiveConfig.referenceImageRequestFormat);
+        let usedFileModel = effectiveConfig.fileModel || effectiveConfig.model;
+        const fileId = retryId || nanoid();
+        itemAbortsRef.current.set(`media:${fileId}`, controller);
+        const patchFile = (patch: Partial<QuickFileResult>) => patchFileById(fileId, patch);
+        if (retryId) patchFile({ status: "pending", error: undefined, url: undefined, task: undefined, zipUrl: undefined });
+        else setFiles((value) => [...value, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
         setRunning(true);
         try {
             setActiveUserModelId(isUserModelValue(fileModel) ? userModelIdOf(fileModel) : "");
@@ -782,7 +900,8 @@ export default function QuickCreatePage() {
             let lastFileError = "";
             for (const [attemptIndex, attemptModel] of fileModels.entries()) {
                 try {
-                    task = await createEditableFileTask({ ...effectiveConfig, model: attemptModel }, attemptModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: references.map((item) => item.dataUrl) });
+                    usedFileModel = attemptModel;
+                    task = await createEditableFileTask({ ...effectiveConfig, model: attemptModel }, attemptModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: fileImages });
                     break;
                 } catch (attemptError) {
                     lastFileError = attemptError instanceof Error ? attemptError.message : "文件任务创建失败";
@@ -790,16 +909,31 @@ export default function QuickCreatePage() {
                 }
             }
             if (!task) throw new Error(lastFileError || "文件任务创建失败");
+            patchFile({ task, resolvedModel: usedFileModel });
             let current = task;
             while (current.status === "queued" || current.status === "running") {
                 await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
+                patchFile({ task: current, progress: current.elapsed_seconds });
                 current = await pollEditableFileTask(effectiveConfig, fileModel, current);
             }
             if (current.status === "error") throw new Error(current.error?.message || "文件生成失败");
             const url = current.result?.primary_url;
             if (!url) throw new Error("接口没有返回文件地址");
             const extension = fileKind === "psd" ? "psd" : fileKind === "svg" ? "svg" : "pptx";
-            patchFile({ status: "success", url, name: `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}` });
+            const fileName = `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}`;
+            const zipUrl = current.result?.zip_url;
+            patchFile({ status: "success", url, zipUrl, name: fileName });
+            // 上游链接是一次性的：后台转存到站内存储，失败只记 storageError，不影响出文件。
+            void (async () => {
+                try {
+                    const stored = await importEditableFileUrls(current.id, fileKind, url, zipUrl);
+                    if (stored.primary?.storageKey) patchFile({ url: storageFileUrl(stored.primary.storageKey), storageKey: stored.primary.storageKey });
+                    if (stored.zip?.storageKey) patchFile({ zipUrl: storageFileUrl(stored.zip.storageKey), zipStorageKey: stored.zip.storageKey });
+                } catch (error) {
+                    // 转存失败不影响出文件，站内地址缺失时下载仍走上游链接。
+                    console.warn("[file-import]", error);
+                }
+            })();
         } catch (error) {
             patchFile({ status: "failed", error: error instanceof Error ? error.message : "文件生成失败" });
         } finally {
@@ -809,7 +943,7 @@ export default function QuickCreatePage() {
     };
 
     /** 音频模式：一次请求直接返回音频文件，按候选渠道重试，失败才报错。 */
-    const generateAudio = async (text: string) => {
+    const generateAudio = async (text: string, retryId?: string) => {
         const audioModel = effectiveConfig.audioModel;
         if (!modelReady(audioModel)) {
             message.warning("当前没有可用的音频模型");
@@ -819,8 +953,10 @@ export default function QuickCreatePage() {
         const controller = new AbortController();
         abortRef.current = controller;
         ensureMediaLog(text, audioModel);
-        const audioId = nanoid();
-        const patchAudio = (patch: Partial<(typeof audios)[number]>) => setAudios((value) => value.map((item) => (item.id === audioId ? { ...item, ...patch } : item)));
+        const audioId = retryId || nanoid();
+        itemAbortsRef.current.set(`media:${audioId}`, controller);
+        const patchAudio = (patch: Partial<LogMediaResult>) => patchAudioById(audioId, patch);
+        if (retryId) patchAudio({ status: "pending", error: undefined, url: undefined });
         const format = effectiveConfig.audioFormat || "mp3";
         setAudios((value) => [
             ...value,
@@ -864,10 +1000,124 @@ export default function QuickCreatePage() {
         }
     };
 
+    // 记录里没跑完的视频 / 文件任务：进页面时续上轮询，否则刷新后记录会永久停在「生成中」。
+    const resumedMediaRef = useRef(new Set<string>());
+
+    const resumeVideoTask = async (video: QuickVideoResult) => {
+        const key = `video:${video.id}`;
+        const task = video.task as Awaited<ReturnType<typeof createVideoGenerationTask>> | undefined;
+        const resolvedModel = video.resolvedModel;
+        if (!task || !resolvedModel || resumedMediaRef.current.has(key)) return;
+        resumedMediaRef.current.add(key);
+        const config = buildVideoConfig({ ...effectiveConfig, model: resolvedModel, vquality: video.meta?.resolution || videoQualityValue }, resolvedModel);
+        try {
+            let state = await pollVideoGenerationTask(config, task);
+            while (state.status === "pending") {
+                await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task)));
+                state = await pollVideoGenerationTask(config, task);
+            }
+            if (state.status !== "completed") throw new Error(state.error || "视频任务未完成");
+            const stored = await storeGeneratedVideo(state.result, video.meta?.model || "");
+            patchVideoById(video.id, { status: "success", url: stored.url, error: undefined });
+        } catch (error) {
+            patchVideoById(video.id, { status: "failed", error: error instanceof Error ? error.message : "视频任务恢复失败" });
+        }
+    };
+
+    const resumeFileTask = async (file: QuickFileResult) => {
+        const key = `file:${file.id}`;
+        const task = file.task as Awaited<ReturnType<typeof createEditableFileTask>> | undefined;
+        const resolvedModel = file.resolvedModel;
+        if (!task || !resolvedModel || resumedMediaRef.current.has(key)) return;
+        resumedMediaRef.current.add(key);
+        try {
+            let current = await pollEditableFileTask(effectiveConfig, resolvedModel, task);
+            while (current.status === "queued" || current.status === "running") {
+                await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
+                patchFileById(file.id, { task: current, progress: current.elapsed_seconds });
+                current = await pollEditableFileTask(effectiveConfig, resolvedModel, current);
+            }
+            if (current.status === "error") throw new Error(current.error?.message || "文件生成失败");
+            const url = current.result?.primary_url;
+            if (!url) throw new Error("接口没有返回文件地址");
+            const extension = task.kind === "psd" ? "psd" : task.kind === "svg" ? "svg" : "pptx";
+            const zipUrl = current.result?.zip_url;
+            patchFileById(file.id, { status: "success", url, zipUrl, name: file.name || `文件.${extension}`, error: undefined });
+            const stored = await importEditableFileUrls(current.id, task.kind, url, zipUrl).catch(() => null);
+            if (stored?.primary?.storageKey) patchFileById(file.id, { storageKey: stored.primary.storageKey, url: storageFileUrl(stored.primary.storageKey) });
+            if (stored?.zip?.storageKey) patchFileById(file.id, { zipStorageKey: stored.zip.storageKey, zipUrl: storageFileUrl(stored.zip.storageKey) });
+        } catch (error) {
+            patchFileById(file.id, { status: "failed", error: error instanceof Error ? error.message : "文件任务恢复失败" });
+        }
+    };
+
+    useEffect(() => {
+        if (!activeLogId) return;
+        videos.filter((video) => video.status === "pending" && video.task).forEach((video) => void resumeVideoTask(video));
+        files.filter((file) => file.status === "pending" && file.task).forEach((file) => void resumeFileTask(file));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeLogId, videos, files]);
+
+    /** 取消单条视频/文件/音频任务。 */
+    const cancelMediaItem = (id: string) => cancelItems([`media:${id}`]);
+
+    /** 刷新单条视频/文件任务状态（续一次轮询）。 */
+    const refreshMediaItem = (id: string) => {
+        const video = videos.find((item) => item.id === id);
+        if (video?.task) {
+            resumedMediaRef.current.delete(`video:${id}`);
+            void resumeVideoTask(video);
+            return;
+        }
+        const file = files.find((item) => item.id === id);
+        if (file?.task) {
+            resumedMediaRef.current.delete(`file:${id}`);
+            void resumeFileTask(file);
+        }
+    };
     const stop = () => {
         abortRef.current?.abort();
         abortRef.current = null;
+        itemAbortsRef.current.forEach((controller) => controller.abort());
     };
+
+    /*
+     * Agent 入口：工具会把模式、提示词和是否自动生成通过 store 发过来，这里消费一次。
+     * 生成结束后把成功/失败数回写到 Agent 任务，供 generation_get_status 查询。
+     */
+    const agentConsumedRef = useRef<{ image: number; video: number }>({ image: 0, video: 0 });
+    useEffect(() => {
+        const store = useWorkbenchAgentStore.getState();
+        const runAgent = async (kind: "image" | "video", command: { nonce: number; taskId?: string; prompt?: string; run: boolean }) => {
+            const text = command.prompt?.trim() || "";
+            if (command.taskId) store.updateTask(command.taskId, { status: "running" });
+            try {
+                if (kind === "image") await generate(text);
+                else await generateVideo(text);
+                const log = logsRef.current.find((entry) => entry.prompt === text);
+                const successCount = log?.successCount || 0;
+                const failCount = log?.failCount || 0;
+                if (command.taskId) store.updateTask(command.taskId, { status: successCount > 0 ? "succeeded" : "failed", successCount, failCount });
+            } catch (error) {
+                if (command.taskId) store.updateTask(command.taskId, { status: "failed", error: error instanceof Error ? error.message : "生成失败" });
+            }
+        };
+        if (imageCommand && agentConsumedRef.current.image !== imageCommand.nonce) {
+            agentConsumedRef.current.image = imageCommand.nonce;
+            setMode("image");
+            if (imageCommand.prompt) setPrompt(imageCommand.prompt);
+            store.clearImageCommand();
+            if (imageCommand.run && imageCommand.prompt) void runAgent("image", imageCommand);
+        }
+        if (videoCommand && agentConsumedRef.current.video !== videoCommand.nonce) {
+            agentConsumedRef.current.video = videoCommand.nonce;
+            setMode("video");
+            if (videoCommand.prompt) setPrompt(videoCommand.prompt);
+            store.clearVideoCommand();
+            if (videoCommand.run && videoCommand.prompt) void runAgent("video", videoCommand);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [imageCommand, videoCommand]);
 
     const reset = () => {
         setActiveLogId(null);
@@ -960,6 +1210,16 @@ export default function QuickCreatePage() {
             }
         }
     };
+
+    /** 调整参考图顺序：提示词里的「图1/图2」按数组顺序走，所以顺序即编号。 */
+    const moveReference = (index: number, delta: number) =>
+        setReferences((value) => {
+            const next = [...value];
+            const target = index + delta;
+            if (target < 0 || target >= next.length) return value;
+            [next[index], next[target]] = [next[target], next[index]];
+            return next;
+        });
 
     const insertPickedAsset = async (payload: InsertAssetPayload) => {
         setAssetPickerOpen(false);
@@ -1075,7 +1335,13 @@ export default function QuickCreatePage() {
                     <div className="mx-auto flex min-h-full max-w-5xl flex-col justify-end">
                         {mode === "video" ? (
                             videos.length ? (
-                                <VideoCarousel videos={videos} onDownload={(url) => saveAs(url, `quick-video-${Date.now()}.mp4`)} />
+                                <VideoCarousel
+                                    videos={videos}
+                                    onDownload={(url) => saveAs(url, `quick-video-${Date.now()}.mp4`)}
+                                    onRetry={(video) => void generateVideo(activeLog?.prompt || prompt, video.id)}
+                                    onCancel={(video) => cancelMediaItem(video.id)}
+                                    onRefresh={(video) => refreshMediaItem(video.id)}
+                                />
                             ) : (
                                 <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
                                     <div className="text-sm text-fg-muted">描述你想要的画面，按 Enter 生成视频</div>
@@ -1087,9 +1353,25 @@ export default function QuickCreatePage() {
                                 <FileCarousel
                                     files={files}
                                     onDownload={(file) =>
-                                        void downloadEditableFile(effectiveConfig, effectiveConfig.fileModel || effectiveConfig.model, file.url || "", file.name || "file").catch((error) =>
-                                            message.error(error instanceof Error ? error.message : "文件下载失败"),
-                                        )
+                                        void downloadEditableFile(
+                                            effectiveConfig,
+                                            effectiveConfig.fileModel || effectiveConfig.model,
+                                            file.url || "",
+                                            file.name || "file",
+                                            file.storageKey ? { storageKey: file.storageKey, mimeType: "", bytes: 0 } : undefined,
+                                        ).catch((error) => message.error(error instanceof Error ? error.message : "文件下载失败"))
+                                    }
+                                    onRetry={(file) => void generateFile(activeLog?.prompt || prompt, file.id)}
+                                    onCancel={(file) => cancelMediaItem(file.id)}
+                                    onRefresh={(file) => refreshMediaItem(file.id)}
+                                    onDownloadZip={(file) =>
+                                        void downloadEditableFile(
+                                            effectiveConfig,
+                                            effectiveConfig.fileModel || effectiveConfig.model,
+                                            file.zipUrl || "",
+                                            `${(file.name || "file").replace(/\.[^.]+$/, "")}-素材.zip`,
+                                            file.zipStorageKey ? { storageKey: file.zipStorageKey, mimeType: "application/zip", bytes: 0 } : undefined,
+                                        ).catch((error) => message.error(error instanceof Error ? error.message : "素材包下载失败"))
                                     }
                                 />
                             ) : (
@@ -1107,11 +1389,21 @@ export default function QuickCreatePage() {
                                                 <span className="truncate text-xs text-fg-faint">
                                                     {audio.meta ? [audio.meta.model ? modelOptionName(audio.meta.model) : "", audio.meta.quality, audio.meta.kind ? audioFormatLabel(audio.meta.kind) : ""].filter(Boolean).join(" · ") : ""}
                                                 </span>
-                                                {audio.status === "success" ? (
-                                                    <button type="button" onClick={() => saveAs(audio.url!, audio.name || "audio.mp3")} className="shrink-0 rounded px-1.5 py-1 transition hover:bg-surface-hover">
-                                                        <span className={TEXT_MUTED}>下载</span>
-                                                    </button>
-                                                ) : null}
+                                                <div className="flex shrink-0 items-center gap-1">
+                                                    {audio.status === "failed" ? (
+                                                        <button type="button" onClick={() => void generateAudio(activeLog?.prompt || prompt, audio.id)} className="rounded px-1.5 py-1 transition hover:bg-surface-hover">
+                                                            <span className={TEXT_MUTED}>重试</span>
+                                                        </button>
+                                                    ) : audio.status === "pending" ? (
+                                                        <button type="button" onClick={() => cancelMediaItem(audio.id)} className="rounded px-1.5 py-1 transition hover:bg-surface-hover">
+                                                            <span className={TEXT_MUTED}>取消</span>
+                                                        </button>
+                                                    ) : (
+                                                        <button type="button" onClick={() => saveAs(audio.url!, audio.name || "audio.mp3")} className="rounded px-1.5 py-1 transition hover:bg-surface-hover">
+                                                            <span className={TEXT_MUTED}>下载</span>
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </div>
                                             {audio.status === "success" && audio.url ? (
                                                 <audio src={audio.url} controls className="w-full" />
@@ -1143,6 +1435,9 @@ export default function QuickCreatePage() {
                                 onSave={saveToAssets}
                                 onReference={reuseAsReference}
                                 onDownload={(image, index) => saveAs(image.dataUrl, `quick-${index + 1}.png`)}
+                                onRetry={(item) => activeLogId && void retryImageItem(activeLogId, item.id)}
+                                onCancel={(item) => activeLogId && cancelImageItem(activeLogId, item.id)}
+                                onRefresh={(item) => activeLogId && void refreshImageItem(activeLogId, item.id)}
                             />
                         ) : (
                             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
@@ -1179,7 +1474,7 @@ export default function QuickCreatePage() {
                     <div className="mx-auto max-w-4xl">
                         {references.length || videoRefs.length || audioRefs.length ? (
                             <div className="mb-2 flex flex-wrap gap-2">
-                                {references.map((reference) => (
+                                {references.map((reference, index) => (
                                     <div key={reference.id} className="group relative size-16 overflow-hidden rounded-lg border border-line bg-subtle">
                                         <Image
                                             src={reference.dataUrl}
@@ -1188,6 +1483,28 @@ export default function QuickCreatePage() {
                                             rootClassName="!size-full"
                                             preview={{ mask: null }}
                                         />
+                                        {/* 编号与提示词里的「图1 / 图2」对应，顺序可调。 */}
+                                        <span className="pointer-events-none absolute left-0.5 top-0.5 rounded bg-black/55 px-1 text-[10px] text-white">图{index + 1}</span>
+                                        <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-black/45 py-0.5 opacity-0 transition group-hover:opacity-100">
+                                            <button
+                                                type="button"
+                                                disabled={index === 0}
+                                                onClick={() => moveReference(index, -1)}
+                                                className="rounded p-0.5 text-white disabled:opacity-30"
+                                                aria-label={`前移参考图${index + 1}`}
+                                            >
+                                                <ChevronLeft className="size-3" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={index === references.length - 1}
+                                                onClick={() => moveReference(index, 1)}
+                                                className="rounded p-0.5 text-white disabled:opacity-30"
+                                                aria-label={`后移参考图${index + 1}`}
+                                            >
+                                                <ChevronRight className="size-3" />
+                                            </button>
+                                        </div>
                                         <button
                                             type="button"
                                             onClick={() => setReferences((value) => value.filter((entry) => entry.id !== reference.id))}
@@ -1295,7 +1612,7 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.video}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, video: next }))}
                                         />
-                                        <SliderPill ariaLabel="清晰度" options={VQUALITY_OPTIONS} value={effectiveConfig.vquality || "720"} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
+                                        <SliderPill ariaLabel="清晰度" options={videoQualityOptions} value={videoQualityValue} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
                                         <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
                                         {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />

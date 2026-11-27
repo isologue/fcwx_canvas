@@ -65,6 +65,17 @@ export type LogMediaResult = {
     name?: string;
     error?: string;
     meta?: ItemRequestMeta;
+    /** 站内存储 key（文件转存成功后填）。 */
+    storageKey?: string;
+    /** 文件任务的素材包地址与站内 key。 */
+    zipUrl?: string;
+    zipStorageKey?: string;
+    /** 实际调用到的渠道模型（`channelId::modelName`），续轮询时用。 */
+    resolvedModel?: string;
+    /** 未完成的上游任务，用于刷新后继续轮询。 */
+    task?: unknown;
+    progress?: number;
+    phase?: string;
 };
 
 export type GenerationLog = {
