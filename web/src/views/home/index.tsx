@@ -102,11 +102,7 @@ export default function IndexPage() {
                                         )}
                                         style={{ flexBasis: 0, flexGrow: active ? (items.length <= 2 ? 2 : 4) : 1 }}
                                     >
-                                        {item.mediaType === "video" ? (
-                                            <ShowcaseVideo src={item.imageUrl} active={active} className={cn("size-full object-cover transition duration-700", active ? "scale-100" : "scale-105")} />
-                                        ) : (
-                                            <PromptCover src={item.imageUrl} alt={item.title} className={cn("size-full object-cover transition duration-700", active ? "scale-100" : "scale-105")} />
-                                        )}
+                                        <ShowcaseMedia item={item} active={active} />
                                         {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-10 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
                                         <div className={cn("pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent transition duration-500", active ? "opacity-100" : "opacity-0")} />
                                         <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 p-4 text-white transition duration-500", active ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0")}>
@@ -173,6 +169,24 @@ export default function IndexPage() {
     );
 }
 
+/**
+ * 手风琴卡片媒体：收起时裁切填满，展开时按原始比例完整显示，
+ * 空出来的地方用同一张图放大模糊做背景，避免出现难看的黑边。
+ */
+function ShowcaseMedia({ item, active }: { item: GalleryItem; active: boolean }) {
+    if (item.mediaType === "video") {
+        return <ShowcaseVideo src={item.imageUrl} active={active} className={cn("size-full transition duration-700", active ? "object-contain" : "scale-105 object-cover")} />;
+    }
+    if (!active) {
+        return <PromptCover src={item.imageUrl} alt={item.title} className="size-full scale-105 object-cover transition duration-700" />;
+    }
+    return (
+        <div className="relative size-full overflow-hidden bg-black/5">
+            <PromptCover src={item.imageUrl} alt="" className="absolute inset-0 size-full scale-110 object-cover opacity-60 blur-2xl" />
+            <PromptCover src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" />
+        </div>
+    );
+}
 /** 手风琴里的视频：展开时才播放，其他保持首帧，避免同时解码多个视频。 */
 function ShowcaseVideo({ src, active, className }: { src: string; active: boolean; className?: string }) {
     const ref = useRef<HTMLVideoElement>(null);
