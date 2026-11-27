@@ -16,11 +16,15 @@ type Props = {
     onClose: () => void;
     multiSelectMax?: number;
     onInsertMany?: (payloads: InsertAssetPayload[]) => void;
+    /** 多选时允许的类型，默认只允许图片。 */
+    multiSelectKinds?: Array<"image" | "video" | "audio" | "text" | "group">;
+    /** 多选确认按钮文案，默认「确认替换」。 */
+    confirmLabel?: string;
 };
 
 const KIND_LABEL: Record<string, string> = { image: "图片", video: "视频", audio: "音频", text: "文本", group: "组", file: "文件" };
 
-export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onInsertMany }: Props) {
+export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onInsertMany, multiSelectKinds = ["image"], confirmLabel = "确认替换" }: Props) {
     const [assetPayloads, setAssetPayloads] = useState<InsertAssetPayload[]>([]);
     const [localPayloads, setLocalPayloads] = useState<Extract<InsertAssetPayload, { kind: "image" }>[]>([]);
     const [uploading, setUploading] = useState(false);
@@ -70,15 +74,15 @@ export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onIn
 
     return (
         <Modal
-            title={multiSelect ? `选择参考图（${selectedPayloads.length}/${multiSelectMax}）` : "从我的资产选择"}
+            title={multiSelect ? `选择资产（${selectedPayloads.length}/${multiSelectMax}）` : "从我的资产选择"}
             open={open}
             onCancel={onClose}
             footer={
                 multiSelect ? (
                     <div className="flex items-center justify-between">
-                        <span className="text-xs text-fg-muted">需选择 {multiSelectMax} 张图片</span>
-                        <Button type="primary" disabled={selectedPayloads.length !== multiSelectMax} onClick={confirmMany}>
-                            确认替换
+                        <span className="text-xs text-fg-muted">已选 {selectedPayloads.length} / {multiSelectMax}</span>
+                        <Button type="primary" disabled={!selectedPayloads.length} onClick={confirmMany}>
+                            {confirmLabel}
                         </Button>
                     </div>
                 ) : null
@@ -109,7 +113,7 @@ export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onIn
                 </div>
             ) : null}
 
-            <MyAssetsTab onInsert={onInsert} selectionLimit={multiSelect ? multiSelectMax : undefined} externalSelectedCount={localPayloads.length} onSelectionChange={setAssetPayloads} onUpload={() => fileInputRef.current?.click()} uploading={uploading} />
+            <MyAssetsTab onInsert={onInsert} selectionLimit={multiSelect ? multiSelectMax : undefined} selectionKinds={multiSelectKinds} externalSelectedCount={localPayloads.length} onSelectionChange={setAssetPayloads} onUpload={() => fileInputRef.current?.click()} uploading={uploading} />
             <input ref={fileInputRef} type="file" accept="image/*" multiple={multiSelect} className="hidden" onChange={(event) => void handleLocalUpload(event.target.files)} />
         </Modal>
     );
@@ -186,9 +190,11 @@ function MyAssetsTab({
     onSelectionChange,
     onUpload,
     uploading,
+    selectionKinds = ["image"],
 }: {
     onInsert: (payload: InsertAssetPayload) => void;
     selectionLimit?: number;
+    selectionKinds?: string[];
     externalSelectedCount?: number;
     onSelectionChange?: (payloads: InsertAssetPayload[]) => void;
     onUpload: () => void;
@@ -196,7 +202,8 @@ function MyAssetsTab({
 }) {
     const assets = useAssetStore((state) => state.assets);
     const [keyword, setKeyword] = useState("");
-    const [kindFilter, setKindFilter] = useState(selectionLimit ? "image" : "all");
+    // 多选时默认只看允许的类型；允许图片+视频时还是要显示全部，不然视频被筛掉。
+    const [kindFilter, setKindFilter] = useState(selectionLimit && selectionKinds.length === 1 && selectionKinds[0] === "image" ? "image" : "all");
     const [page, setPage] = useState(1);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const isMultiSelect = Boolean(selectionLimit);
@@ -235,7 +242,7 @@ function MyAssetsTab({
             onInsert(toPayload(asset));
             return;
         }
-        if (asset.kind !== "image") return;
+        if (!selectionKinds.includes(asset.kind)) return;
         setSelectedIds((current) => {
             const next = new Set(current);
             if (next.has(asset.id)) next.delete(asset.id);
@@ -285,7 +292,7 @@ function MyAssetsTab({
                     <div className="columns-2 gap-3 sm:columns-3 lg:columns-4 xl:columns-5">
                         {visible.map((asset) => {
                             const selected = selectedIds.has(asset.id);
-                            const disabled = isMultiSelect && (asset.kind !== "image" || (selectedIds.size + externalSelectedCount >= (selectionLimit || 0) && !selected));
+                            const disabled = isMultiSelect && (!selectionKinds.includes(asset.kind) || (selectedIds.size + externalSelectedCount >= (selectionLimit || 0) && !selected));
                             return (
                                 <div key={asset.id} className="mb-3 break-inside-avoid">
                                     <PickerCard

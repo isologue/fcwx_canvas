@@ -99,35 +99,81 @@ export default function AdminShowcasePage() {
         }
     };
 
-    // 从「我的资产」选一张图片或视频：已上传过的直接用它的 key，没上传的先传一次。
-    const handleInsertAsset = async (payload: InsertAssetPayload) => {
-        if (payload.kind !== "image" && payload.kind !== "video") {
+    /*
+     * 批量创建作品：资产可能还没进服务端（本地 dataUrl / blob），先逐个上传再建作品。
+     * 单条「添加作品」和批量选择都走这里，避免两套逻辑。
+     */
+    const createShowcaseItems = async (payloads: InsertAssetPayload[]) => {
+        let created = 0;
+        for (const payload of payloads) {
+            if (payload.kind !== "image" && payload.kind !== "video") continue;
+            const isVideo = payload.kind === "video";
+            let publicUrl = "";
+            if (payload.storageKey) {
+                publicUrl = `/go-api/showcase/images/${payload.storageKey}`;
+            } else {
+                const source = isVideo ? payload.url : payload.dataUrl;
+                const blob = await fetch(source).then((res) => res.blob());
+                const key = `showcase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                await uploadResourceFile(key, blob, { title: payload.title, source: "showcase" }, undefined);
+                publicUrl = `/go-api/showcase/images/${key}`;
+            }
+            await saveShowcase({
+                title: payload.title || "未命名作品",
+                description: "",
+                imageUrl: publicUrl,
+                mediaType: payload.kind,
+                tags: [],
+                sortOrder: items.length + created,
+                enabled: true,
+            });
+            created += 1;
+        }
+        return created;
+    };
+
+    const handleInsertAssets = async (payloads: InsertAssetPayload[]) => {
+        setAssetOpen(false);
+        const batches = payloads.filter((payload) => payload.kind === "image" || payload.kind === "video");
+        if (!batches.length) {
             message.warning("作品展示只支持图片和视频，其他资产请先在画布或生成页保存成图片");
             return;
         }
         try {
-            const isVideo = payload.kind === "video";
-            if (payload.storageKey) {
-                setImageUrl(`/go-api/showcase/images/${payload.storageKey}`);
-                setImagePreview(isVideo ? payload.url : payload.dataUrl);
-                setMediaType(payload.kind);
-                setAssetOpen(false);
-                return;
-            }
-            // 本地资产还没进服务端，先上传一份才能被访客看到。
-            const source = isVideo ? payload.url : payload.dataUrl;
-            const blob = await fetch(source).then((res) => res.blob());
-            const key = `showcase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-            await uploadResourceFile(key, blob, { title: payload.title, source: "showcase" }, undefined);
-            setImageUrl(`/go-api/showcase/images/${key}`);
-            setImagePreview(source);
-            setMediaType(payload.kind);
-            setAssetOpen(false);
+            const created = await createShowcaseItems(batches);
+            message.success(`已添加 ${created} 个作品${batches.length > created ? `（跳过 ${batches.length - created} 个不支持的资产）` : ""}`);
+            await load();
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "使用该资产失败");
+            message.error(error instanceof Error ? error.message : "添加作品失败");
         }
     };
-
+    // 批量上传：每个文件上传后直接建一条作品，标题默认用文件名。
+    const uploadBatch: UploadProps["customRequest"] = async ({ file, onSuccess, onError }) => {
+        setUploading(true);
+        try {
+            const blob = file as File;
+            const key = `showcase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            await uploadResourceFile(key, blob, { title: blob.name, source: "showcase" }, undefined);
+            await saveShowcase({
+                title: blob.name.replace(/\.[^.]+$/, "") || "未命名作品",
+                description: "",
+                imageUrl: `/go-api/showcase/images/${key}`,
+                mediaType: blob.type.startsWith("video/") ? "video" : "image",
+                tags: [],
+                sortOrder: items.length,
+                enabled: true,
+            });
+            message.success(`已添加「${blob.name}」`);
+            await load();
+            onSuccess?.(key);
+        } catch (error) {
+            const err = error instanceof Error ? error : new Error("上传失败");
+            message.error(err.message);
+            onError?.(err);
+        } finally {
+            setUploading(false);
+        }
+    };
     const uploadImage: UploadProps["customRequest"] = async ({ file, onSuccess, onError }) => {
         setUploading(true);
         try {
@@ -221,9 +267,16 @@ export default function AdminShowcasePage() {
                         <h1 className="text-lg font-semibold text-fg">作品展示</h1>
                         <p className="mt-1 text-sm text-fg-muted">这里配置的内容会出现在网站首页。顺序与启用状态即时生效，未配置时首页回落到提示词库。</p>
                     </div>
-                    <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openItem()}>
-                        添加作品
-                    </Button>
+                    <div className="flex items-center gap-2">
+                        <Upload accept="image/*,video/*" multiple showUploadList={false} customRequest={uploadBatch}>
+                            <Button icon={<ImagePlus className="size-4" />} loading={uploading}>
+                                批量上传
+                            </Button>
+                        </Upload>
+                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openItem()}>
+                            添加作品
+                        </Button>
+                    </div>
                 </div>
 
                 {/* 站点 Logo：只在管理员可见，保存后侧边栏与首页都会用。 */}
@@ -252,14 +305,14 @@ export default function AdminShowcasePage() {
                 </div>
 
                 {items.length ? (
-                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                    <div className="columns-2 gap-4 sm:columns-3 lg:columns-4 [&>*]:mb-4">
                         {items.map((item, index) => (
-                            <div key={item.id} className="overflow-hidden rounded-xl border border-line bg-surface">
-                                <div className="relative aspect-[4/3] bg-subtle">
+                            <div key={item.id} className="break-inside-avoid overflow-hidden rounded-xl border border-line bg-surface">
+                                <div className="relative bg-subtle">
                                     {item.mediaType === "video" ? (
-                                        <video src={item.imageUrl} muted loop playsInline preload="metadata" className="h-full w-full object-cover" />
+                                        <video src={item.imageUrl} muted loop playsInline preload="metadata" className="block h-auto w-full" />
                                     ) : (
-                                        <PromptCover src={item.imageUrl} alt={item.title} className="h-full w-full object-cover" />
+                                        <PromptCover src={item.imageUrl} alt={item.title} className="block h-auto w-full" />
                                     )}
                                     {item.mediaType === "video" ? <span className="absolute bottom-2 right-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">视频</span> : null}
                                     {!item.enabled ? (
@@ -354,7 +407,14 @@ export default function AdminShowcasePage() {
                 </Form>
             </Modal>
 
-            <AssetPickerModal open={assetOpen} onClose={() => setAssetOpen(false)} onInsert={(payload) => void handleInsertAsset(payload)} />
+            <AssetPickerModal
+                open={assetOpen}
+                onClose={() => setAssetOpen(false)}
+                onInsert={(payload) => void handleInsertAssets([payload])}
+                multiSelectMax={20}
+                multiSelectKinds={["image", "video"]}
+                confirmLabel="添加为作品"
+            />
 
             </main>
         </AdminRequired>
