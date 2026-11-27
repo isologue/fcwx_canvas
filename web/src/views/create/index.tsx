@@ -213,6 +213,56 @@ export default function QuickCreatePage() {
         [patchLog],
     );
 
+    /*
+     * 补转存：记录里的图如果只有上游临时地址、没有 storageKey（比如转存还没跑完就刷新了），
+     * 打开这条记录时静默补一次，成功后把地址换成站内存储。同一条记录在一次会话里只补一次。
+     */
+    const repairingRef = useRef(new Set<string>());
+    const repairedRef = useRef(new Set<string>());
+    const repairLogImages = useCallback(
+        (log: GenerationLog) => {
+            for (const item of log.items) {
+                const image = item.image;
+                if (!image || image.storageKey) continue;
+                if (!/^https?:\/\//i.test(image.dataUrl || "")) continue;
+                const key = `${log.id}:${item.id}`;
+                if (repairingRef.current.has(key) || repairedRef.current.has(key)) continue;
+                repairingRef.current.add(key);
+                void uploadImage(image.dataUrl, {
+                    title: (log.prompt || "").slice(0, 80),
+                    source: "generated",
+                    // 自己定 key，重复补转存不会产生多份文件。
+                    storageKey: `image:${nanoid()}`,
+                    metadata: { logId: log.id, itemId: item.id, repaired: true },
+                })
+                    .then((stored) => {
+                        repairedRef.current.add(key);
+                        patchItem(log.id, item.id, {
+                            image: { ...image, dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType },
+                            importError: undefined,
+                        });
+                    })
+                    .catch((error) => {
+                        repairedRef.current.add(key);
+                        patchItem(log.id, item.id, { importError: error instanceof Error ? error.message : "补转存失败" });
+                    })
+                    .finally(() => {
+                        repairingRef.current.delete(key);
+                        const latest = logsRef.current.find((entry) => entry.id === log.id);
+                        if (latest) void logStore.setItem(latest.id, compactImageLogTraces(latest));
+                    });
+            }
+        },
+        [patchItem],
+    );
+
+    // 打开（或切回）某条记录时补一次。
+    useEffect(() => {
+        if (!activeLogId) return;
+        const log = logsRef.current.find((entry) => entry.id === activeLogId);
+        if (log) repairLogImages(log);
+    }, [activeLogId, repairLogImages]);
+
     // 用户模型分组：进入页面拉一次，图片模型选择器按分组展示。
     useEffect(() => {
         void useUserModelStore.getState().load();

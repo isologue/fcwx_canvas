@@ -4,7 +4,7 @@ import axios from "axios";
 
 import { useUploadStore, type UploadKind } from "@/stores/use-upload-store";
 
-export type ResourceUploadOptions = { title?: string; source?: string; metadata?: Record<string, unknown>; showProgress?: boolean };
+export type ResourceUploadOptions = { title?: string; source?: string; metadata?: Record<string, unknown>; showProgress?: boolean; /** 指定存储键（补转存用，保证重复执行不会产生多份文件）。 */ storageKey?: string };
 
 const kindNames: Record<UploadKind, string> = { image: "图片", video: "视频", audio: "音频", file: "文件" };
 

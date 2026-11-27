@@ -34,10 +34,11 @@ func (h *ImportHandler) importMedia(c *gin.Context, kind string) {
 		return
 	}
 	var input struct {
-		URL      string         `json:"url"`
-		Title    string         `json:"title"`
-		Source   string         `json:"source"`
-		Metadata map[string]any `json:"metadata"`
+		URL        string         `json:"url"`
+		Title      string         `json:"title"`
+		Source     string         `json:"source"`
+		Metadata   map[string]any `json:"metadata"`
+		StorageKey string         `json:"storageKey"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		response.Abort(c, 400, 400, "请求格式错误")
@@ -48,8 +49,9 @@ func (h *ImportHandler) importMedia(c *gin.Context, kind string) {
 		URL:      input.URL,
 		Title:    input.Title,
 		Source:   input.Source,
-		Metadata: input.Metadata,
-		Kind:     kind,
+		Metadata:   input.Metadata,
+		Kind:       kind,
+		StorageKey: input.StorageKey,
 	})
 	if err != nil {
 		// 下载失败要保留原始状态码，前端据此区分「地址不对」和「上游挂了」。

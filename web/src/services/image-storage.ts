@@ -63,7 +63,7 @@ async function importImageFromServer(url: string, options?: ResourceUploadOption
     const response = await fetch("/go-api/storage/images/import", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url, title: options?.title, source: options?.source, metadata: options?.metadata }),
+        body: JSON.stringify({ url, title: options?.title, source: options?.source, metadata: options?.metadata, storageKey: options?.storageKey }),
     });
     const payload = (await response.json().catch(() => null)) as {
         code?: number;

@@ -39,6 +39,8 @@ type ImportInput struct {
 	Source   string
 	Metadata map[string]any
 	Kind     string // image / video / audio
+	// StorageKey 允许调用方指定存储键（用于补转存，重复执行不会产生多份文件）。
+	StorageKey string
 }
 
 // ImportResult 是转存结果，字段与前端既有契约一致。
@@ -80,7 +82,10 @@ func (s *ImportService) Import(input ImportInput) (*ImportResult, error) {
 		source = string([]rune(source)[:64])
 	}
 
-	storageKey := input.Kind + ":" + newID()
+	storageKey := strings.TrimSpace(input.StorageKey)
+	if !validCustomStorageKey(storageKey, input.Kind) {
+		storageKey = input.Kind + ":" + newID()
+	}
 	metadata := make(map[string]any, len(input.Metadata)+6)
 	for key, value := range input.Metadata {
 		metadata[key] = value
@@ -115,6 +120,22 @@ func (s *ImportService) Import(input ImportInput) (*ImportResult, error) {
 		Height:     height,
 		URL:        publicURL,
 	}, nil
+}
+
+// validCustomStorageKey 只接受「kind:字符」形式，避免调用方覆盖别的资源。
+func validCustomStorageKey(key, kind string) bool {
+	prefix := kind + ":"
+	if !strings.HasPrefix(key, prefix) || len(key) > 128 || len(key) == len(prefix) {
+		return false
+	}
+	for _, r := range key[len(prefix):] {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // resolveImportedMedia 推断类型；图片顺带读出宽高供前端布局。
