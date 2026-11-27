@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { useUserModelPicker } from "@/hooks/use-user-model-picker";
-import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelForCapability, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
+import { useUserStore } from "@/stores/use-user-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
@@ -39,16 +40,26 @@ type CanvasNodePromptPanelProps = {
 
 export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
-    // 用户模型分组（图片/视频/音频/文本各自一份）
-    const imagePicker = useUserModelPicker("image");
-    const videoPicker = useUserModelPicker("video");
-    const audioPicker = useUserModelPicker("audio");
-    const textPicker = useUserModelPicker("text");
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useSharedConfigGate();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
+    // 用户模型分组：按当前节点模式取对应能力的选项；管理员可切到具体渠道模型。
+    const isAdmin = useUserStore((state) => state.user?.role === "admin");
+    const modelPicker = useUserModelPicker(mode);
+    const channelModels = useMemo(() => selectableModelsByCapability(config, mode), [config, mode]);
+    const [channelModelMode, setChannelModelMode] = useState(false);
+    const toggleChannelModelMode = () => {
+        const next = !channelModelMode;
+        setChannelModelMode(next);
+        if (next) {
+            const first = channelModels[0];
+            if (first) onConfigChange(node.id, { model: first });
+        } else if (modelPicker.groups[0]) {
+            onConfigChange(node.id, { model: modelPicker.groups[0].options[0].value });
+        }
+    };
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
@@ -106,7 +117,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                     <CanvasPromptLibrary onSelect={updatePrompt} />
                     {mode === "image" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" groups={imagePicker.groups} labelOf={imagePicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" groups={channelModelMode ? undefined : modelPicker.groups} labelOf={modelPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
@@ -118,20 +129,33 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                         </>
                     ) : mode === "video" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" groups={videoPicker.groups} labelOf={videoPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" groups={channelModelMode ? undefined : modelPicker.groups} labelOf={modelPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" groups={audioPicker.groups} labelOf={audioPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" groups={channelModelMode ? undefined : modelPicker.groups} labelOf={modelPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                         </>
                     ) : (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" groups={textPicker.groups} labelOf={textPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" groups={channelModelMode ? undefined : modelPicker.groups} labelOf={modelPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
                         </>
                     )}
+                    {isAdmin && modelPicker.groups.length ? (
+                        <Tooltip title={channelModelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，失败自动换渠道）"}>
+                            <button
+                                type="button"
+                                aria-label={`切换模型来源-${mode}`}
+                                onClick={toggleChannelModelMode}
+                                className="h-10 shrink-0 rounded-full border px-3 text-[11px]"
+                                style={{ borderColor: theme.node.stroke, color: theme.node.text, background: channelModelMode ? theme.node.fill : "transparent" }}
+                            >
+                                {channelModelMode ? "渠道" : "分组"}
+                            </button>
+                        </Tooltip>
+                    ) : null}
                 </div>
                 <Button
                     type="primary"

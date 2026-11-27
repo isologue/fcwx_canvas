@@ -3,8 +3,14 @@ import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings
 import { Button, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
+import { useMemo, useState } from "react";
+
+import { Tooltip } from "antd";
+import { Repeat2 } from "lucide-react";
 import { ModelPicker } from "@/components/model-picker";
 import { useUserModelPicker } from "@/hooks/use-user-model-picker";
+import { selectableModelsByCapability } from "@/stores/use-config-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -36,8 +42,20 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     const videoPicker = useUserModelPicker("video");
     const audioPicker = useUserModelPicker("audio");
     const textPicker = useUserModelPicker("text");
+    const isAdmin = useUserStore((state) => state.user?.role === "admin");
     const activePicker = mode === "video" ? videoPicker : mode === "audio" ? audioPicker : mode === "text" ? textPicker : imagePicker;
+    const [channelModelMode, setChannelModelMode] = useState(false);
+    const toggleChannelModelMode = () => {
+        const next = !channelModelMode;
+        setChannelModelMode(next);
+        if (next) {
+            if (channelModels[0]) onConfigChange(node.id, { model: channelModels[0] });
+        } else if (activePicker.groups[0]) {
+            onConfigChange(node.id, { model: activePicker.groups[0].options[0].value });
+        }
+    };
     const config = buildNodeConfig(globalConfig, node, mode);
+    const channelModels = useMemo(() => selectableModelsByCapability(config, mode), [config, mode]);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean(node.metadata?.composerContent?.trim());
@@ -106,8 +124,21 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 </button>
             </div>
 
-            <div className="mb-2 grid min-w-0 cursor-default grid-cols-[minmax(0,1fr)_148px] items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
-                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability={mode} groups={activePicker.groups} labelOf={activePicker.labelOf} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+            <div className="mb-2 grid min-w-0 cursor-default grid-cols-[minmax(0,1fr)_auto_148px] items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
+                <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability={mode} groups={channelModelMode ? undefined : activePicker.groups} labelOf={activePicker.labelOf} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                {isAdmin && activePicker.groups.length ? (
+                    <Tooltip title={channelModelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，失败自动换渠道）"}>
+                        <button
+                            type="button"
+                            aria-label={`切换模型来源-${mode}`}
+                            onClick={toggleChannelModelMode}
+                            className="flex h-10 w-9 shrink-0 items-center justify-center rounded-lg border"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text, background: channelModelMode ? theme.node.fill : "transparent" }}
+                        >
+                            <Repeat2 className="size-3.5" />
+                        </button>
+                    </Tooltip>
+                ) : null}
                 {mode === "video" ? (
                     <CanvasVideoSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                 ) : mode === "image" ? (
