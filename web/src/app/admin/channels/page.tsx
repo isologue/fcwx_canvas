@@ -6,6 +6,7 @@ import type { ColumnsType } from "antd/es/table";
 import { Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
+import { CAPABILITY_OPTIONS, FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 type ChannelModel = {
@@ -66,13 +67,6 @@ const MODEL_KEY_BY_CAPABILITY: Record<string, keyof AiConfig> = {
     file: "fileModel",
 };
 
-const CAPABILITY_OPTIONS = [
-    { value: "text", label: "语言" },
-    { value: "image", label: "生图" },
-    { value: "video", label: "视频" },
-    { value: "audio", label: "音频" },
-    { value: "file", label: "文件" },
-];
 
 const API_FORMAT_OPTIONS = [
     { value: "openai", label: "OpenAI 兼容" },
@@ -96,6 +90,9 @@ export default function AdminChannelsPage() {
     // 拉取到的上游模型名，按渠道缓存，添加模型时作为下拉候选。
     const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
     const [fetchingId, setFetchingId] = useState("");
+    // 拉取结果弹窗：选模型 + 逐个点能力，批量添加。
+    const [fetchModal, setFetchModal] = useState<{ channel: Channel; models: string[] } | null>(null);
+    const [addingModels, setAddingModels] = useState(false);
     const config = useConfigStore((state) => state.config);
     const replaceSharedConfig = useConfigStore((state) => state.replaceSharedConfig);
 
@@ -186,11 +183,49 @@ export default function AdminChannelsPage() {
             if (payload.code !== 0) throw new Error(payload.msg || "拉取失败");
             const models = payload.data?.models || [];
             setFetchedModels((prev) => ({ ...prev, [channel.id]: models }));
-            message.success(`拉到 ${models.length} 个模型`);
+            if (!models.length) {
+                message.warning("上游没有返回模型");
+                return;
+            }
+            setFetchModal({ channel, models });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "拉取模型失败");
         } finally {
             setFetchingId("");
+        }
+    };
+
+    // 批量添加：上游一次只给一个名字，这里按顺序逐个建，失败就停下并保留已建好的。
+    const addFetchedModels = async (items: FetchedModelItem[]) => {
+        if (!fetchModal) return;
+        const channel = fetchModal.channel;
+        setAddingModels(true);
+        let added = 0;
+        try {
+            for (const [index, item] of items.entries()) {
+                const payload = (await fetch("/go-api/admin/channels/models", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        channelId: channel.id,
+                        modelName: item.name,
+                        displayName: "",
+                        capabilities: item.capabilities,
+                        creditCost: 0,
+                        enabled: true,
+                        sortOrder: channel.models.length + index,
+                    }),
+                }).then((res) => res.json())) as { code: number; msg?: string };
+                if (payload.code !== 0) throw new Error(`${item.name}：${payload.msg || "保存失败"}`);
+                added += 1;
+            }
+            message.success(`已添加 ${added} 个模型`);
+            setFetchModal(null);
+        } catch (error) {
+            message.error(error instanceof Error ? `${error.message}（已成功 ${added} 个）` : "批量添加失败");
+        } finally {
+            setAddingModels(false);
+            await load();
         }
     };
 
@@ -535,6 +570,15 @@ export default function AdminChannelsPage() {
                         </div>
                     </Form>
                 </Modal>
+                <FetchModelsModal
+                    open={Boolean(fetchModal)}
+                    channelName={fetchModal?.channel.name || ""}
+                    models={fetchModal?.models || []}
+                    existingNames={(fetchModal?.channel.models || []).map((model) => model.modelName)}
+                    adding={addingModels}
+                    onClose={() => setFetchModal(null)}
+                    onConfirm={(items) => void addFetchedModels(items)}
+                />
                 </div>
             </main>
         </AdminRequired>
