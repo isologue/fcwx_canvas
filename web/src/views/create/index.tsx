@@ -16,7 +16,7 @@ import type { ItemRequestMeta } from "@/types/image-generation";
 import { buildEditableFileImages } from "@/lib/editable-file-references";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
-import { reportAiCall } from "@/services/ai-call-log";
+import { buildAiErrorResponseResult, buildReferenceAssetLogParams, reportAiCall } from "@/services/ai-call-log";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { audioFormatLabel, audioFormatOptions, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
@@ -521,6 +521,8 @@ export default function QuickCreatePage() {
         text: string;
         startedAt: number;
         config: AiConfig;
+        referenceCount?: number;
+        trace?: { requestParams?: unknown; responseResult?: unknown };
     }) => {
         const importStartedAt = Date.now();
         const upstreamSeconds = (importStartedAt - input.startedAt) / 1000;
@@ -542,7 +544,7 @@ export default function QuickCreatePage() {
                     mimeType: stored.mimeType,
                 },
             });
-            reportImageCall({ ...input, upstreamSeconds, storage: "ok", localSeconds: (Date.now() - importStartedAt) / 1000 });
+            reportImageCall({ ...input, upstreamSeconds, storage: "ok", stored: { storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType }, localSeconds: (Date.now() - importStartedAt) / 1000 });
         } catch (error) {
             const reason = error instanceof Error ? error.message : "转存失败";
             patchItem(input.logId, input.itemId, { importError: reason });
@@ -561,7 +563,19 @@ export default function QuickCreatePage() {
         localSeconds: number;
         storage: "ok" | "failed";
         storageError?: string;
+        referenceCount?: number;
+        trace?: { requestParams?: unknown; responseResult?: unknown };
+        stored?: { storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string };
     }) => {
+        // 调用日志要能看到上游原始请求/响应：优先用真实 HTTP trace，没有才退回基础参数。
+        const requestParams = input.trace?.requestParams ?? {
+            prompt: input.text,
+            model: modelOptionName(input.config.model),
+            size: input.config.size,
+            quality: input.config.quality,
+            resolution: input.config.resolution,
+            ...buildReferenceAssetLogParams({ images: input.referenceCount ?? 0 }),
+        };
         void reportAiCall({
             kind: "image",
             model: modelOptionName(input.config.model),
@@ -570,8 +584,20 @@ export default function QuickCreatePage() {
             durationSeconds: input.upstreamSeconds + input.localSeconds,
             upstreamDurationSeconds: input.upstreamSeconds,
             localProcessingDurationSeconds: input.localSeconds,
-            requestParams: { prompt: input.text, size: input.config.size, quality: input.config.quality, resolution: input.config.resolution },
-            responseResult: input.storage === "ok" ? { storage: "ok" } : { storage: "failed", storageError: input.storageError },
+            requestParams,
+            responseResult:
+                input.storage === "ok"
+                    ? {
+                          upstreamResponse: input.trace?.responseResult ?? null,
+                          localResult: {
+                              storageKey: input.stored?.storageKey,
+                              width: input.stored?.width,
+                              height: input.stored?.height,
+                              bytes: input.stored?.bytes,
+                              mimeType: input.stored?.mimeType,
+                          },
+                      }
+                    : { upstreamResponse: input.trace?.responseResult ?? null, localError: `图片转存失败：${input.storageError || ""}` },
             errorMessage: input.storage === "ok" ? undefined : `图片转存失败：${input.storageError || ""}`,
         });
     };
@@ -584,12 +610,15 @@ export default function QuickCreatePage() {
         globalSignal.addEventListener("abort", onGlobalAbort, { once: true });
         if (globalSignal.aborted) controller.abort();
         const startedAt = Date.now();
+        // trace 保留上游原始请求/响应，最终写进调用日志；失败时也要带上。
+        let trace: { requestParams?: unknown; responseResult?: unknown } = {};
         patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
             const start = await createImageGenerationTask(config, text, refs, undefined, { signal });
             let images: Array<{ id: string; dataUrl: string }>;
             if (start.mode === "immediate") {
                 images = start.images;
+                trace = { requestParams: start.requestParams, responseResult: start.responseResult };
             } else {
                 patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0 });
                 const waitingLog = logsRef.current.find((entry) => entry.id === logId);
@@ -598,6 +627,13 @@ export default function QuickCreatePage() {
                 if (state.status === "failed") throw new Error(state.error);
                 if (state.status !== "completed") throw new Error("生成任务未完成");
                 images = state.images;
+                trace = {
+                    requestParams: start.task?.requestParams,
+                    responseResult:
+                        start.task?.createResponse === undefined
+                            ? state.responseResult
+                            : { createResponse: start.task.createResponse, finalResponse: state.responseResult },
+                };
             }
             const raw = images[0];
             if (!raw) throw new Error("接口没有返回图片");
@@ -613,7 +649,7 @@ export default function QuickCreatePage() {
             patchItem(logId, itemId, { status: "success", image: upstreamImage, error: undefined });
             persistLog(logId);
             // 转存放后台：成功就把地址换成站内存储，失败只在调用日志里标记，不影响出图。
-            void importInBackground({ logId, itemId, raw, text, startedAt, config });
+            void importInBackground({ logId, itemId, raw, text, startedAt, config, referenceCount: refs.length, trace });
             return true;
         } catch (error) {
             if (signal.aborted) {
@@ -624,6 +660,26 @@ export default function QuickCreatePage() {
             const message2 = error instanceof Error ? error.message : "生成失败";
             lastSlotErrorRef.current = message2;
             patchItem(logId, itemId, { status: "failed", error: message2 });
+            void reportAiCall({
+                kind: "image",
+                model: modelOptionName(config.model),
+                status: "failed",
+                reason: "quick-create",
+                durationSeconds: (Date.now() - startedAt) / 1000,
+                upstreamDurationSeconds: (Date.now() - startedAt) / 1000,
+                requestParams:
+                    trace.requestParams ??
+                    {
+                        prompt: text,
+                        model: modelOptionName(config.model),
+                        size: config.size,
+                        quality: config.quality,
+                        resolution: config.resolution,
+                        ...buildReferenceAssetLogParams({ images: refs.length }),
+                    },
+                responseResult: buildAiErrorResponseResult(error) ?? trace.responseResult,
+                errorMessage: message2,
+            });
             return false;
         } finally {
             globalSignal.removeEventListener("abort", onGlobalAbort);
@@ -649,7 +705,20 @@ export default function QuickCreatePage() {
                 const image: GeneratedImage = { id: raw.id, dataUrl: raw.dataUrl, durationMs: Date.now() - (item.taskCreatedAt || log.createdAt), width: 0, height: 0, bytes: 0 };
                 patchItem(logId, itemId, { status: "success", image, error: undefined });
                 persistLog(logId);
-                void importInBackground({ logId, itemId, raw, text: log.prompt, startedAt: item.taskCreatedAt || log.createdAt, config });
+                void importInBackground({
+                    logId,
+                    itemId,
+                    raw,
+                    text: log.prompt,
+                    startedAt: item.taskCreatedAt || log.createdAt,
+                    config,
+                    referenceCount: (log.references || []).length,
+                    trace: {
+                        requestParams: item.task?.requestParams,
+                        responseResult:
+                            item.task?.createResponse === undefined ? state.responseResult : { createResponse: item.task.createResponse, finalResponse: state.responseResult },
+                    },
+                });
             } else if (state.status === "failed") {
                 patchItem(logId, itemId, { status: "failed", error: state.error });
                 persistLog(logId);
