@@ -27,6 +27,13 @@ export function useUserModelPicker(capability: ModelCapability) {
     return { groups: options, labelOf, items };
 }
 
+/** 只要一个能用的渠道模型：用户模型取第一个候选，其余原样返回。 */
+export async function resolveFirstConcreteModel(model: string): Promise<string> {
+    if (!isUserModelValue(model)) return model;
+    const candidates = await resolveUserModelCandidates(userModelIdOf(model));
+    return candidates[0]?.modelId || model;
+}
+
 /**
  * 把配置里的模型值展开成「按顺序尝试的渠道模型」：
  * 用户模型 → 候选列表；普通渠道模型 → 它自己。

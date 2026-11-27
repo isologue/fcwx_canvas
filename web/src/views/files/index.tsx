@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ModelPicker } from "@/components/model-picker";
 import { WorkbenchLogList, type WorkbenchLogRow } from "@/components/workbench-log-list";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
+import { resolveFirstConcreteModel } from "@/hooks/use-user-model-picker";
 import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask, storeEditableFileResources } from "@/services/api/editable-files";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -151,7 +152,8 @@ export default function FilesWorkbench() {
         let taskLog: EditableFileLog | undefined;
         try {
             const images = await Promise.all(referenceFiles.map(fileToDataUrl));
-            const task = await createEditableFileTask(config, model, { kind, prompt: prompt.trim(), clientTaskId: id, images });
+            const concreteModel = await resolveFirstConcreteModel(model);
+            const task = await createEditableFileTask(config, concreteModel, { kind, prompt: prompt.trim(), clientTaskId: id, images });
             taskLog = { ...initial, task, status: task.status, error: task.status === "error" ? task.error?.message : undefined };
             await saveLog(taskLog);
             setActiveId(id);

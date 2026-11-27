@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { useUserStore } from "@/stores/use-user-store";
+import { findUserModel, isUserModelValue, useUserModelStore } from "@/stores/use-user-model-store";
 
 export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd";
 export type ApiFormatMode = "auto" | "manual";
@@ -232,6 +233,8 @@ export function selectableModelsByCapability(config: AiConfig, capability?: Mode
 
 
 function isAiConfigReady(config: AiConfig, model: string) {
+    // 用户模型的取值是 "um:<id>"，能不能用取决于用户模型是否存在（候选在生成时解析）。
+    if (isUserModelValue(model)) return Boolean(findUserModel(useUserModelStore.getState().groups, model));
     const match = findChannelModel(config, model);
     return Boolean(match && match.channel.baseUrl.trim() && match.channel.apiKey.trim());
 }

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { resolveFirstConcreteModel } from "@/hooks/use-user-model-picker";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, Music2, Plus, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, VideoIcon, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
@@ -242,7 +243,7 @@ export default function VideoPage() {
         try {
             const taskCreatedAt = Date.now();
             const controller = new AbortController();
-            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, snapshot.videoReferences, snapshot.audioReferences, { signal: controller.signal });
+            const task = await createVideoGenerationTask({ ...snapshot.config, model: await resolveFirstConcreteModel(snapshot.config.model) }, snapshot.text, snapshot.references, snapshot.videoReferences, snapshot.audioReferences, { signal: controller.signal });
             const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences, durationMs: 0, status: "生成中", task, phase: "waiting", taskCreatedAt });
             generationControllersRef.current.set(log.id, controller);
             await saveLog(log, false);

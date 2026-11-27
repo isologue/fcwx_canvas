@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { resolveFirstConcreteModel } from "@/hooks/use-user-model-picker";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, Plus, RefreshCw, SlidersHorizontal, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -294,7 +295,8 @@ export default function ImagePage() {
         const taskCreatedAt = Date.now();
         updateLogItem(logId, itemId, { status: "creating", taskCreatedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
-            const start = await createImageGenerationTask(snapshot.config, snapshot.text, snapshot.references, undefined, { signal: controller.signal });
+            const concreteModel = await resolveFirstConcreteModel(snapshot.config.model);
+            const start = await createImageGenerationTask({ ...snapshot.config, model: concreteModel }, snapshot.text, snapshot.references, undefined, { signal: controller.signal });
             if (start.mode === "immediate") {
                 const image = start.images[0];
                 if (!image) throw new Error("接口没有返回图片");

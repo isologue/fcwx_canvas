@@ -205,6 +205,11 @@ export default function QuickCreatePage() {
         () => estimateUserModelCost(activeUserModel, { count: mode === "video" ? 1 : count, seconds: mode === "video" ? videoSecondsValue : undefined }),
         [activeUserModel, mode, count, videoSecondsValue],
     );
+    // 模型是否可用于生成：用户模型查用户模型列表（有候选会在生成时解析），渠道模型走原检查。
+    const modelReady = useCallback(
+        (value: string) => (isUserModelValue(value) ? Boolean(findUserModel(userModelGroups, value)) : isAiConfigReady(effectiveConfig, value)),
+        [effectiveConfig, userModelGroups],
+    );
     const estimatedCostDetail = useMemo(() => {
         if (!activeUserModel || estimatedCost <= 0) return "";
         if (activeUserModel.billingMode === "per_second") return `${activeUserModel.creditCost} 点/秒 × ${videoSecondsValue}s`;
@@ -527,7 +532,7 @@ export default function QuickCreatePage() {
                 message.error("这个模型暂时没有可用渠道，请联系管理员");
                 return;
             }
-        } else if (!isAiConfigReady(effectiveConfig, model)) {
+        } else if (!modelReady(model)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
             return;
@@ -606,7 +611,7 @@ export default function QuickCreatePage() {
     /** 视频模式：单条任务，create → poll → 转存 → 结算点数。 */
     const generateVideo = async (text: string) => {
         const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
-        if (!isAiConfigReady(effectiveConfig, videoModel)) {
+        if (!modelReady(videoModel)) {
             message.warning("当前没有可用的视频模型");
             openConfigDialog(true);
             return;
@@ -674,7 +679,7 @@ export default function QuickCreatePage() {
     /** PPT/PSD 模式：提交任务 → 轮询 → 拿到文件地址，下载交给服务端代理。 */
     const generateFile = async (text: string) => {
         const fileModel = effectiveConfig.fileModel || effectiveConfig.model;
-        if (!isAiConfigReady(effectiveConfig, fileModel)) {
+        if (!modelReady(fileModel)) {
             message.warning("当前没有可用的文件模型");
             openConfigDialog(true);
             return;
