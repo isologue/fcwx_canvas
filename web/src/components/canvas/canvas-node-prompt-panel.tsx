@@ -50,6 +50,13 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const modelPicker = useUserModelPicker(mode);
     const channelModels = useMemo(() => selectableModelsByCapability(config, mode), [config, mode]);
     const [channelModelMode, setChannelModelMode] = useState(false);
+    // 节点还没选模型（例如音频节点）而用户模型里有可选项时，默认选第一个，避免显示「选择模型」。
+    useEffect(() => {
+        if (channelModelMode || config.model || !modelPicker.groups[0]) return;
+        onConfigChange(node.id, { model: modelPicker.groups[0].options[0].value });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [channelModelMode, config.model, node.id, modelPicker.groups]);
+
     const toggleChannelModelMode = () => {
         const next = !channelModelMode;
         setChannelModelMode(next);
