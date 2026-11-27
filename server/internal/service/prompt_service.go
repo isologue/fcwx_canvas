@@ -226,7 +226,12 @@ func (s *PromptService) attachImages(rows []model.PromptResource) ([]PromptListI
 		return nil, err
 	}
 
-	type bundle struct{ cover string; refs []string }
+	type bundle struct {
+		cover string
+		refs  []string
+		// 同一张图可能被来源重复列出（封面和参考图同 URL），按内容哈希去重。
+		hashes map[string]bool
+	}
 	bundles := make(map[key]*bundle, len(rows))
 	for _, image := range images {
 		k := key{image.SourceID, image.IdentityKey}
@@ -235,13 +240,20 @@ func (s *PromptService) attachImages(rows []model.PromptResource) ([]PromptListI
 		}
 		item, ok := bundles[k]
 		if !ok {
-			item = &bundle{}
+			item = &bundle{hashes: map[string]bool{}}
 			bundles[k] = item
+		}
+		duplicate := image.ContentHash != "" && item.hashes[image.ContentHash]
+		if image.ContentHash != "" {
+			item.hashes[image.ContentHash] = true
 		}
 		if image.ImageRole == model.PromptImageRoleCover {
 			if item.cover == "" {
 				item.cover = promptContentURL(image.ID)
 			}
+			continue
+		}
+		if duplicate {
 			continue
 		}
 		item.refs = append(item.refs, promptContentURL(image.ID))

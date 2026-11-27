@@ -377,15 +377,27 @@ func (s *PromptSyncService) downloadPromptImages(item RawPrompt) ([]promptImageI
 	}
 
 	out := make([]promptImageInput, 0, len(inputs))
+	seenURL := map[string]bool{}
+	seenHash := map[string]bool{}
 	for _, input := range inputs {
+		// 来源里封面和参考图可能是同一张，按 URL / 内容哈希去重，避免详情里出现重复图片。
+		if seenURL[input.SourceURL] {
+			continue
+		}
 		content, mimeType, err := s.loadPromptImage(input.SourceURL)
 		if err != nil {
 			return nil, err
 		}
 		digest := sha256.Sum256(content)
+		hash := hex.EncodeToString(digest[:])
+		if seenHash[hash] {
+			continue
+		}
+		seenURL[input.SourceURL] = true
+		seenHash[hash] = true
 		input.Content = content
 		input.MimeType = mimeType
-		input.ContentHash = hex.EncodeToString(digest[:])
+		input.ContentHash = hash
 		out = append(out, input)
 	}
 	return out, nil
