@@ -311,7 +311,32 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 }
 
 func (s *ChannelService) DeleteModel(id string) error {
-	return s.db.Where("id = ?", id).Delete(&model.ChannelModel{}).Error
+	var row model.ChannelModel
+	if err := s.db.Where("id = ?", id).First(&row).Error; err != nil {
+		return err
+	}
+	if err := s.db.Where("id = ?", id).Delete(&model.ChannelModel{}).Error; err != nil {
+		return err
+	}
+	// 删掉一行后把剩下的序号重排成 0..n-1，避免排序出现空洞。
+	return s.renumberModels(row.ChannelID)
+}
+
+// renumberModels 按当前排序重写 sort_order，让序号始终连续。
+func (s *ChannelService) renumberModels(channelID string) error {
+	var models []model.ChannelModel
+	if err := s.db.Where("channel_id = ?", channelID).Order("sort_order ASC, created_at ASC").Find(&models).Error; err != nil {
+		return err
+	}
+	for index, item := range models {
+		if item.SortOrder == index {
+			continue
+		}
+		if err := s.db.Model(&model.ChannelModel{}).Where("id = ?", item.ID).Update("sort_order", index).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ResolveKey 取出渠道的明文密钥，仅供服务端代理调用上游使用。

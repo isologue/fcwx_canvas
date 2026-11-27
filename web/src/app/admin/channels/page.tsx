@@ -343,10 +343,13 @@ export default function AdminChannelsPage() {
     const dragRef = useRef<{ channel: Channel; index: number } | null>(null);
     const channelsRef = useRef(channels);
     channelsRef.current = channels;
+    // 正在拖的模型 id，用来把那一行淡化并画出插入位置。
+    const [draggingId, setDraggingId] = useState("");
 
     const startReorder = (channel: Channel, index: number, event: React.PointerEvent) => {
         event.preventDefault();
         dragRef.current = { channel, index };
+        setDraggingId(channel.models[index]?.id || "");
         const onMove = (moveEvent: PointerEvent) => {
             const state = dragRef.current;
             if (!state) return;
@@ -374,16 +377,20 @@ export default function AdminChannelsPage() {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
             dragRef.current = null;
+            setDraggingId("");
             const latest = channelsRef.current.find((item) => item.id === channel.id);
-            if (!latest) return;
-            for (const [order, model] of latest.models.entries()) {
-                if (isDraft(model)) continue;
-                if (model.sortOrder === order) continue;
-                await persistModel({ ...model, sortOrder: order });
-            }
+            if (latest) await normalizeOrder(channel.id, latest.models);
         };
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
+    };
+
+    /** 按当前顺序把 sort_order 重排成 0..n-1，避免删除后留下空洞。 */
+    const normalizeOrder = async (channelId: string, models: ChannelModel[]) => {
+        for (const [index, model] of models.entries()) {
+            if (isDraft(model) || model.sortOrder === index) continue;
+            await persistModel({ ...model, sortOrder: index });
+        }
     };
 
     const modelColumns: ColumnsType<ChannelModel> = [
@@ -587,7 +594,13 @@ export default function AdminChannelsPage() {
                                     columns={modelColumns}
                                     scroll={{ x: 800 }}
                                     pagination={false}
-                                    onRow={(model) => ({ "data-model-row": model.channelId, "data-draft-row": String(model.id.startsWith("draft-")) }) as React.HTMLAttributes<HTMLTableRowElement>}
+                                    onRow={(model) =>
+                                        ({
+                                            "data-model-row": model.channelId,
+                                            "data-draft-row": String(model.id.startsWith("draft-")),
+                                            className: model.id === draggingId ? "opacity-50 [&>td]:border-t-2 [&>td]:border-t-accent-solid" : "",
+                                        }) as React.HTMLAttributes<HTMLTableRowElement>
+                                    }
                                 />
                             ) : (
                                 <div className="px-2 py-3 text-sm text-fg-faint">该渠道还没有模型，用户端不会出现可选项。</div>
