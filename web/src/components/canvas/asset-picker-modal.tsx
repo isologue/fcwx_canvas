@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Empty, Input, Modal, Pagination, Tag } from "antd";
-import { Search, Upload, X } from "lucide-react";
+import { Check, FileText, Film, Layers, Music4, Play, Search, Upload, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { type CanvasGroupAssetData } from "@/lib/canvas/canvas-group-asset";
@@ -18,6 +18,8 @@ type Props = {
     onInsertMany?: (payloads: InsertAssetPayload[]) => void;
 };
 
+const KIND_LABEL: Record<string, string> = { image: "图片", video: "视频", audio: "音频", text: "文本", group: "组", file: "文件" };
+
 export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onInsertMany }: Props) {
     const [assetPayloads, setAssetPayloads] = useState<InsertAssetPayload[]>([]);
     const [localPayloads, setLocalPayloads] = useState<Extract<InsertAssetPayload, { kind: "image" }>[]>([]);
@@ -25,18 +27,21 @@ export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onIn
     const fileInputRef = useRef<HTMLInputElement>(null);
     const multiSelect = Boolean(multiSelectMax && multiSelectMax > 0);
     const selectedPayloads = [...assetPayloads, ...localPayloads];
+
     useEffect(() => {
         if (!open) {
             setAssetPayloads([]);
             setLocalPayloads([]);
         }
     }, [open]);
+
     const confirmMany = () => {
         if (!selectedPayloads.length) return;
         if (onInsertMany) onInsertMany(selectedPayloads);
         else selectedPayloads.forEach(onInsert);
         onClose();
     };
+
     const handleLocalUpload = async (files: FileList | null) => {
         const candidates = Array.from(files || []).filter((file) => file.type.startsWith("image/"));
         if (!candidates.length) return;
@@ -44,10 +49,12 @@ export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onIn
         if (!remaining) return;
         setUploading(true);
         try {
-            const uploaded = await Promise.all(candidates.slice(0, remaining).map(async (file) => {
-                const image = await uploadImage(file, { compress: true, title: file.name, source: "canvas-batch-replace" });
-                return { kind: "image" as const, dataUrl: image.url, storageKey: image.storageKey, title: file.name, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
-            }));
+            const uploaded = await Promise.all(
+                candidates.slice(0, remaining).map(async (file) => {
+                    const image = await uploadImage(file, { compress: true, title: file.name, source: "canvas-batch-replace" });
+                    return { kind: "image" as const, dataUrl: image.url, storageKey: image.storageKey, title: file.name, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
+                }),
+            );
             if (multiSelect) setLocalPayloads((current) => [...current, ...uploaded]);
             else {
                 uploaded.forEach(onInsert);
@@ -60,76 +67,129 @@ export function AssetPickerModal({ open, onInsert, onClose, multiSelectMax, onIn
             if (fileInputRef.current) fileInputRef.current.value = "";
         }
     };
+
     return (
-        <Modal title={multiSelect ? `选择参考图（${selectedPayloads.length}/${multiSelectMax}）` : "选择资产"} open={open} onCancel={onClose} footer={multiSelect ? <div className="flex items-center justify-between"><span className="text-xs opacity-60">需选择 {multiSelectMax} 张图片</span><Button type="primary" disabled={selectedPayloads.length !== multiSelectMax} onClick={confirmMany}>确认替换</Button></div> : null} width={860} destroyOnHidden styles={{ body: { padding: "0 24px 24px", minHeight: 480 } }}>
-            <div className="mb-4 flex items-center justify-between gap-3">
-                <span className="text-sm opacity-65">可从我的资产选择，或上传电脑中的图片</span>
-                <Button icon={<Upload className="size-4" />} loading={uploading} onClick={() => fileInputRef.current?.click()}>
-                    上传本地图片
-                </Button>
-                <input ref={fileInputRef} type="file" accept="image/*" multiple={multiSelect} className="hidden" onChange={(event) => void handleLocalUpload(event.target.files)} />
-            </div>
+        <Modal
+            title={multiSelect ? `选择参考图（${selectedPayloads.length}/${multiSelectMax}）` : "从我的资产选择"}
+            open={open}
+            onCancel={onClose}
+            footer={
+                multiSelect ? (
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs text-fg-muted">需选择 {multiSelectMax} 张图片</span>
+                        <Button type="primary" disabled={selectedPayloads.length !== multiSelectMax} onClick={confirmMany}>
+                            确认替换
+                        </Button>
+                    </div>
+                ) : null
+            }
+            width={1080}
+            centered
+            destroyOnHidden
+            styles={{ body: { padding: "0 24px 24px" } }}
+        >
             {localPayloads.length ? (
-                <div className="mb-4 rounded-lg border border-blue-200 bg-blue-50/50 p-3 dark:border-blue-900/60 dark:bg-blue-950/20">
-                    <div className="mb-2 text-xs font-medium text-blue-700 dark:text-blue-300">本次上传（{localPayloads.length}）</div>
-                    <div className="grid grid-cols-4 gap-3">
+                <div className="mb-4 rounded-xl border border-line bg-subtle/60 p-3">
+                    <div className="mb-2 text-xs font-medium text-fg-muted">本次上传（{localPayloads.length}）</div>
+                    <div className="flex flex-wrap gap-2">
                         {localPayloads.map((payload, index) => (
-                            <div key={`${payload.storageKey || payload.title}-${index}`} className="relative overflow-hidden rounded-lg border border-blue-300 bg-white dark:border-blue-800">
-                                <img src={payload.dataUrl} alt={payload.title} className="aspect-[4/3] w-full object-cover" />
-                                <div className="flex items-center justify-between gap-1 p-2">
-                                    <span className="line-clamp-1 text-xs text-fg-muted">{payload.title}</span>
-                                    <button type="button" aria-label="移除本地图片" className="shrink-0 rounded p-1 text-fg-faint hover:bg-subtle hover:text-fg-muted dark:hover:bg-surface-hover dark:hover:text-fg-faint" onClick={() => setLocalPayloads((current) => current.filter((_, currentIndex) => currentIndex !== index))}>
-                                        <X className="size-3.5" />
-                                    </button>
-                                </div>
+                            <div key={`${payload.storageKey || payload.title}-${index}`} className="group relative size-20 overflow-hidden rounded-lg border border-line">
+                                <img src={payload.dataUrl} alt={payload.title} className="size-full object-cover" />
+                                <button
+                                    type="button"
+                                    aria-label="移除本地图片"
+                                    className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100"
+                                    onClick={() => setLocalPayloads((current) => current.filter((_, currentIndex) => currentIndex !== index))}
+                                >
+                                    <X className="size-3" />
+                                </button>
                             </div>
                         ))}
                     </div>
                 </div>
             ) : null}
-            <MyAssetsTab onInsert={onInsert} selectionLimit={multiSelect ? multiSelectMax : undefined} externalSelectedCount={localPayloads.length} onSelectionChange={setAssetPayloads} />
+
+            <MyAssetsTab onInsert={onInsert} selectionLimit={multiSelect ? multiSelectMax : undefined} externalSelectedCount={localPayloads.length} onSelectionChange={setAssetPayloads} onUpload={() => fileInputRef.current?.click()} uploading={uploading} />
+            <input ref={fileInputRef} type="file" accept="image/*" multiple={multiSelect} className="hidden" onChange={(event) => void handleLocalUpload(event.target.files)} />
         </Modal>
     );
 }
 
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 20;
 
 const kindOptions = [
     { label: "全部", value: "all" },
-    { label: "文本", value: "text" },
     { label: "图片", value: "image" },
     { label: "视频", value: "video" },
     { label: "音频", value: "audio" },
+    { label: "文本", value: "text" },
     { label: "组", value: "group" },
 ];
 
-function PickerCard({ title, kind, cover, deleted, selected, disabled = false, onClick }: { title: string; kind: string; cover: string; deleted: boolean; selected?: boolean; disabled?: boolean; onClick: () => void }) {
+/** 资产卡片：以图为主，悬浮才显示标题；多选时右上角显示勾选态。 */
+function PickerCard({ title, kind, cover, dataUrl, deleted, selected, disabled = false, onClick }: { title: string; kind: string; cover: string; dataUrl?: string; deleted: boolean; selected?: boolean; disabled?: boolean; onClick: () => void }) {
+    const src = cover || dataUrl || "";
     return (
         <button
             type="button"
-            className={cn("group relative overflow-hidden rounded-lg border border-line bg-white text-left transition", selected && "border-blue-500 ring-2 ring-blue-500/30", deleted || disabled ? "cursor-not-allowed opacity-65" : "cursor-pointer hover:border-line-strong hover:shadow-md dark:hover:border-line-strong")}
+            title={title}
+            className={cn(
+                "group relative aspect-square overflow-hidden rounded-xl border bg-subtle text-left transition",
+                selected ? "border-accent-solid ring-2 ring-accent-solid/40" : "border-line",
+                deleted || disabled ? "cursor-not-allowed opacity-55" : "cursor-pointer hover:-translate-y-0.5 hover:shadow-md",
+            )}
             onClick={onClick}
             disabled={deleted || disabled}
         >
             {deleted ? (
-                <div className="flex aspect-[4/3] items-center justify-center bg-subtle p-3 text-center text-xs text-fg-muted">资源已删除</div>
-            ) : cover ? (
-                <img src={cover} alt={title} className="aspect-[4/3] w-full object-cover" />
-            ) : (
-                <div className="flex aspect-[4/3] items-center justify-center bg-subtle p-3 text-center text-xs leading-5 text-fg-muted">{title}</div>
-            )}
-            <div className="p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                    <span className="line-clamp-1 text-xs font-medium text-fg">{title}</span>
-                    <Tag className="m-0 shrink-0 text-[10px]">{kind === "image" ? "图片" : kind === "video" ? "视频" : kind === "audio" ? "音频" : kind === "group" ? "组" : "文本"}</Tag>
+                <div className="flex size-full items-center justify-center p-3 text-center text-xs text-fg-muted">资源已删除</div>
+            ) : src ? (
+                kind === "video" ? (
+                    <video src={src} muted playsInline className="size-full object-cover" />
+                ) : (
+                    <img src={src} alt={title} className="size-full object-cover transition duration-300 group-hover:scale-[1.03]" />
+                )
+            ) : kind === "text" ? (
+                <div className="flex size-full flex-col gap-1.5 p-3">
+                    <FileText className="size-4 shrink-0 text-fg-faint" />
+                    <span className="line-clamp-4 text-xs leading-5 text-fg-muted">{title}</span>
                 </div>
+            ) : (
+                <div className="flex size-full flex-col items-center justify-center gap-2 p-3 text-fg-faint">
+                    {kind === "audio" ? <Music4 className="size-6" /> : kind === "group" ? <Layers className="size-6" /> : kind === "video" ? <Film className="size-6" /> : <FileText className="size-6" />}
+                    <span className="line-clamp-2 text-center text-[11px] leading-4">{title}</span>
+                </div>
+            )}
+
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-2.5 pb-2 pt-7 opacity-0 transition group-hover:opacity-100">
+                <div className="line-clamp-1 text-[11px] font-medium text-white">{title}</div>
             </div>
-            {!deleted ? <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-accent-solid/0 text-sm font-medium text-white opacity-0 transition group-hover:bg-accent-solid/55 group-hover:opacity-100">插入</div> : null}
+            <span className="absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white/90">{KIND_LABEL[kind] || kind}</span>
+            {kind === "video" && src ? <Play className="absolute left-1/2 top-1/2 size-6 -translate-x-1/2 -translate-y-1/2 fill-white/80 text-white/80" /> : null}
+            {selected ? (
+                <span className="absolute right-2 top-2 flex size-5 items-center justify-center rounded-full bg-accent-solid text-accent-solid-fg">
+                    <Check className="size-3.5" />
+                </span>
+            ) : null}
         </button>
     );
 }
 
-function MyAssetsTab({ onInsert, selectionLimit, externalSelectedCount = 0, onSelectionChange }: { onInsert: (payload: InsertAssetPayload) => void; selectionLimit?: number; externalSelectedCount?: number; onSelectionChange?: (payloads: InsertAssetPayload[]) => void }) {
+function MyAssetsTab({
+    onInsert,
+    selectionLimit,
+    externalSelectedCount = 0,
+    onSelectionChange,
+    onUpload,
+    uploading,
+}: {
+    onInsert: (payload: InsertAssetPayload) => void;
+    selectionLimit?: number;
+    externalSelectedCount?: number;
+    onSelectionChange?: (payloads: InsertAssetPayload[]) => void;
+    onUpload: () => void;
+    uploading: boolean;
+}) {
     const assets = useAssetStore((state) => state.assets);
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState(selectionLimit ? "image" : "all");
@@ -185,9 +245,9 @@ function MyAssetsTab({ onInsert, selectionLimit, externalSelectedCount = 0, onSe
         <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
                 <Input
-                    className="w-56"
-                    size="small"
-                    prefix={<Search className="size-3.5 text-fg-faint" />}
+                    className="!w-64"
+                    size="middle"
+                    prefix={<Search className="size-4 text-fg-faint" />}
                     placeholder="搜索资产"
                     value={keyword}
                     allowClear
@@ -196,12 +256,12 @@ function MyAssetsTab({ onInsert, selectionLimit, externalSelectedCount = 0, onSe
                         setKeyword(e.target.value);
                     }}
                 />
-                <div className="flex gap-1.5">
+                <div className="thin-scrollbar flex flex-1 gap-1.5 overflow-x-auto pb-1">
                     {kindOptions.map((opt) => (
                         <Tag.CheckableTag
                             key={opt.value}
                             checked={kindFilter === opt.value}
-                            className={cn("prompt-filter-tag", kindFilter === opt.value && "is-active")}
+                            className={cn("prompt-filter-tag shrink-0", kindFilter === opt.value && "is-active")}
                             onChange={() => {
                                 setPage(1);
                                 setKindFilter(opt.value);
@@ -211,14 +271,29 @@ function MyAssetsTab({ onInsert, selectionLimit, externalSelectedCount = 0, onSe
                         </Tag.CheckableTag>
                     ))}
                 </div>
+                <Button icon={<Upload className="size-4" />} loading={uploading} onClick={onUpload}>
+                    上传本地图片
+                </Button>
             </div>
 
             {visible.length ? (
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid max-h-[52vh] grid-cols-3 gap-3 overflow-y-auto pr-1 sm:grid-cols-4 lg:grid-cols-5">
                     {visible.map((asset) => {
                         const selected = selectedIds.has(asset.id);
                         const disabled = isMultiSelect && (asset.kind !== "image" || (selectedIds.size + externalSelectedCount >= (selectionLimit || 0) && !selected));
-                        return <PickerCard key={asset.id} title={asset.title} kind={asset.kind} cover={asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "")} deleted={asset.metadata?.resourceDeleted === true} selected={selected} disabled={disabled} onClick={() => handleInsert(asset)} />;
+                        return (
+                            <PickerCard
+                                key={asset.id}
+                                title={asset.title}
+                                kind={asset.kind}
+                                cover={asset.coverUrl || ""}
+                                dataUrl={asset.kind === "image" ? asset.data.dataUrl : ""}
+                                deleted={asset.metadata?.resourceDeleted === true}
+                                selected={selected}
+                                disabled={disabled}
+                                onClick={() => handleInsert(asset)}
+                            />
+                        );
                     })}
                 </div>
             ) : (
