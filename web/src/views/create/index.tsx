@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, Check, ChevronLeft, ChevronRight, FolderPlus, History, ListChecks, LoaderCircle, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, BookOpen, Check, ChevronLeft, ChevronRight, FolderPlus, History, ListChecks, LoaderCircle, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { splitDataUrl } from "@/lib/canvas/canvas-image-data";
@@ -202,6 +203,7 @@ export default function QuickCreatePage() {
     const promptExpandRef = useRef<HTMLButtonElement>(null);
     const [running, setRunning] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    const [promptLibraryOpen, setPromptLibraryOpen] = useState(false);
     // 画布图片节点同款能力：按行列切分、蒙版局部修改。
     const [splitItem, setSplitItem] = useState<ImageGenerationLogItem | null>(null);
     const [maskItem, setMaskItem] = useState<ImageGenerationLogItem | null>(null);
@@ -2068,6 +2070,11 @@ export default function QuickCreatePage() {
                                             <Plus className={`size-4 ${TEXT_MUTED}`} />
                                         </button>
                                     </Tooltip>
+                                    <Tooltip title="从提示词库选择">
+                                        <button type="button" onClick={() => setPromptLibraryOpen(true)} className="rounded-full p-1.5 transition hover:bg-surface-hover" aria-label="查看提示词库">
+                                            <BookOpen className={`size-4 ${TEXT_MUTED}`} />
+                                        </button>
+                                    </Tooltip>
                                     <Tooltip title="从我的资产选择">
                                         <button type="button" onClick={() => setAssetPickerOpen(true)} className="rounded-full p-1.5 transition hover:bg-surface-hover" aria-label="从我的资产选择">
                                             <FolderPlus className={`size-4 ${TEXT_MUTED}`} />
@@ -2114,6 +2121,7 @@ export default function QuickCreatePage() {
                 }}
             />
             <AssetPickerModal open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onInsert={(payload) => void insertPickedAsset(payload)} />
+            <PromptSelectDialog open={promptLibraryOpen} onOpenChange={setPromptLibraryOpen} onSelect={(value) => setPrompt(value)} />
             {/* 和画布图片节点同款的两个编辑能力 */}
             <CanvasNodeSplitDialog dataUrl={splitItem?.image?.dataUrl || ""} open={Boolean(splitItem)} onClose={() => setSplitItem(null)} onConfirm={(params) => void confirmSplitImage(params)} description={(count) => `生成 ${count} 张切片，确认后直接加入当前创作记录`} />
             <CanvasNodeMaskEditDialog dataUrl={maskItem?.image?.dataUrl || ""} open={Boolean(maskItem)} onClose={() => setMaskItem(null)} onConfirm={(payload) => void confirmMaskEdit(payload)} />

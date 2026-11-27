@@ -12,7 +12,7 @@ import { AppTopNav } from "@/components/layout/app-top-nav";
 
 export default function UserLayout({ children }: { children: ReactNode }) {
     const pathname = usePathname();
-    const needAuth = pathname === "/assets" || pathname === "/create" || pathname === "/image" || pathname === "/video" || pathname === "/files" || pathname === "/credits" || pathname === "/canvas" || pathname.startsWith("/canvas/");
+    const needAuth = pathname === "/assets" || pathname === "/create" || pathname === "/credits" || pathname === "/canvas" || pathname.startsWith("/canvas/");
     // 画布编辑页把侧栏收成只显示图标，并把空间让给画布；顶栏交给画布自己的工具栏。
     const isCanvasEditor = pathname.startsWith("/canvas/");
 
