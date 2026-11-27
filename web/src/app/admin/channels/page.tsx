@@ -6,7 +6,9 @@ import type { ColumnsType } from "antd/es/table";
 import { Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
-import { CAPABILITY_OPTIONS, FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
+import { CAPABILITY_OPTIONS, CapabilityPicker } from "./components/capability-picker";
+import { FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
+import { InlineNumber, InlineText } from "./components/inline-fields";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 type ChannelModel = {
@@ -85,7 +87,6 @@ export default function AdminChannelsPage() {
     const [channelOpen, setChannelOpen] = useState(false);
     const [modelOpen, setModelOpen] = useState(false);
     const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
-    const [editingModel, setEditingModel] = useState<ChannelModel | null>(null);
     const [modelChannelId, setModelChannelId] = useState("");
     // 拉取到的上游模型名，按渠道缓存，添加模型时作为下拉候选。
     const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
@@ -255,22 +256,17 @@ export default function AdminChannelsPage() {
         }
     };
 
-    const openModel = (channel: Channel, model?: ChannelModel) => {
-        setEditingModel(model || null);
+    const openModel = (channel: Channel) => {
         setModelChannelId(channel.id);
-        modelForm.setFieldsValue(
-            model
-                ? { ...model }
-                : {
-                      channelId: channel.id,
-                      modelName: "",
-                      displayName: "",
-                      capabilities: ["image"],
-                      creditCost: 0,
-                      enabled: true,
-                      sortOrder: channel.models.length,
-                  },
-        );
+        modelForm.setFieldsValue({
+            channelId: channel.id,
+            modelName: "",
+            displayName: "",
+            capabilities: ["image"],
+            creditCost: 0,
+            enabled: true,
+            sortOrder: channel.models.length,
+        });
         setModelOpen(true);
     };
 
@@ -281,7 +277,7 @@ export default function AdminChannelsPage() {
             const payload = (await fetch("/go-api/admin/channels/models", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ...values, channelId: modelChannelId, id: editingModel?.id || "" }),
+                body: JSON.stringify({ ...values, channelId: modelChannelId, id: "" }),
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             message.success("模型已保存");
@@ -308,54 +304,92 @@ export default function AdminChannelsPage() {
         }
     };
 
+    const channelOf = (channelId: string) => channels.find((item) => item.id === channelId);
+
+    // 表格内联编辑：先乐观更新界面，再整行保存；失败就重新拉一遍。
+    const saveModel = async (model: ChannelModel, patch: Partial<ChannelModel>) => {
+        const next = { ...model, ...patch };
+        setChannels((prev) =>
+            prev.map((channel) =>
+                channel.id !== next.channelId ? channel : { ...channel, models: channel.models.map((item) => (item.id === next.id ? next : item)) },
+            ),
+        );
+        try {
+            const payload = (await fetch("/go-api/admin/channels/models", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    id: next.id,
+                    channelId: next.channelId,
+                    modelName: next.modelName,
+                    displayName: next.displayName,
+                    capabilities: next.capabilities,
+                    creditCost: next.creditCost,
+                    enabled: next.enabled,
+                    sortOrder: next.sortOrder,
+                }),
+            }).then((res) => res.json())) as { code: number; msg?: string };
+            if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
+            await load();
+        }
+    };
+
     const modelColumns: ColumnsType<ChannelModel> = [
         {
-            title: "模型",
-            dataIndex: "modelName",
+            title: "显示名称",
+            dataIndex: "displayName",
+            width: 190,
             render: (value: string, row) => (
                 <div className="min-w-0">
-                    <div className="truncate font-medium text-fg">{row.displayName || value}</div>
-                    {row.displayName && row.displayName !== value ? <div className="truncate text-xs text-fg-faint">{value}</div> : null}
+                    <InlineText value={value || ""} placeholder={row.modelName} onCommit={(next) => void saveModel(row, { displayName: next })} />
+                    <div className="truncate px-1 text-xs text-fg-faint">{row.modelName}</div>
                 </div>
             ),
         },
         {
             title: "能力",
             dataIndex: "capabilities",
-            width: 190,
+            width: 200,
             render: (values: string[], row) => (
-                <span className="flex flex-wrap gap-1">
-                    {(values || []).map((value) => {
-                        const key = MODEL_KEY_BY_CAPABILITY[value];
-                        const isDefault = Boolean(key) && String(config[key] || "") === `${row.channelId}::${row.modelName}`;
-                        return (
-                            <Tag key={value} color={isDefault ? "gold" : "blue"} icon={isDefault ? <Star className="size-3" /> : undefined}>
-                                {CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value}
-                            </Tag>
-                        );
-                    })}
-                </span>
+                <CapabilityPicker
+                    value={values || []}
+                    onChange={(next) => {
+                        if (!next.length) {
+                            message.warning("至少要保留一个能力");
+                            return;
+                        }
+                        void saveModel(row, { capabilities: next });
+                    }}
+                />
             ),
         },
         {
             title: "点数",
             dataIndex: "creditCost",
-            width: 88,
-            render: (value: number) => (value > 0 ? <span className="text-fg">{value}</span> : <span className="text-fg-faint">免费</span>),
+            width: 90,
+            render: (value: number, row) => <InlineNumber value={value} min={0} onCommit={(next) => void saveModel(row, { creditCost: next })} />,
         },
         {
-            title: "状态",
+            title: "排序",
+            dataIndex: "sortOrder",
+            width: 80,
+            render: (value: number, row) => <InlineNumber value={value} min={0} onCommit={(next) => void saveModel(row, { sortOrder: next })} />,
+        },
+        {
+            title: "启用",
             dataIndex: "enabled",
-            width: 88,
-            render: (value: boolean) => (value ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+            width: 72,
+            render: (value: boolean, row) => <Switch size="small" checked={value} onChange={(next) => void saveModel(row, { enabled: next })} />,
         },
         {
             title: "",
             key: "actions",
-            width: 130,
+            width: 96,
             align: "right",
             render: (_, row) => {
-                const channel = channels.find((item) => item.id === row.channelId);
+                const channel = channelOf(row.channelId);
                 return (
                     <Space size={4}>
                         <Dropdown
@@ -374,7 +408,6 @@ export default function AdminChannelsPage() {
                         >
                             <Button type="text" size="small" icon={<Star className="size-3.5" />} />
                         </Dropdown>
-                        <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openModel(channels.find((item) => item.id === row.channelId)!, row)} />
                         <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => void deleteModel(row)} />
                     </Space>
                 );
@@ -531,7 +564,7 @@ export default function AdminChannelsPage() {
                 </Modal>
 
                 <Modal
-                    title={editingModel ? "编辑模型" : "新增模型"}
+                    title="新增模型"
                     open={modelOpen}
                     onCancel={() => setModelOpen(false)}
                     onOk={() => void submitModel()}
@@ -553,8 +586,8 @@ export default function AdminChannelsPage() {
                             <Input placeholder="用户看到的名称" />
                         </Form.Item>
                         <div className="grid grid-cols-2 gap-3">
-                            <Form.Item name="capabilities" label="能力" rules={[{ required: true, message: "至少选择一个能力" }]} extra="可多选，例如同时支持生图和对话">
-                                <Select mode="multiple" options={CAPABILITY_OPTIONS} placeholder="选择能力" />
+                            <Form.Item name="capabilities" label="能力" rules={[{ required: true, message: "至少选择一个能力" }]} extra="点标签开关，可多选">
+                                <CapabilityPicker />
                             </Form.Item>
                             <Form.Item name="creditCost" label="每次消耗点数" extra="0 表示免费">
                                 <InputNumber className="w-full" min={0} />

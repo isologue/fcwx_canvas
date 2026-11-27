@@ -1,15 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Checkbox, Input, Modal, Tag } from "antd";
+import { Checkbox, Input, Modal } from "antd";
+import { CapabilityPicker } from "./capability-picker";
 
-export const CAPABILITY_OPTIONS = [
-    { value: "text", label: "语言" },
-    { value: "image", label: "生图" },
-    { value: "video", label: "视频" },
-    { value: "audio", label: "音频" },
-    { value: "file", label: "文件" },
-];
 
 export type FetchedModelItem = { name: string; capabilities: string[] };
 
@@ -66,11 +60,7 @@ export function FetchModelsModal({
 
     const toggleModel = (name: string) =>
         setSelected((value) => (value.includes(name) ? value.filter((item) => item !== name) : [...value, name]));
-    const toggleCapability = (name: string, capability: string) =>
-        setCaps((value) => {
-            const current = value[name] || [];
-            return { ...value, [name]: current.includes(capability) ? current.filter((item) => item !== capability) : [...current, capability] };
-        });
+
 
     const missing = selected.filter((name) => !(caps[name] || []).length);
 
@@ -123,16 +113,8 @@ export function FetchModelsModal({
                                 {added ? (
                                     <span className="text-xs text-fg-faint">已添加</span>
                                 ) : (
-                                    <div className="flex shrink-0 items-center gap-1">
-                                        {CAPABILITY_OPTIONS.map((option) => (
-                                            <Tag.CheckableTag
-                                                key={option.value}
-                                                checked={(caps[name] || []).includes(option.value)}
-                                                onChange={() => toggleCapability(name, option.value)}
-                                            >
-                                                {option.label}
-                                            </Tag.CheckableTag>
-                                        ))}
+                                    <div className="shrink-0">
+                                        <CapabilityPicker value={caps[name] || []} onChange={(next) => setCaps((value) => ({ ...value, [name]: next }))} />
                                     </div>
                                 )}
                             </div>
