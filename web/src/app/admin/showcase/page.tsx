@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { App, Button, Form, Input, InputNumber, Modal, Select, Switch, Tag, Tooltip, Upload } from "antd";
 import type { UploadProps } from "antd";
-import { ArrowDown, ArrowUp, ImagePlus, Images, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ImagePlus, Images, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
@@ -36,6 +36,9 @@ export default function AdminShowcasePage() {
     const [assetOpen, setAssetOpen] = useState(false);
     // 作品类型：图片或视频，首页按类型渲染。
     const [mediaType, setMediaType] = useState<"image" | "video">("image");
+    // 批量删除：进入选择模式后点卡片勾选。
+    const [selecting, setSelecting] = useState(false);
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const { logoUrl: siteLogo, setLogoUrl: setSiteLogo } = useSiteLogo();
     const [logoUploading, setLogoUploading] = useState(false);
 
@@ -258,6 +261,43 @@ export default function AdminShowcasePage() {
         }
     };
 
+    const toggleSelected = (id: string) => {
+        setSelectedIds((current) => {
+            const next = new Set(current);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    };
+
+    const exitSelecting = () => {
+        setSelecting(false);
+        setSelectedIds(new Set());
+    };
+
+    // 批量删除：后端只有单条删除接口，这里串行删掉选中的作品。
+    const removeSelected = () => {
+        if (!selectedIds.size) return;
+        const ids = Array.from(selectedIds);
+        modal.confirm({
+            title: `删除 ${ids.length} 个作品？`,
+            content: "删除后首页不再展示，配图不会自动清理。",
+            okText: "删除",
+            okButtonProps: { danger: true },
+            cancelText: "取消",
+            onOk: async () => {
+                try {
+                    for (const id of ids) await deleteShowcase(id);
+                    message.success(`已删除 ${ids.length} 个作品`);
+                    exitSelecting();
+                    await load();
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : "删除失败");
+                    await load();
+                }
+            },
+        });
+    };
     return (
         <AdminRequired>
             <main className="h-full overflow-auto bg-background text-fg">
@@ -268,14 +308,30 @@ export default function AdminShowcasePage() {
                         <p className="mt-1 text-sm text-fg-muted">这里配置的内容会出现在网站首页。顺序与启用状态即时生效，未配置时首页回落到提示词库。</p>
                     </div>
                     <div className="flex items-center gap-2">
-                        <Upload accept="image/*,video/*" multiple showUploadList={false} customRequest={uploadBatch}>
-                            <Button icon={<ImagePlus className="size-4" />} loading={uploading}>
-                                批量上传
-                            </Button>
-                        </Upload>
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openItem()}>
-                            添加作品
-                        </Button>
+                        {selecting ? (
+                            <>
+                                <span className="text-xs text-fg-muted">已选 {selectedIds.size} 个</span>
+                                <Button onClick={() => setSelectedIds(new Set(items.map((item) => item.id)))}>全选</Button>
+                                <Button danger disabled={!selectedIds.size} onClick={removeSelected}>
+                                    删除所选
+                                </Button>
+                                <Button onClick={exitSelecting}>取消</Button>
+                            </>
+                        ) : (
+                            <>
+                                <Upload accept="image/*,video/*" multiple showUploadList={false} customRequest={uploadBatch}>
+                                    <Button icon={<ImagePlus className="size-4" />} loading={uploading}>
+                                        批量上传
+                                    </Button>
+                                </Upload>
+                                <Button disabled={!items.length} onClick={() => setSelecting(true)}>
+                                    批量删除
+                                </Button>
+                                <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openItem()}>
+                                    添加作品
+                                </Button>
+                            </>
+                        )}
                     </div>
                 </div>
 
@@ -307,13 +363,22 @@ export default function AdminShowcasePage() {
                 {items.length ? (
                     <div className="columns-2 gap-4 sm:columns-3 lg:columns-4 [&>*]:mb-4">
                         {items.map((item, index) => (
-                            <div key={item.id} className="break-inside-avoid overflow-hidden rounded-xl border border-line bg-surface">
+                            <div
+                                key={item.id}
+                                className={`break-inside-avoid overflow-hidden rounded-xl border bg-surface ${selecting ? "cursor-pointer" : ""} ${selectedIds.has(item.id) ? "border-accent-solid ring-2 ring-accent-solid/40" : "border-line"}`}
+                                onClick={selecting ? () => toggleSelected(item.id) : undefined}
+                            >
                                 <div className="relative bg-subtle">
                                     {item.mediaType === "video" ? (
                                         <video src={item.imageUrl} muted loop playsInline preload="metadata" className="block h-auto w-full" />
                                     ) : (
                                         <PromptCover src={item.imageUrl} alt={item.title} className="block h-auto w-full" />
                                     )}
+                                    {selecting ? (
+                                        <span className={`absolute right-2 top-2 z-10 flex size-6 items-center justify-center rounded-full border ${selectedIds.has(item.id) ? "border-accent-solid bg-accent-solid text-accent-solid-fg" : "border-white/80 bg-black/35 text-white"}`}>
+                                            {selectedIds.has(item.id) ? <Check className="size-3.5" /> : null}
+                                        </span>
+                                    ) : null}
                                     {item.mediaType === "video" ? <span className="absolute bottom-2 right-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">视频</span> : null}
                                     {!item.enabled ? (
                                         <span className="absolute left-2 top-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-white">已停用</span>
@@ -328,20 +393,22 @@ export default function AdminShowcasePage() {
                                             </Tag>
                                         ))}
                                     </div>
-                                    <div className="flex items-center justify-between">
-                                        <div className="flex gap-1">
-                                            <Tooltip title="上移">
-                                                <Button type="text" size="small" icon={<ArrowUp className="size-3.5" />} disabled={index === 0} onClick={() => void move(index, -1)} />
-                                            </Tooltip>
-                                            <Tooltip title="下移">
-                                                <Button type="text" size="small" icon={<ArrowDown className="size-3.5" />} disabled={index === items.length - 1} onClick={() => void move(index, 1)} />
-                                            </Tooltip>
+                                    {selecting ? null : (
+                                        <div className="flex items-center justify-between">
+                                            <div className="flex gap-1">
+                                                <Tooltip title="上移">
+                                                    <Button type="text" size="small" icon={<ArrowUp className="size-3.5" />} disabled={index === 0} onClick={() => void move(index, -1)} />
+                                                </Tooltip>
+                                                <Tooltip title="下移">
+                                                    <Button type="text" size="small" icon={<ArrowDown className="size-3.5" />} disabled={index === items.length - 1} onClick={() => void move(index, 1)} />
+                                                </Tooltip>
+                                            </div>
+                                            <div className="flex gap-1">
+                                                <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openItem(item)} />
+                                                <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => remove(item)} />
+                                            </div>
                                         </div>
-                                        <div className="flex gap-1">
-                                            <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openItem(item)} />
-                                            <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => remove(item)} />
-                                        </div>
-                                    </div>
+                                    )}
                                 </div>
                             </div>
                         ))}
