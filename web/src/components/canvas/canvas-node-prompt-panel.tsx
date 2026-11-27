@@ -109,8 +109,8 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                 placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
             />
 
-            <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+            <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Tooltip title={t("canvas.promptPanel.expandEditor")}>
                         <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={openExpandedEditor} aria-label={t("canvas.promptPanel.expandEditor")} />
                     </Tooltip>
@@ -149,7 +149,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                                 type="button"
                                 aria-label={`切换模型来源-${mode}`}
                                 onClick={toggleChannelModelMode}
-                                className="h-10 shrink-0 rounded-full border px-3 text-[11px]"
+                                className="h-10 shrink-0 whitespace-nowrap rounded-full border px-3 text-[11px]"
                                 style={{ borderColor: theme.node.stroke, color: theme.node.text, background: channelModelMode ? theme.node.fill : "transparent" }}
                             >
                                 {channelModelMode ? "渠道" : "分组"}
