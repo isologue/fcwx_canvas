@@ -32,7 +32,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
+import type { GeneratedImage, GenerationLog, ImageGenerationLogItem, LogMediaResult } from "@/types/image-generation";
 
 import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
 import { FileCarousel, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
@@ -191,11 +191,11 @@ export default function QuickCreatePage() {
     // 视频模式：参考视频/音频与单条生成结果（视频目前一次出一条）。
     const [videoRefs, setVideoRefs] = useState<ReferenceVideo[]>([]);
     const [audioRefs, setAudioRefs] = useState<ReferenceAudio[]>([]);
-    const [videos, setVideos] = useState<QuickVideoResult[]>([]);
+    const [videos, setVideos] = useState<LogMediaResult[]>([]);
     // PPT/PSD 模式：一次生成一个文件，结果可直接下载。
     const [fileKind, setFileKind] = useState<EditableFileKind>("ppt");
-    const [files, setFiles] = useState<QuickFileResult[]>([]);
-    const [audios, setAudios] = useState<Array<{ id: string; status: "pending" | "success" | "failed"; url?: string; name?: string; error?: string; meta?: ItemRequestMeta }>>([]);
+    const [files, setFiles] = useState<LogMediaResult[]>([]);
+    const [audios, setAudios] = useState<LogMediaResult[]>([]);
     /*
      * 参数直接读写全局配置：默认值来自管理员在「默认配置」里设的全站默认，
      * 用户改任何一项都会通过 updateConfig 无感写进自己的偏好。
@@ -257,6 +257,62 @@ export default function QuickCreatePage() {
      * 补转存：记录里的图如果只有上游临时地址、没有 storageKey（比如转存还没跑完就刷新了），
      * 打开这条记录时静默补一次，成功后把地址换成站内存储。同一条记录在一次会话里只补一次。
      */
+    /*
+     * 视频 / 文件 / 音频结果也存进会话记录：生成时建一条记录，结果变化就写回。
+     * mediaLogIdRef 记录当前媒体记录 id；加载历史记录时把结果还原到本地状态。
+     */
+    const mediaLogIdRef = useRef<string | null>(null);
+    const mediaLogLoadedRef = useRef<string | null>(null);
+
+    const ensureMediaLog = useCallback(
+        (text: string, modelValue: string) => {
+            const existing = activeLogId ? logsRef.current.find((entry) => entry.id === activeLogId) : undefined;
+            const log: GenerationLog = existing
+                ? { ...existing, prompt: text, model: modelValue, status: "生成中" }
+                : buildImageGenerationLog({
+                      prompt: text,
+                      model: modelValue,
+                      config: { ...effectiveConfig, count: "1" },
+                      references: [],
+                      durationMs: 0,
+                      successCount: 0,
+                      failCount: 0,
+                      status: "生成中",
+                      images: [],
+                      items: [],
+                  });
+            setLogState(existing ? logsRef.current.map((entry) => (entry.id === log.id ? log : entry)) : [log, ...logsRef.current]);
+            mediaLogIdRef.current = log.id;
+            if (log.id !== activeLogId) setActiveLogId(log.id);
+            return log.id;
+        },
+        [activeLogId, effectiveConfig, setLogState],
+    );
+
+    // 结果变化时写回记录（进度、成功地址、错误都同步）。
+    useEffect(() => {
+        const logId = mediaLogIdRef.current;
+        if (!logId) return;
+        patchLog(logId, (log) => ({ ...log, videos, files, audios }));
+        const latest = logsRef.current.find((entry) => entry.id === logId);
+        if (latest) void logStore.setItem(latest.id, compactImageLogTraces(latest));
+    }, [videos, files, audios, patchLog]);
+
+    // 切到历史记录时还原该记录里的媒体结果（记录列表可能晚于 activeLogId 加载，所以依赖 logs）。
+    useEffect(() => {
+        if (!activeLogId || mediaLogLoadedRef.current === activeLogId) return;
+        if (mediaLogIdRef.current === activeLogId) {
+            mediaLogLoadedRef.current = activeLogId;
+            return;
+        }
+        const log = logsRef.current.find((entry) => entry.id === activeLogId);
+        if (!log) return;
+        mediaLogLoadedRef.current = activeLogId;
+        setVideos(log.videos || []);
+        setFiles(log.files || []);
+        setAudios(log.audios || []);
+        mediaLogIdRef.current = log.videos?.length || log.files?.length || log.audios?.length ? activeLogId : null;
+    }, [activeLogId, logs]);
     const repairingRef = useRef(new Set<string>());
     const repairedRef = useRef(new Set<string>());
     const repairLogImages = useCallback(
@@ -642,6 +698,7 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
+        ensureMediaLog(text, effectiveConfig.videoModel || effectiveConfig.model);
         const videoId = nanoid();
         const patchVideo = (patch: Partial<QuickVideoResult>) => setVideos((value) => value.map((item) => (item.id === videoId ? { ...item, ...patch } : item)));
         setVideos((value) => [...value, { id: videoId, status: "pending", meta: { model: videoModel, resolution: effectiveConfig.vquality, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
@@ -712,6 +769,7 @@ export default function QuickCreatePage() {
             message.warning("PSD 生成至少需要一张参考图");
             return;
         }
+        ensureMediaLog(text, effectiveConfig.fileModel || effectiveConfig.model);
         const fileId = nanoid();
         const patchFile = (patch: Partial<QuickFileResult>) => setFiles((value) => value.map((item) => (item.id === fileId ? { ...item, ...patch } : item)));
         setFiles((value) => [...value, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
@@ -760,6 +818,7 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
+        ensureMediaLog(text, audioModel);
         const audioId = nanoid();
         const patchAudio = (patch: Partial<(typeof audios)[number]>) => setAudios((value) => value.map((item) => (item.id === audioId ? { ...item, ...patch } : item)));
         const format = effectiveConfig.audioFormat || "mp3";
@@ -812,6 +871,11 @@ export default function QuickCreatePage() {
 
     const reset = () => {
         setActiveLogId(null);
+        mediaLogIdRef.current = null;
+        mediaLogLoadedRef.current = null;
+        setVideos([]);
+        setFiles([]);
+        setAudios([]);
         setPrompt("");
         setReferences([]);
     };
@@ -1041,7 +1105,7 @@ export default function QuickCreatePage() {
                                         <div key={audio.id} className="rounded-xl border border-line bg-surface p-3">
                                             <div className="mb-2 flex items-center justify-between gap-2">
                                                 <span className="truncate text-xs text-fg-faint">
-                                                    {audio.meta ? [audio.meta.model, audio.meta.quality, audio.meta.kind ? audioFormatLabel(audio.meta.kind) : ""].filter(Boolean).join(" · ") : ""}
+                                                    {audio.meta ? [audio.meta.model ? modelOptionName(audio.meta.model) : "", audio.meta.quality, audio.meta.kind ? audioFormatLabel(audio.meta.kind) : ""].filter(Boolean).join(" · ") : ""}
                                                 </span>
                                                 {audio.status === "success" ? (
                                                     <button type="button" onClick={() => saveAs(audio.url!, audio.name || "audio.mp3")} className="shrink-0 rounded px-1.5 py-1 transition hover:bg-surface-hover">

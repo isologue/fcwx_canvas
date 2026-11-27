@@ -57,6 +57,16 @@ export type ImageGenerationLogItem = {
     responseResult?: unknown;
 };
 
+/** 视频 / 文件 / 音频这类非图片结果，和图片 item 一起存进同一条会话记录。 */
+export type LogMediaResult = {
+    id: string;
+    status: "pending" | "success" | "failed";
+    url?: string;
+    name?: string;
+    error?: string;
+    meta?: ItemRequestMeta;
+};
+
 export type GenerationLog = {
     id: string;
     createdAt: number;
@@ -77,6 +87,10 @@ export type GenerationLog = {
     items: ImageGenerationLogItem[];
     images: GeneratedImage[];
     thumbnails: string[];
+    /** 视频 / 文件 / 音频结果，和图片 items 一起存进同一条记录。 */
+    videos?: LogMediaResult[];
+    files?: LogMediaResult[];
+    audios?: LogMediaResult[];
     agentTaskId?: string;
 };
 

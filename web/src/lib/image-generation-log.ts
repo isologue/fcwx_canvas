@@ -39,9 +39,11 @@ export function normalizeImageLogItem(item: ImageGenerationLogItem): ImageGenera
 export function finalizeImageLog(log: GenerationLog): GenerationLog {
     const items = log.items || [];
     const images = items.map((item) => item.image).filter((image): image is GeneratedImage => Boolean(image));
-    const successCount = items.filter((item) => item.status === "success").length;
-    const failCount = items.filter((item) => item.status === "failed").length;
-    const pending = items.some((item) => !["success", "failed"].includes(item.status));
+    // 视频 / 文件 / 音频结果也存在同一条记录里，状态统计要一起算。
+    const media = [...(log.videos || []), ...(log.files || []), ...(log.audios || [])];
+    const successCount = items.filter((item) => item.status === "success").length + media.filter((item) => item.status === "success").length;
+    const failCount = items.filter((item) => item.status === "failed").length + media.filter((item) => item.status === "failed").length;
+    const pending = items.some((item) => !["success", "failed"].includes(item.status)) || media.some((item) => item.status === "pending");
     return {
         ...log,
         items,
