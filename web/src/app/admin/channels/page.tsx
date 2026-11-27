@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { App, AutoComplete, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip } from "antd";
+import { useEffect, useRef, useState } from "react";
+import { App, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
+import { GripVertical, Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS, CapabilityPicker } from "./components/capability-picker";
@@ -49,16 +49,6 @@ type ChannelForm = {
     sortOrder: number;
 };
 
-type ModelForm = {
-    id?: string;
-    channelId: string;
-    modelName: string;
-    displayName?: string;
-    capabilities: string[];
-    creditCost: number;
-    enabled: boolean;
-    sortOrder: number;
-};
 
 // 每个能力在全局配置里对应的默认模型字段。设为默认就是写这几个键。
 const MODEL_KEY_BY_CAPABILITY: Record<string, keyof AiConfig> = {
@@ -80,16 +70,11 @@ const API_FORMAT_OPTIONS = [
 export default function AdminChannelsPage() {
     const { message } = App.useApp();
     const [channelForm] = Form.useForm<ChannelForm>();
-    const [modelForm] = Form.useForm<ModelForm>();
     const [channels, setChannels] = useState<Channel[]>([]);
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [channelOpen, setChannelOpen] = useState(false);
-    const [modelOpen, setModelOpen] = useState(false);
     const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
-    const [modelChannelId, setModelChannelId] = useState("");
-    // 拉取到的上游模型名，按渠道缓存，添加模型时作为下拉候选。
-    const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
     const [fetchingId, setFetchingId] = useState("");
     // 拉取结果弹窗：选模型 + 逐个点能力，批量添加。
     const [fetchModal, setFetchModal] = useState<{ channel: Channel; models: string[] } | null>(null);
@@ -183,7 +168,6 @@ export default function AdminChannelsPage() {
             };
             if (payload.code !== 0) throw new Error(payload.msg || "拉取失败");
             const models = payload.data?.models || [];
-            setFetchedModels((prev) => ({ ...prev, [channel.id]: models }));
             if (!models.length) {
                 message.warning("上游没有返回模型");
                 return;
@@ -256,9 +240,13 @@ export default function AdminChannelsPage() {
         }
     };
 
-    const openModel = (channel: Channel) => {
-        setModelChannelId(channel.id);
-        modelForm.setFieldsValue({
+    const channelOf = (channelId: string) => channels.find((item) => item.id === channelId);
+    const isDraft = (model: ChannelModel) => model.id.startsWith("draft-");
+
+    // 加模型：直接在列表末尾插一行空白草稿，填名字后自动创建。
+    const addModelDraft = (channel: Channel) => {
+        const draft: ChannelModel = {
+            id: `draft-${Date.now().toString(36)}`,
             channelId: channel.id,
             modelName: "",
             displayName: "",
@@ -266,31 +254,78 @@ export default function AdminChannelsPage() {
             creditCost: 0,
             enabled: true,
             sortOrder: channel.models.length,
-        });
-        setModelOpen(true);
+        };
+        setChannels((prev) => prev.map((item) => (item.id === channel.id ? { ...item, models: [...item.models, draft] } : item)));
+        window.setTimeout(() => document.querySelector('[data-draft-row="1"] input')?.scrollIntoView({ block: "nearest" }), 60);
     };
 
-    const submitModel = async () => {
-        const values = await modelForm.validateFields();
-        setSaving(true);
+    const persistModel = async (model: ChannelModel) => {
         try {
             const payload = (await fetch("/go-api/admin/channels/models", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ...values, channelId: modelChannelId, id: "" }),
+                body: JSON.stringify({
+                    id: model.id,
+                    channelId: model.channelId,
+                    modelName: model.modelName,
+                    displayName: model.displayName,
+                    capabilities: model.capabilities,
+                    creditCost: model.creditCost,
+                    enabled: model.enabled,
+                    sortOrder: model.sortOrder,
+                }),
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
-            message.success("模型已保存");
-            setModelOpen(false);
-            await load();
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存失败");
-        } finally {
-            setSaving(false);
+            await load();
+        }
+    };
+
+    // 表格内联编辑统一入口：先乐观更新界面；草稿行只改本地，等名字填好再创建。
+    const updateModel = (model: ChannelModel, patch: Partial<ChannelModel>) => {
+        const next = { ...model, ...patch };
+        setChannels((prev) =>
+            prev.map((channel) => (channel.id === next.channelId ? { ...channel, models: channel.models.map((item) => (item.id === next.id ? next : item)) } : channel)),
+        );
+        if (isDraft(model)) return;
+        void persistModel(next);
+    };
+
+    const createDraft = async (channel: Channel, draft: ChannelModel) => {
+        const name = draft.modelName.trim();
+        if (!name) {
+            message.error("模型名称必填");
+            return;
+        }
+        try {
+            const payload = (await fetch("/go-api/admin/channels/models", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    channelId: channel.id,
+                    modelName: name,
+                    displayName: draft.displayName,
+                    capabilities: draft.capabilities,
+                    creditCost: draft.creditCost,
+                    enabled: draft.enabled,
+                    sortOrder: draft.sortOrder,
+                }),
+            }).then((res) => res.json())) as { code: number; msg?: string };
+            if (payload.code !== 0) throw new Error(payload.msg || "添加失败");
+            message.success(`已添加 ${name}`);
+            await load();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "添加失败");
         }
     };
 
     const deleteModel = async (model: ChannelModel) => {
+        // 草稿还没落库，直接从本地移除。
+        if (isDraft(model)) {
+            setChannels((prev) => prev.map((channel) => (channel.id === model.channelId ? { ...channel, models: channel.models.filter((item) => item.id !== model.id) } : channel)));
+            return;
+        }
         try {
             const payload = (await fetch(`/go-api/admin/channels/models/${encodeURIComponent(model.id)}`, { method: "DELETE" }).then((res) => res.json())) as {
                 code: number;
@@ -304,54 +339,109 @@ export default function AdminChannelsPage() {
         }
     };
 
-    const channelOf = (channelId: string) => channels.find((item) => item.id === channelId);
+    // 拖动排序：拖动过程中只改本地顺序，松手才把新的 sortOrder 批量写回去。
+    const dragRef = useRef<{ channel: Channel; index: number } | null>(null);
+    const channelsRef = useRef(channels);
+    channelsRef.current = channels;
 
-    // 表格内联编辑：先乐观更新界面，再整行保存；失败就重新拉一遍。
-    const saveModel = async (model: ChannelModel, patch: Partial<ChannelModel>) => {
-        const next = { ...model, ...patch };
-        setChannels((prev) =>
-            prev.map((channel) =>
-                channel.id !== next.channelId ? channel : { ...channel, models: channel.models.map((item) => (item.id === next.id ? next : item)) },
-            ),
-        );
-        try {
-            const payload = (await fetch("/go-api/admin/channels/models", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    id: next.id,
-                    channelId: next.channelId,
-                    modelName: next.modelName,
-                    displayName: next.displayName,
-                    capabilities: next.capabilities,
-                    creditCost: next.creditCost,
-                    enabled: next.enabled,
-                    sortOrder: next.sortOrder,
+    const startReorder = (channel: Channel, index: number, event: React.PointerEvent) => {
+        event.preventDefault();
+        dragRef.current = { channel, index };
+        const onMove = (moveEvent: PointerEvent) => {
+            const state = dragRef.current;
+            if (!state) return;
+            const rows = Array.from(document.querySelectorAll<HTMLTableRowElement>(`tr[data-model-row="${channel.id}"]`));
+            if (!rows.length) return;
+            const hovered = rows.findIndex((row) => {
+                const rect = row.getBoundingClientRect();
+                return moveEvent.clientY < rect.top + rect.height / 2;
+            });
+            const to = hovered < 0 ? rows.length - 1 : hovered;
+            if (to === state.index) return;
+            const from = state.index;
+            state.index = to;
+            setChannels((prev) =>
+                prev.map((item) => {
+                    if (item.id !== channel.id) return item;
+                    const models = [...item.models];
+                    const [moved] = models.splice(from, 1);
+                    models.splice(to, 0, moved);
+                    return { ...item, models };
                 }),
-            }).then((res) => res.json())) as { code: number; msg?: string };
-            if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "保存失败");
-            await load();
-        }
+            );
+        };
+        const onUp = async () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            dragRef.current = null;
+            const latest = channelsRef.current.find((item) => item.id === channel.id);
+            if (!latest) return;
+            for (const [order, model] of latest.models.entries()) {
+                if (isDraft(model)) continue;
+                if (model.sortOrder === order) continue;
+                await persistModel({ ...model, sortOrder: order });
+            }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
     };
 
     const modelColumns: ColumnsType<ChannelModel> = [
         {
+            title: "",
+            key: "drag",
+            width: 36,
+            render: (_, row) => {
+                const channel = channelOf(row.channelId);
+                return (
+                    <button
+                        type="button"
+                        aria-label="拖动排序"
+                        disabled={!channel}
+                        onPointerDown={(event) => channel && startReorder(channel, channel.models.findIndex((item) => item.id === row.id), event)}
+                        className="cursor-grab touch-none rounded p-1 text-fg-faint transition hover:bg-surface-hover active:cursor-grabbing"
+                    >
+                        <GripVertical className="size-3.5" />
+                    </button>
+                );
+            },
+        },
+        {
+            title: "模型名称",
+            dataIndex: "modelName",
+            width: 210,
+            render: (value: string, row) => {
+                const channel = channelOf(row.channelId);
+                return (
+                    <InlineText
+                        value={value}
+                        required
+                        placeholder="必填，例如 gpt-image-2"
+                        onInvalid={() => message.error("模型名称必填")}
+                        onCommit={(next) => {
+                            if (!next) return;
+                            if (isDraft(row)) {
+                                void updateModel(row, { modelName: next });
+                                const draft = { ...row, modelName: next };
+                                if (channel) void createDraft(channel, draft);
+                                return;
+                            }
+                            void updateModel(row, { modelName: next });
+                        }}
+                    />
+                );
+            },
+        },
+        {
             title: "显示名称",
             dataIndex: "displayName",
-            width: 190,
-            render: (value: string, row) => (
-                <div className="min-w-0">
-                    <InlineText value={value || ""} placeholder={row.modelName} onCommit={(next) => void saveModel(row, { displayName: next })} />
-                    <div className="truncate px-1 text-xs text-fg-faint">{row.modelName}</div>
-                </div>
-            ),
+            width: 160,
+            render: (value: string, row) => <InlineText value={value || ""} placeholder={row.modelName || "留空用模型名"} onCommit={(next) => void updateModel(row, { displayName: next })} />,
         },
         {
             title: "能力",
             dataIndex: "capabilities",
-            width: 200,
+            width: 196,
             render: (values: string[], row) => (
                 <CapabilityPicker
                     value={values || []}
@@ -360,7 +450,7 @@ export default function AdminChannelsPage() {
                             message.warning("至少要保留一个能力");
                             return;
                         }
-                        void saveModel(row, { capabilities: next });
+                        void updateModel(row, { capabilities: next });
                     }}
                 />
             ),
@@ -368,28 +458,27 @@ export default function AdminChannelsPage() {
         {
             title: "点数",
             dataIndex: "creditCost",
-            width: 90,
-            render: (value: number, row) => <InlineNumber value={value} min={0} onCommit={(next) => void saveModel(row, { creditCost: next })} />,
-        },
-        {
-            title: "排序",
-            dataIndex: "sortOrder",
             width: 80,
-            render: (value: number, row) => <InlineNumber value={value} min={0} onCommit={(next) => void saveModel(row, { sortOrder: next })} />,
+            render: (value: number, row) => <InlineNumber value={value} min={0} onCommit={(next) => void updateModel(row, { creditCost: next })} />,
         },
         {
             title: "启用",
             dataIndex: "enabled",
-            width: 72,
-            render: (value: boolean, row) => <Switch size="small" checked={value} onChange={(next) => void saveModel(row, { enabled: next })} />,
+            width: 68,
+            render: (value: boolean, row) => <Switch size="small" checked={value} onChange={(next) => void updateModel(row, { enabled: next })} />,
         },
         {
             title: "",
             key: "actions",
-            width: 96,
+            width: 88,
             align: "right",
             render: (_, row) => {
                 const channel = channelOf(row.channelId);
+                if (isDraft(row)) {
+                    return (
+                        <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} aria-label="取消新增" onClick={() => void deleteModel(row)} />
+                    );
+                }
                 return (
                     <Space size={4}>
                         <Dropdown
@@ -479,7 +568,7 @@ export default function AdminChannelsPage() {
                                     <Button size="small" icon={<RefreshCw className={fetchingId === row.id ? "size-3.5 animate-spin" : "size-3.5"} />} loading={fetchingId === row.id} onClick={() => void fetchModels(row)}>
                                         拉取模型
                                     </Button>
-                                    <Button size="small" onClick={() => openModel(row)}>
+                                    <Button size="small" onClick={() => addModelDraft(row)}>
                                         加模型
                                     </Button>
                                     <Button type="text" size="small" icon={<Pencil className="size-3.5" />} onClick={() => openChannel(row)} />
@@ -496,8 +585,9 @@ export default function AdminChannelsPage() {
                                     size="small"
                                     dataSource={row.models}
                                     columns={modelColumns}
-                                    scroll={{ x: 720 }}
-                                    pagination={{ pageSize: 10, size: "small", hideOnSinglePage: true, showSizeChanger: false }}
+                                    scroll={{ x: 800 }}
+                                    pagination={false}
+                                    onRow={(model) => ({ "data-model-row": model.channelId, "data-draft-row": String(model.id.startsWith("draft-")) }) as React.HTMLAttributes<HTMLTableRowElement>}
                                 />
                             ) : (
                                 <div className="px-2 py-3 text-sm text-fg-faint">该渠道还没有模型，用户端不会出现可选项。</div>
@@ -563,46 +653,6 @@ export default function AdminChannelsPage() {
                     </Form>
                 </Modal>
 
-                <Modal
-                    title="新增模型"
-                    open={modelOpen}
-                    onCancel={() => setModelOpen(false)}
-                    onOk={() => void submitModel()}
-                    confirmLoading={saving}
-                    okText="保存"
-                    cancelText="取消"
-                    width={520}
-                    destroyOnHidden
-                >
-                    <Form form={modelForm} layout="vertical" className="mt-4">
-                        <Form.Item name="modelName" label="模型名称" rules={[{ required: true, message: "请选择或输入模型名称" }]} extra="先点渠道的「拉取模型」可直接选，也能手动输入">
-                            <AutoComplete
-                                options={(fetchedModels[modelChannelId] || []).map((name) => ({ value: name, label: name }))}
-                                filterOption={(input, option) => String(option?.value || "").toLowerCase().includes(input.toLowerCase())}
-                                placeholder={fetchedModels[modelChannelId]?.length ? "从拉取到的模型里选，或直接输入" : "例如：gpt-image-2（建议先拉取模型列表）"}
-                            />
-                        </Form.Item>
-                        <Form.Item name="displayName" label="显示名称" extra="留空则与模型名称一致">
-                            <Input placeholder="用户看到的名称" />
-                        </Form.Item>
-                        <div className="grid grid-cols-2 gap-3">
-                            <Form.Item name="capabilities" label="能力" rules={[{ required: true, message: "至少选择一个能力" }]} extra="点标签开关，可多选">
-                                <CapabilityPicker />
-                            </Form.Item>
-                            <Form.Item name="creditCost" label="每次消耗点数" extra="0 表示免费">
-                                <InputNumber className="w-full" min={0} />
-                            </Form.Item>
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                            <Form.Item name="sortOrder" label="排序">
-                                <InputNumber className="w-full" min={0} />
-                            </Form.Item>
-                            <Form.Item name="enabled" label="启用" valuePropName="checked">
-                                <Switch />
-                            </Form.Item>
-                        </div>
-                    </Form>
-                </Modal>
                 <FetchModelsModal
                     open={Boolean(fetchModal)}
                     channelName={fetchModal?.channel.name || ""}

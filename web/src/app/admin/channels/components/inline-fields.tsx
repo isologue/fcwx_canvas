@@ -10,12 +10,17 @@ import { Input, InputNumber } from "antd";
 export function InlineText({
     value,
     onCommit,
+    onInvalid,
     placeholder,
+    required = false,
     className = "",
 }: {
     value: string;
     onCommit: (value: string) => void;
+    /** 必填但留空时回调，同时把输入框还原成原值。 */
+    onInvalid?: () => void;
     placeholder?: string;
+    required?: boolean;
     className?: string;
 }) {
     const [draft, setDraft] = useState(value);
@@ -27,9 +32,16 @@ export function InlineText({
             size="small"
             value={draft}
             placeholder={placeholder}
+            status={required && !draft ? "warning" : undefined}
             onChange={(event) => setDraft(event.target.value)}
             onBlur={() => {
                 const next = draft.trim();
+                // 必填但空着：还原并提示，草稿行也提示（否则用户不知道没创建）。
+                if (required && !next) {
+                    setDraft(value);
+                    onInvalid?.();
+                    return;
+                }
                 if (next !== value) onCommit(next);
             }}
             onPressEnter={(event) => event.currentTarget.blur()}
