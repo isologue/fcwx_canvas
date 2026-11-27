@@ -80,6 +80,9 @@ export default function AdminChannelsPage() {
     const [fetchModal, setFetchModal] = useState<{ channel: Channel; models: string[] } | null>(null);
     const [addingModels, setAddingModels] = useState(false);
     const config = useConfigStore((state) => state.config);
+    const webdav = useConfigStore((state) => state.webdav);
+    // 参考素材走 URL 模式需要能生成公网地址，否则会退化成 FormData。
+    const webdavReady = Boolean(webdav?.enabled && webdav?.publicUrlPrefix);
     const replaceSharedConfig = useConfigStore((state) => state.replaceSharedConfig);
 
     const load = async () => {
@@ -115,7 +118,7 @@ export default function AdminChannelsPage() {
                       apiFormat: "openai",
                       apiFormatMode: "auto",
                       imageResponseFormat: "url",
-                      referenceImageRequestFormat: "json",
+                      referenceImageRequestFormat: "url",
                       enabled: true,
                       sortOrder: channels.length,
                   },
@@ -644,13 +647,27 @@ export default function AdminChannelsPage() {
                                     ]}
                                 />
                             </Form.Item>
+                            <Form.Item
+                                name="referenceImageRequestFormat"
+                                label="参考素材请求格式"
+                                extra={webdavReady ? "URL：把参考图转成公网地址；FormData：直接上传文件。" : "没有可用的 WebDAV 公网地址，URL 模式会自动退化成 FormData。"}
+                            >
+                                <Select
+                                    options={[
+                                        { value: "form-data", label: "FormData 上传" },
+                                        { value: "url", label: webdavReady ? "URL（公网地址）" : "URL（未开启 WebDAV）", disabled: !webdavReady },
+                                    ]}
+                                />
+                            </Form.Item>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
                             <Form.Item name="sortOrder" label="排序">
                                 <InputNumber className="w-full" min={0} />
                             </Form.Item>
+                            <Form.Item name="enabled" label="启用" valuePropName="checked">
+                                <Switch />
+                            </Form.Item>
                         </div>
-                        <Form.Item name="enabled" label="启用" valuePropName="checked">
-                            <Switch />
-                        </Form.Item>
                     </Form>
                 </Modal>
 

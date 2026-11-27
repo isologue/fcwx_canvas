@@ -119,7 +119,7 @@ func (s *ChannelService) attachModels(channels []model.Channel, onlyEnabled bool
 			APIFormat:                   ch.APIFormat,
 			APIFormatMode:               ch.APIFormatMode,
 			ImageResponseFormat:         ch.ImageResponseFormat,
-			ReferenceImageRequestFormat: ch.ReferenceImageRequestFormat,
+			ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(ch.ReferenceImageRequestFormat),
 			Enabled:                     ch.Enabled,
 			SortOrder:                   ch.SortOrder,
 			HasAPIKey:                   ch.APIKeyCipher != "",
@@ -172,7 +172,7 @@ func (s *ChannelService) Save(input ChannelInput) (ChannelView, error) {
 		APIFormat:                   defaultString(input.APIFormat, "openai"),
 		APIFormatMode:               defaultString(input.APIFormatMode, "auto"),
 		ImageResponseFormat:         defaultString(input.ImageResponseFormat, "url"),
-		ReferenceImageRequestFormat: defaultString(input.ReferenceImageRequestFormat, "json"),
+		ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(input.ReferenceImageRequestFormat),
 		Enabled:                     enabled,
 		SortOrder:                   input.SortOrder,
 	}
@@ -396,6 +396,14 @@ func normalizeCapabilities(input []string) ([]string, bool) {
 	return out, true
 }
 
+// normalizeReferenceImageRequestFormat 只认 form-data，其余（含历史值 json）一律按 url 处理。
+func normalizeReferenceImageRequestFormat(value string) string {
+	if strings.TrimSpace(value) == "form-data" {
+		return "form-data"
+	}
+	return "url"
+}
+
 func defaultString(value, fallback string) string {
 	if strings.TrimSpace(value) == "" {
 		return fallback
@@ -476,7 +484,7 @@ func (s *ChannelService) MigrateLegacy() (int, error) {
 			APIFormat:                   defaultString(legacy.APIFormat, "openai"),
 			APIFormatMode:               defaultString(legacy.APIFormatMode, "auto"),
 			ImageResponseFormat:         defaultString(legacy.ImageResponseFormat, "url"),
-			ReferenceImageRequestFormat: defaultString(legacy.ReferenceImageRequestFormat, "json"),
+			ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(legacy.ReferenceImageRequestFormat),
 			Enabled:                     true,
 			SortOrder:                   index,
 		}

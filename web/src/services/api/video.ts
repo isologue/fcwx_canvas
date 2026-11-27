@@ -178,7 +178,7 @@ export async function storeGeneratedVideo(result: VideoGenerationResult, title =
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, captureRequestParams?: CaptureRequestParams, requestFormat = config.referenceImageRequestFormat): Promise<VideoGenerationTaskHandle> {
     const resolvePublicImageUrl = createPublicImageUrlResolver();
-    if (requestFormat === "json") {
+    if (requestFormat === "url") {
         const seconds = normalizeVideoSeconds(config.videoSeconds);
         let images: string[];
         let referenceVideos: string[];
@@ -266,7 +266,7 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
     const size = normalizeMiniMaxSize(config.size, quality);
     const aspectRatio = highResolution ? normalizeMiniMaxAspectRatio(config.size) : undefined;
     const seconds = String(Math.max(1, Math.min(15, Number(normalizeVideoSeconds(config.videoSeconds)))));
-    if (requestFormat === "json") {
+    if (requestFormat === "url") {
         let images: string[];
         let referenceVideos: string[];
         let referenceAudios: string[];

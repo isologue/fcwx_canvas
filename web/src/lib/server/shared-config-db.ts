@@ -18,7 +18,7 @@ const defaultConfig = {
     apiKey: "",
     apiFormat: "openai",
     imageResponseFormat: "url",
-    referenceImageRequestFormat: "json",
+    referenceImageRequestFormat: "url",
     channels: [] as unknown[],
     model: "",
     imageModel: "",

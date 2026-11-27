@@ -20,7 +20,7 @@ type Channel struct {
 	APIFormat    string    `gorm:"column:api_format;type:text;not null;default:'openai'" json:"apiFormat"`
 	APIFormatMode string   `gorm:"column:api_format_mode;type:text;not null;default:'auto'" json:"apiFormatMode"`
 	ImageResponseFormat string `gorm:"column:image_response_format;type:text;not null;default:'url'" json:"imageResponseFormat"`
-	ReferenceImageRequestFormat string `gorm:"column:reference_image_request_format;type:text;not null;default:'json'" json:"referenceImageRequestFormat"`
+	ReferenceImageRequestFormat string `gorm:"column:reference_image_request_format;type:text;not null;default:'url'" json:"referenceImageRequestFormat"`
 	Enabled      bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
 	SortOrder    int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
 	CreatedAt    time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`

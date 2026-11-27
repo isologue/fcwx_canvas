@@ -9,7 +9,8 @@ import { useUserStore } from "@/stores/use-user-store";
 export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd";
 export type ApiFormatMode = "auto" | "manual";
 export type ImageResponseFormat = "url" | "b64_json";
-export type ReferenceImageRequestFormat = "form-data" | "json";
+/** 参考素材请求格式：form-data 直接上传文件；url 传公网地址（需要 WebDAV 公网前缀）。 */
+export type ReferenceImageRequestFormat = "form-data" | "url";
 export type ModelCapability = "image" | "video" | "text" | "audio" | "file";
 export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "xhigh";
 
@@ -118,7 +119,7 @@ export const defaultConfig: AiConfig = {
     apiKey: "",
     apiFormat: "openai",
     imageResponseFormat: "url",
-    referenceImageRequestFormat: "json",
+    referenceImageRequestFormat: "url",
     channels: [],
     model: "",
     imageModel: "",
@@ -387,7 +388,8 @@ function normalizeImageResponseFormat(value: unknown): ImageResponseFormat {
 }
 
 function normalizeReferenceImageRequestFormat(value: unknown): ReferenceImageRequestFormat {
-    return value === "form-data" ? "form-data" : "json";
+    // 历史值 "json" 等同于现在的 url 模式。
+    return value === "form-data" ? "form-data" : "url";
 }
 
 export function createModelChannel(channel?: Partial<ModelChannel>): ModelChannel {
@@ -404,7 +406,7 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
         apiFormat,
         apiFormatMode,
         imageResponseFormat: normalizeImageResponseFormat(channel?.imageResponseFormat),
-        referenceImageRequestFormat: apiFormat === "sd" ? "json" : normalizeReferenceImageRequestFormat(channel?.referenceImageRequestFormat),
+        referenceImageRequestFormat: apiFormat === "sd" ? "url" : normalizeReferenceImageRequestFormat(channel?.referenceImageRequestFormat),
         supportsWorkflowId: channel?.supportsWorkflowId === true,
         // 保留服务端下发的托管标记，否则 normalize 会把密钥托管模式丢掉，
         // 导致代理请求不带 channelId、拿不到真实密钥。
