@@ -542,6 +542,8 @@ export default function QuickCreatePage() {
 
     // 每条结果一个 AbortController：可以单独取消，也能被全局停止一起中断。
     const itemAbortsRef = useRef(new Map<string, AbortController>());
+    // 区分「用户点停止」和「切页面导致的卸载中断」：后者保留任务，回来能续上。
+    const explicitStopRef = useRef(false);
     const itemController = (key: string) => {
         const controller = new AbortController();
         itemAbortsRef.current.set(key, controller);
@@ -703,7 +705,15 @@ export default function QuickCreatePage() {
             return true;
         } catch (error) {
             if (signal.aborted) {
-                patchItem(logId, itemId, { status: "failed", error: "已取消生成" });
+                if (explicitStopRef.current) {
+                    patchItem(logId, itemId, { status: "failed", error: "已取消生成" });
+                    persistLog(logId);
+                    return false;
+                }
+                // 切到别的页面导致中断：上游任务还在，保留 task，回来自动续轮询。
+                const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+                if (current?.task) patchItem(logId, itemId, { status: "waiting", error: "页面已切换，返回后自动继续" });
+                else patchItem(logId, itemId, { status: "failed", error: "生成已中断，请重试" });
                 persistLog(logId);
                 return false;
             }
@@ -804,7 +814,25 @@ export default function QuickCreatePage() {
         if (!log || !item) return;
         const retryKey = `${logId}:${itemId}`;
         if (itemAbortsRef.current.has(retryKey)) return;
-        void runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model, count: "1" }, log.references || [], new AbortController().signal);
+        const target = effectiveConfig.imageModel || effectiveConfig.model;
+        const gate = userModelGate("image", target);
+        if (gate) {
+            message.warning(gate);
+            return;
+        }
+        // 用户模型要先把候选渠道解析出来，直接拿 um: 去请求会报「渠道不可用」。
+        const attempts = isUserModelValue(target)
+            ? (await resolveUserModelCandidates(userModelIdOf(target))).map((candidate) => candidate.modelId)
+            : [target];
+        if (!attempts.length) {
+            message.error("这个模型暂时没有可用渠道，请联系管理员");
+            return;
+        }
+        for (const attemptModel of attempts) {
+            const ok = await runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model: attemptModel, count: "1" }, log.references || [], new AbortController().signal);
+            if (ok) return;
+        }
+        message.error("所有渠道都失败了，请稍后再试或联系管理员");
     };
 
     const generate = async (overrideText?: string) => {
@@ -852,6 +880,7 @@ export default function QuickCreatePage() {
             message.error(referenceError);
             return;
         }
+        explicitStopRef.current = false;
         const controller = new AbortController();
         abortRef.current = controller;
         const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
@@ -1215,6 +1244,7 @@ export default function QuickCreatePage() {
         }
     };
     const stop = () => {
+        explicitStopRef.current = true;
         abortRef.current?.abort();
         abortRef.current = null;
         itemAbortsRef.current.forEach((controller) => controller.abort());
