@@ -1329,6 +1329,7 @@ export default function QuickCreatePage() {
     };
 
     const isImageMode = mode === "image";
+    const transparentBackground = effectiveConfig.background === "transparent";
 
     return (
         <div className="relative flex h-full min-h-0 bg-background text-foreground">
@@ -1665,6 +1666,21 @@ export default function QuickCreatePage() {
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, image: next }))}
                                         />
                                         <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
+                                        <Tooltip title={transparentBackground ? "当前：透明背景 —— 返回 PNG 带 alpha 通道；仅部分模型支持（如 gpt-image 系列），不支持的模型会按白底处理。" : "默认不透明背景。开启后请求上游生成透明背景图片，仅部分模型支持。"}>
+                                            <button
+                                                type="button"
+                                                aria-label="透明背景"
+                                                aria-pressed={transparentBackground}
+                                                onClick={() => {
+                                                    const next = transparentBackground ? "" : "transparent";
+                                                    updateConfig("background", next);
+                                                    if (next) message.info("已开启透明背景，仅部分模型支持，生成结果请确认是 PNG");
+                                                }}
+                                                className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${transparentBackground ? "border-fg bg-surface-hover" : "border-line hover:bg-surface-hover"}`}
+                                            >
+                                                <span className="text-fg-muted">{transparentBackground ? "透明背景" : "背景"}</span>
+                                            </button>
+                                        </Tooltip>
                                         <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
                                     </>
                                 ) : mode === "video" ? (
