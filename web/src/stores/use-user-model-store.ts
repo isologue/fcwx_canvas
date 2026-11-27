@@ -81,6 +81,18 @@ export function formatUserModelCost(model?: Pick<UserModelItem, "creditCost" | "
     return model.billingMode === "per_second" ? `${model.creditCost} 点/秒` : `${model.creditCost} 点/次`;
 }
 
+/**
+ * 预估一次生成消耗的点数：
+ * - 按次计费 × 数量（图片张数）
+ * - 按秒计费 × 时长（视频秒数）
+ * 没有用户模型（渠道调试模式）或免费时返回 0。
+ */
+export function estimateUserModelCost(model?: UserModelItem, options?: { count?: number; seconds?: number }) {
+    if (!model || model.creditCost <= 0) return 0;
+    const units = model.billingMode === "per_second" ? Math.max(1, Math.round(options?.seconds || 1)) : Math.max(1, Math.round(options?.count || 1));
+    return model.creditCost * units;
+}
+
 export function findUserModel(groups: UserModelGroup[], value?: string | null) {
     if (!isUserModelValue(value)) return undefined;
     const id = userModelIdOf(value!);

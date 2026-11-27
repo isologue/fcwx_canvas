@@ -27,7 +27,7 @@ import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionName, selectableModelsByCapability, setActiveUserModelId, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
+import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
@@ -194,6 +194,23 @@ export default function QuickCreatePage() {
     const count = Math.max(1, Math.min(500, Number(effectiveConfig.count) || 1));
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
+    // 当前模式选中的用户模型 + 预估消耗点数（按次×数量 / 按秒×时长）。
+    const activeUserModel = useMemo(() => {
+        if (mode === "video") return findUserModel(userModelGroups, effectiveConfig.videoModel || effectiveConfig.model);
+        if (mode === "file") return findUserModel(userModelGroups, effectiveConfig.fileModel || effectiveConfig.model);
+        return findUserModel(userModelGroups, model);
+    }, [mode, userModelGroups, effectiveConfig.videoModel, effectiveConfig.fileModel, effectiveConfig.model, model]);
+    const videoSecondsValue = Math.max(1, Math.round(Number(effectiveConfig.videoSeconds) || 1));
+    const estimatedCost = useMemo(
+        () => estimateUserModelCost(activeUserModel, { count: mode === "video" ? 1 : count, seconds: mode === "video" ? videoSecondsValue : undefined }),
+        [activeUserModel, mode, count, videoSecondsValue],
+    );
+    const estimatedCostDetail = useMemo(() => {
+        if (!activeUserModel || estimatedCost <= 0) return "";
+        if (activeUserModel.billingMode === "per_second") return `${activeUserModel.creditCost} 点/秒 × ${videoSecondsValue}s`;
+        const units = mode === "video" ? 1 : count;
+        return `${activeUserModel.creditCost} 点/次 × ${units}`;
+    }, [activeUserModel, estimatedCost, mode, count, videoSecondsValue]);
     // MiniMax 渠道才有工作流参数；模型 ID 形如 `channelId::modelName`，据此找所属渠道。
     const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
     const videoChannel = effectiveConfig.channels.find((channel) => videoModel.startsWith(`${channel.id}::`));
@@ -1129,6 +1146,13 @@ export default function QuickCreatePage() {
                                             <FolderPlus className={`size-4 ${TEXT_MUTED}`} />
                                         </button>
                                     </Tooltip>
+                                    {estimatedCost > 0 ? (
+                                        <Tooltip title={`预计消耗 ${estimatedCost} 点（${estimatedCostDetail}）`}>
+                                            <span data-testid="estimated-cost" className="shrink-0 rounded-full bg-subtle px-2 py-1 text-xs text-fg-muted">
+                                                ≈ {estimatedCost} 点
+                                            </span>
+                                        </Tooltip>
+                                    ) : null}
                                     {running ? (
                                         <button type="button" onClick={stop} className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90" aria-label="停止">
                                             <Square className="size-3.5 text-accent-solid-fg" />

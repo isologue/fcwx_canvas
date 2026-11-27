@@ -13,6 +13,8 @@ export function useUserModelPicker(capability: ModelCapability) {
     }, []);
 
     const options = useMemo(() => userModelsByCapability(groups, capability), [groups, capability]);
+    // 扁平的用户模型列表，用来按 id 反查定价信息。
+    const items = useMemo(() => groups.flatMap((group) => group.models.filter((model) => model.capabilities.includes(capability))), [groups, capability]);
     const labelOf = useCallback(
         (value: string) => {
             const userModel = findUserModel(groups, value);
@@ -22,7 +24,7 @@ export function useUserModelPicker(capability: ModelCapability) {
         [groups],
     );
 
-    return { groups: options, labelOf };
+    return { groups: options, labelOf, items };
 }
 
 /**

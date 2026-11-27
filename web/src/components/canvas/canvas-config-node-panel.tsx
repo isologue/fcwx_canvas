@@ -56,6 +56,13 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     };
     const config = buildNodeConfig(globalConfig, node, mode);
     const channelModels = useMemo(() => selectableModelsByCapability(config, mode), [config, mode]);
+    // 预估本次生成点数：按次看数量、按秒看时长。
+    const activeUserModel = activePicker.items.find((item) => `um:${item.id}` === config.model);
+    const estimateUnits = mode === "video" ? Math.max(1, Math.round(Number(config.videoSeconds) || 1)) : Math.max(1, Math.round(Number(config.count) || 1));
+    const estimatedCost =
+        !activeUserModel || activeUserModel.creditCost <= 0
+            ? 0
+            : activeUserModel.creditCost * (activeUserModel.billingMode === "per_second" ? estimateUnits : Math.max(1, mode === "image" ? estimateUnits : 1));
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean(node.metadata?.composerContent?.trim());
@@ -168,7 +175,10 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                     ) : (
                         <>
                             <Play className="size-4" />
-                            <span>{t("canvas.configNode.generate")}</span>
+                            <span>
+                                {t("canvas.configNode.generate")}
+                                {estimatedCost > 0 ? ` · ≈ ${estimatedCost} 点` : ""}
+                            </span>
                         </>
                     )}
                 </span>

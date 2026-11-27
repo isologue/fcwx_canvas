@@ -50,6 +50,12 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const modelPicker = useUserModelPicker(mode);
     const channelModels = useMemo(() => selectableModelsByCapability(config, mode), [config, mode]);
     const [channelModelMode, setChannelModelMode] = useState(false);
+    // 预估本次生成的点数：按次看数量、按秒看时长。
+    const activeUserModel = modelPicker.items.find((item) => `um:${item.id}` === config.model);
+    const estimateUnits = mode === "video" ? Math.max(1, Math.round(Number(config.videoSeconds) || 1)) : Math.max(1, Math.round(Number(config.count) || 1));
+    const estimatedCost = !activeUserModel || activeUserModel.creditCost <= 0
+        ? 0
+        : activeUserModel.creditCost * (activeUserModel.billingMode === "per_second" ? estimateUnits : Math.max(1, mode === "image" ? estimateUnits : 1));
     // 节点还没选模型（例如音频节点）而用户模型里有可选项时，默认选第一个，避免显示「选择模型」。
     useEffect(() => {
         if (channelModelMode || config.model || !modelPicker.groups[0]) return;
@@ -162,6 +168,11 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                                 {channelModelMode ? "渠道" : "分组"}
                             </button>
                         </Tooltip>
+                    ) : null}
+                    {estimatedCost > 0 ? (
+                        <span data-testid="estimated-cost" className="shrink-0 whitespace-nowrap text-[11px]" style={{ color: theme.node.text }} title={`预计消耗 ${estimatedCost} 点`}>
+                            ≈ {estimatedCost} 点
+                        </span>
                     ) : null}
                 </div>
                 <Button
