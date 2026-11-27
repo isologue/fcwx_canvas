@@ -148,6 +148,13 @@ func extractModelName(raw []byte) string {
 
 // chargeBeforeGenerate 按模型单价扣点。管理员与免费模型不扣。
 func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, channelID, modelName, userModelID string, seconds int64) (service.ChargeResult, error) {
+	/*
+	 * 只有「创建生成任务」的请求才扣点：轮询任务状态（GET，无 body）也走这个代理，
+	 * 之前按 um 分支直接扣了，导致生成一张图会被扣两次。
+	 */
+	if modelName == "" {
+		return service.ChargeResult{Skipped: true}, nil
+	}
 	// 走用户模型的请求按用户模型定价（支持按次/按秒），否则退回渠道模型单价。
 	if userModelID != "" {
 		cost, displayName, err := h.credits.UserModelCost(userModelID, seconds)
