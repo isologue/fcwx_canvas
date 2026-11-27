@@ -88,6 +88,13 @@ func Register(router *gin.Engine, deps Deps) {
 		log.Printf("已迁移 %d 个旧渠道到 channels 表", migrated)
 	}
 
+	// 旧「视频创作 / PPT-PSD」工作台的历史记录并入统一生成记录，避免下线后成为看不到也删不掉的僵尸数据。
+	if migrated, err := service.MigrateLegacyWorkbenchLogs(deps.DB); err != nil {
+		log.Printf("迁移旧工作台记录失败: %v", err)
+	} else if migrated > 0 {
+		log.Printf("已迁移 %d 条旧工作台记录到统一记录", migrated)
+	}
+
 	api := router.Group("/api")
 
 	// 匿名可访问
