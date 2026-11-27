@@ -16,6 +16,7 @@ import { ClientRootInit } from "@/components/layout/client-root-init";
 import { SiteLogoProvider } from "@/components/layout/site-logo-provider";
 import { getStoredAppLocale, type AppLocale } from "@/i18n";
 import { getAntThemeConfig } from "@/lib/app-theme";
+import { installAiRequestGuard } from "@/services/ai-request-guard";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 const queryClient = new QueryClient({
@@ -33,6 +34,11 @@ export function AppProviders({ children, initialSiteLogo = "" }: { children: Rea
     const theme = useThemeStore((state) => state.theme);
     const dark = theme === "dark";
     const locale = i18n.resolvedLanguage as AppLocale;
+
+    // 生成请求的未送达兜底：页面离开时通知服务端退回未送达的扣点。
+    useEffect(() => {
+        installAiRequestGuard();
+    }, []);
 
     useEffect(() => {
         document.documentElement.classList.toggle("dark", dark);

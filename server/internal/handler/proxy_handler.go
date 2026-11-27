@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync"
+	"time"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -21,10 +23,19 @@ import (
 type ProxyHandler struct {
 	service *service.ProxyService
 	credits *service.CreditService
+	// 生成请求的「待送达」登记：requestId -> 扣点信息，用于客户端离开时退款。
+	pendingMu sync.Mutex
+	pending   map[string]pendingCharge
+}
+
+type pendingCharge struct {
+	userID    string
+	cost      int64
+	createdAt time.Time
 }
 
 func NewProxyHandler(service *service.ProxyService, credits *service.CreditService) *ProxyHandler {
-	return &ProxyHandler{service: service, credits: credits}
+	return &ProxyHandler{service: service, credits: credits, pending: map[string]pendingCharge{}}
 }
 
 // Forward 是 AI 请求的统一入口。
@@ -76,6 +87,9 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
 	charge, err := h.chargeBeforeGenerate(session, channelID, modelName, userModelID, extractSeconds(rawBody))
+	if err == nil && charge.Cost > 0 && !charge.Skipped {
+		h.trackPendingCharge(c.GetHeader("X-Canvas-Request-Id"), session.ID, charge.Cost)
+	}
 	if err != nil {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
@@ -112,6 +126,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	// 上游明确返回失败（4xx/5xx）也退回点数；只认 2xx 为成功。
 	if result.Status < 200 || result.Status >= 300 {
 		h.refundAfterFailure(session, charge, "上游返回失败")
+		h.clearPendingCharge(c.GetHeader("X-Canvas-Request-Id"))
 	}
 
 	// 原样透传状态码与响应头，保证前端能按上游语义解析（含 SSE 事件流）。
@@ -128,7 +143,84 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 
 	c.Status(result.Status)
 	// 用 io.Copy 逐块转发，流式响应不会被整体缓冲，文本模型的逐字输出可以正常呈现。
-	_, _ = io.Copy(c.Writer, result.Body)
+	copyErr := error(nil)
+	if _, err := io.Copy(c.Writer, result.Body); err != nil {
+		copyErr = err
+	}
+	/*
+	 * 结果已经完整送到浏览器：这条扣点不再需要兜底退。
+	 * 注意：Next 的 rewrite 会替浏览器接住响应，所以「浏览器真的收到了吗」无法在这里判断；
+	 * 未送达的情况由前端在页面离开时用 sendBeacon 调 Abandon 处理。
+	 */
+	if copyErr == nil {
+		h.clearPendingCharge(c.GetHeader("X-Canvas-Request-Id"))
+	}
+}
+
+// Abandon 处理客户端离开时的「这次生成没送达」通知：核对还在待送达状态的扣点后退款。
+//
+// 前端给每个计费 POST 带上 X-Canvas-Request-Id；代理扣点时登记成「待送达」，
+// 响应成功转发后移除。页面刷新 / 关闭时前端把仍然 pending 的 requestId 发给这里，
+// 说明结果没送到用户手里，于是退款。
+func (h *ProxyHandler) Abandon(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	var input struct {
+		RequestID string `json:"requestId"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil || strings.TrimSpace(input.RequestID) == "" {
+		response.Abort(c, 400, 400, "无效的请求 ID")
+		return
+	}
+	requestID := strings.TrimSpace(input.RequestID)
+	h.pendingMu.Lock()
+	entry, exists := h.pending[requestID]
+	if exists && (entry.userID != session.ID || time.Since(entry.createdAt) > time.Hour) {
+		exists = false
+	}
+	if exists {
+		delete(h.pending, requestID)
+	}
+	h.pendingMu.Unlock()
+	if !exists {
+		response.OK(c, gin.H{"refunded": false})
+		return
+	}
+	if err := h.credits.Refund(session.ID, entry.cost, "生成请求未送达（页面已离开）"); err != nil {
+		log.Printf("退回未送达点数失败 user=%s cost=%d: %v", session.ID, entry.cost, err)
+		response.Fail(c, 500, "退款失败")
+		return
+	}
+	response.OK(c, gin.H{"refunded": true, "cost": entry.cost})
+}
+
+func (h *ProxyHandler) trackPendingCharge(requestID, userID string, cost int64) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" || cost <= 0 {
+		return
+	}
+	h.pendingMu.Lock()
+	defer h.pendingMu.Unlock()
+	// 顺手清理一小时前的陈旧登记，避免内存无限增长。
+	for key, entry := range h.pending {
+		if time.Since(entry.createdAt) > time.Hour {
+			delete(h.pending, key)
+		}
+	}
+	h.pending[requestID] = pendingCharge{userID: userID, cost: cost, createdAt: time.Now()}
+}
+
+func (h *ProxyHandler) clearPendingCharge(requestID string) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return
+	}
+	h.pendingMu.Lock()
+	delete(h.pending, requestID)
+	h.pendingMu.Unlock()
 }
 
 // 请求体上限：只用来读 model 字段，正常生成请求远小于此值。
