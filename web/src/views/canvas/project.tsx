@@ -22,6 +22,8 @@ import { referenceImageFileError, referenceImagesError } from "@/lib/reference-i
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { isUserModelValue } from "@/stores/use-user-model-store";
+import { useUserStore } from "@/stores/use-user-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { focusViewportForNode } from "@/lib/canvas/canvas-node-geometry";
@@ -2957,6 +2959,11 @@ function InfiniteCanvasPage() {
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            // 普通用户只能用用户模型：画布节点里残留的渠道模型不能直接生成。
+            if (useUserStore.getState().user?.role !== "admin" && !isUserModelValue(generationConfig.model)) {
+                message.warning("暂无可用模型，请联系管理员");
+                return;
+            }
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true);
                 return;

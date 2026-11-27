@@ -233,6 +233,16 @@ export default function QuickCreatePage() {
         (value: string) => (isUserModelValue(value) ? Boolean(findUserModel(userModelGroups, value)) : isAiConfigReady(effectiveConfig, value)),
         [effectiveConfig, userModelGroups],
     );
+    /*
+     * 普通用户只能用用户模型：没配置对应能力的用户模型时提示「暂无可用模型」，
+     * 不要静默回落到渠道模型（渠道是管理员的调试入口）。
+     */
+    const userModelGate = (capability: "image" | "video" | "file" | "audio", value: string) => {
+        if (isAdmin) return null;
+        if (isUserModelValue(value) && findUserModel(userModelGroups, value)) return null;
+        const groups = capability === "image" ? imageUserGroups : capability === "video" ? videoUserGroups : capability === "file" ? fileUserGroups : audioUserGroups;
+        return groups.length ? "请先选择模型" : "暂无可用模型，请联系管理员";
+    };
     const estimatedCostDetail = useMemo(() => {
         if (!activeUserModel || estimatedCost <= 0) return "";
         if (activeUserModel.billingMode === "per_second") return `${activeUserModel.creditCost} 点/秒 × ${videoSecondsValue}s`;
@@ -391,32 +401,72 @@ export default function QuickCreatePage() {
 
     // 用户模型存在、但当前值还是渠道模型时，默认选第一个用户模型。
     useEffect(() => {
-        if (!imageUserGroups.length || channelMode.image) return;
+        if (channelMode.image) return;
         const current = effectiveConfig.imageModel || effectiveConfig.model;
+        // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
+        if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
+            updateConfig("imageModel", "");
+            return;
+        }
+        // 这个能力没配用户模型：清掉旧值（可能是渠道模型），选择器显示占位。
+        if (!imageUserGroups.length) {
+            if (current) updateConfig("imageModel", "");
+            return;
+        }
         if (isUserModelValue(current)) return;
         updateConfig("imageModel", imageUserGroups[0].options[0].value);
-    }, [imageUserGroups, effectiveConfig.imageModel, effectiveConfig.model, channelMode.image]);
+    }, [imageUserGroups, effectiveConfig.imageModel, effectiveConfig.model, channelMode.image, userModelGroups]);
 
     useEffect(() => {
-        if (!videoUserGroups.length || channelMode.video) return;
+        if (channelMode.video) return;
         const current = effectiveConfig.videoModel || effectiveConfig.model;
+        // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
+        if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
+            updateConfig("videoModel", "");
+            return;
+        }
+        // 这个能力没配用户模型：清掉旧值（可能是渠道模型），选择器显示占位。
+        if (!videoUserGroups.length) {
+            if (current) updateConfig("videoModel", "");
+            return;
+        }
         if (isUserModelValue(current)) return;
         updateConfig("videoModel", videoUserGroups[0].options[0].value);
-    }, [videoUserGroups, effectiveConfig.videoModel, effectiveConfig.model, channelMode.video]);
+    }, [videoUserGroups, effectiveConfig.videoModel, effectiveConfig.model, channelMode.video, userModelGroups]);
 
     useEffect(() => {
-        if (!fileUserGroups.length || channelMode.file) return;
+        if (channelMode.file) return;
         const current = effectiveConfig.fileModel || effectiveConfig.model;
+        // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
+        if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
+            updateConfig("fileModel", "");
+            return;
+        }
+        // 这个能力没配用户模型：清掉旧值（可能是渠道模型），选择器显示占位。
+        if (!fileUserGroups.length) {
+            if (current) updateConfig("fileModel", "");
+            return;
+        }
         if (isUserModelValue(current)) return;
         updateConfig("fileModel", fileUserGroups[0].options[0].value);
-    }, [fileUserGroups, effectiveConfig.fileModel, effectiveConfig.model, channelMode.file]);
+    }, [fileUserGroups, effectiveConfig.fileModel, effectiveConfig.model, channelMode.file, userModelGroups]);
 
     useEffect(() => {
-        if (!audioUserGroups.length || channelMode.audio) return;
+        if (channelMode.audio) return;
         const current = effectiveConfig.audioModel || effectiveConfig.model;
+        // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
+        if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
+            updateConfig("audioModel", "");
+            return;
+        }
+        // 这个能力没配用户模型：清掉旧值（可能是渠道模型），选择器显示占位。
+        if (!audioUserGroups.length) {
+            if (current) updateConfig("audioModel", "");
+            return;
+        }
         if (isUserModelValue(current)) return;
         updateConfig("audioModel", audioUserGroups[0].options[0].value);
-    }, [audioUserGroups, effectiveConfig.audioModel, effectiveConfig.model, channelMode.audio]);
+    }, [audioUserGroups, effectiveConfig.audioModel, effectiveConfig.model, channelMode.audio, userModelGroups]);
 
     // 历史会话与图片创作页共用同一份日志，两边看到的是同一条记录。
     useEffect(() => {
@@ -776,6 +826,11 @@ export default function QuickCreatePage() {
             await generateAudio(text);
             return;
         }
+        const imageGate = userModelGate("image", model);
+        if (imageGate) {
+            message.warning(imageGate);
+            return;
+        }
         // 用户模型：先解析出可用的渠道模型列表（按重试顺序），再逐个尝试。
         const usingUserModel = isUserModelValue(model);
         const userModel = usingUserModel ? findUserModel(userModelGroups, model) : undefined;
@@ -868,6 +923,11 @@ export default function QuickCreatePage() {
     /** 视频模式：单条任务，create → poll → 转存 → 结算点数。 */
     const generateVideo = async (text: string, retryId?: string) => {
         const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
+        const videoGate = userModelGate("video", videoModel);
+        if (videoGate) {
+            message.warning(videoGate);
+            return;
+        }
         if (!modelReady(videoModel)) {
             message.warning("当前没有可用的视频模型");
             openConfigDialog(true);
@@ -941,6 +1001,11 @@ export default function QuickCreatePage() {
     /** PPT/PSD 模式：提交任务 → 轮询 → 拿到文件地址，下载交给服务端代理。 */
     const generateFile = async (text: string, retryId?: string) => {
         const fileModel = effectiveConfig.fileModel || effectiveConfig.model;
+        const fileGate = userModelGate("file", fileModel);
+        if (fileGate) {
+            message.warning(fileGate);
+            return;
+        }
         if (!modelReady(fileModel)) {
             message.warning("当前没有可用的文件模型");
             openConfigDialog(true);
@@ -1014,6 +1079,11 @@ export default function QuickCreatePage() {
     /** 音频模式：一次请求直接返回音频文件，按候选渠道重试，失败才报错。 */
     const generateAudio = async (text: string, retryId?: string) => {
         const audioModel = effectiveConfig.audioModel;
+        const audioGate = userModelGate("audio", audioModel || "");
+        if (audioGate) {
+            message.warning(audioGate);
+            return;
+        }
         if (!modelReady(audioModel)) {
             message.warning("当前没有可用的音频模型");
             openConfigDialog(true);
@@ -1655,7 +1725,7 @@ export default function QuickCreatePage() {
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                         <ModelSourcePicker
                                             config={effectiveConfig}
-                                            value={model}
+                                            value={effectiveConfig.imageModel || ""}
                                             onChange={(value) => updateConfig("imageModel", value)}
                                             capability="image"
                                             groups={userModelGroups}
@@ -1687,7 +1757,7 @@ export default function QuickCreatePage() {
                                     <>
                                         <ModelSourcePicker
                                             config={effectiveConfig}
-                                            value={effectiveConfig.videoModel || effectiveConfig.model}
+                                            value={effectiveConfig.videoModel || ""}
                                             onChange={(value) => updateConfig("videoModel", value)}
                                             capability="video"
                                             groups={userModelGroups}
@@ -1706,7 +1776,7 @@ export default function QuickCreatePage() {
                                     <>
                                         <ModelSourcePicker
                                             config={effectiveConfig}
-                                            value={effectiveConfig.fileModel || effectiveConfig.model}
+                                            value={effectiveConfig.fileModel || ""}
                                             onChange={(value) => updateConfig("fileModel", value)}
                                             capability="file"
                                             groups={userModelGroups}

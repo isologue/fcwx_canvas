@@ -78,20 +78,27 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
             >
-                {groups && flatGroups.length ? (
-                    groups.map((group) => (
-                        <SelectGroup key={group.label}>
-                            <SelectLabel>{group.label}</SelectLabel>
-                            {group.options.map((option) => (
-                                <SelectItem key={option.value} value={option.value} textValue={option.label}>
-                                    <span className="flex min-w-0 items-center gap-2">
-                                        <ModelIcon model={option.label} />
-                                        <span className="truncate">{option.label}</span>
-                                    </span>
-                                </SelectItem>
-                            ))}
-                        </SelectGroup>
-                    ))
+                {groups !== undefined ? (
+                    flatGroups.length ? (
+                        groups.map((group) => (
+                            <SelectGroup key={group.label}>
+                                <SelectLabel>{group.label}</SelectLabel>
+                                {group.options.map((option) => (
+                                    <SelectItem key={option.value} value={option.value} textValue={option.label}>
+                                        <span className="flex min-w-0 items-center gap-2">
+                                            <ModelIcon model={option.label} />
+                                            <span className="truncate">{option.label}</span>
+                                        </span>
+                                    </SelectItem>
+                                ))}
+                            </SelectGroup>
+                        ))
+                    ) : (
+                        // 给了分组但没有可用项（没配置用户模型）：不回落渠道模型，明确提示。
+                        <SelectItem value="__empty__" disabled>
+                            暂无可用模型
+                        </SelectItem>
+                    )
                 ) : options.length ? (
                     options.map((model) => (
                         <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>

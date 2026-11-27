@@ -3,12 +3,13 @@ import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings
 import { Button, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Tooltip } from "antd";
 import { Repeat2 } from "lucide-react";
 import { ModelPicker } from "@/components/model-picker";
 import { useUserModelPicker } from "@/hooks/use-user-model-picker";
+import { isUserModelValue } from "@/stores/use-user-model-store";
 import { selectableModelsByCapability } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -63,6 +64,14 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
         !activeUserModel || activeUserModel.creditCost <= 0
             ? 0
             : activeUserModel.creditCost * (activeUserModel.billingMode === "per_second" ? estimateUnits : Math.max(1, mode === "image" ? estimateUnits : 1));
+    // 普通用户拿着渠道模型（或没选模型）时，自动切到第一个用户模型。
+    useEffect(() => {
+        if (channelModelMode || !activePicker.groups[0]) return;
+        const needsUserModel = !config.model || (!isAdmin && !isUserModelValue(config.model));
+        if (!needsUserModel) return;
+        onConfigChange(node.id, { model: activePicker.groups[0].options[0].value });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [channelModelMode, config.model, node.id, activePicker.groups, isAdmin]);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean(node.metadata?.composerContent?.trim());
@@ -133,7 +142,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
 
             <div className="mb-2 grid min-w-0 cursor-default grid-cols-[minmax(0,1fr)_auto_148px] items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
                 <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability={mode} groups={channelModelMode ? undefined : activePicker.groups} labelOf={activePicker.labelOf} onMissingConfig={() => openConfigDialog(true)} fullWidth />
-                {isAdmin && activePicker.groups.length ? (
+                {isAdmin ? (
                     <Tooltip title={channelModelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，失败自动换渠道）"}>
                         <button
                             type="button"

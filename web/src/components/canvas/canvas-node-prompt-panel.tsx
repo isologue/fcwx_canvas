@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { useUserModelPicker } from "@/hooks/use-user-model-picker";
+import { isUserModelValue } from "@/stores/use-user-model-store";
 import { defaultConfig, resolveModelForCapability, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
@@ -58,10 +59,13 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
         : activeUserModel.creditCost * (activeUserModel.billingMode === "per_second" ? estimateUnits : Math.max(1, mode === "image" ? estimateUnits : 1));
     // 节点还没选模型（例如音频节点）而用户模型里有可选项时，默认选第一个，避免显示「选择模型」。
     useEffect(() => {
-        if (channelModelMode || config.model || !modelPicker.groups[0]) return;
+        if (channelModelMode || !modelPicker.groups[0]) return;
+        // 没选模型，或普通用户拿着渠道模型（渠道是管理员调试入口）时，切到第一个用户模型。
+        const needsUserModel = !config.model || (!isAdmin && !isUserModelValue(config.model));
+        if (!needsUserModel) return;
         onConfigChange(node.id, { model: modelPicker.groups[0].options[0].value });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [channelModelMode, config.model, node.id, modelPicker.groups]);
+    }, [channelModelMode, config.model, node.id, modelPicker.groups, isAdmin]);
 
     const toggleChannelModelMode = () => {
         const next = !channelModelMode;
@@ -156,7 +160,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                             <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
                         </>
                     )}
-                    {isAdmin && modelPicker.groups.length ? (
+                    {isAdmin ? (
                         <Tooltip title={channelModelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，失败自动换渠道）"}>
                             <button
                                 type="button"

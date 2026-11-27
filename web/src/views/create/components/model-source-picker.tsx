@@ -47,11 +47,12 @@ export function ModelSourcePicker({
                 value={value}
                 onChange={onChange}
                 capability={capability}
-                groups={pickerGroups.length && !channelMode ? pickerGroups : undefined}
+                groups={channelMode ? undefined : pickerGroups}
+                placeholder={channelMode || pickerGroups.length ? undefined : "暂无可用模型"}
                 labelOf={labelOf}
                 arrow
             />
-            {isAdmin && pickerGroups.length ? (
+            {isAdmin ? (
                 <Tooltip title={channelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，失败自动换渠道）"}>
                     <button
                         type="button"
