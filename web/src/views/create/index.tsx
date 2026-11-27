@@ -49,6 +49,9 @@ import { ModelSourcePicker } from "./components/model-source-picker";
 const TEXT_MUTED = "text-fg-muted";
 
 const logStore = createUserLogStore<GenerationLog>("image");
+
+// 切页面时旧实例的轮询还在跑，新实例挂载后不要重复续跑同一个任务。
+const activeMediaPolls = new Set<string>();
 const ACTIVE_SESSION_KEY = "quick-create-active-session";
 
 function readStoredSession(): { userId: string; logId: string } | null {
@@ -295,9 +298,35 @@ export default function QuickCreatePage() {
     const mediaLogIdRef = useRef<string | null>(null);
     const mediaLogLoadedRef = useRef<string | null>(null);
 
-    const patchVideoById = (id: string, patch: Partial<QuickVideoResult>) => setVideos((value) => value.map((item) => (item.id === id ? { ...item, ...patch } : item)));
-    const patchFileById = (id: string, patch: Partial<QuickFileResult>) => setFiles((value) => value.map((item) => (item.id === id ? { ...item, ...patch } : item)));
-    const patchAudioById = (id: string, patch: Partial<LogMediaResult>) => setAudios((value) => value.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    /*
+     * 视频 / 文件 / 音频的结果用 ref 同步维护，并直接写回会话记录。
+     * 这样切到别的菜单（组件已卸载）后后台跑完的结果也能落库，回来就能看到。
+     */
+    const videosRef = useRef<LogMediaResult[]>([]);
+    const filesRef = useRef<LogMediaResult[]>([]);
+    const audiosRef = useRef<LogMediaResult[]>([]);
+    const setMediaItems = (kind: "videos" | "files" | "audios", items: LogMediaResult[]) => {
+        if (kind === "videos") {
+            videosRef.current = items;
+            setVideos(items);
+        } else if (kind === "files") {
+            filesRef.current = items;
+            setFiles(items);
+        } else {
+            audiosRef.current = items;
+            setAudios(items);
+        }
+        const logId = mediaLogIdRef.current;
+        if (!logId) return;
+        const log = logsRef.current.find((entry) => entry.id === logId);
+        if (!log) return;
+        const next = { ...log, videos: videosRef.current, files: filesRef.current, audios: audiosRef.current };
+        logsRef.current = logsRef.current.map((entry) => (entry.id === logId ? next : entry));
+        void logStore.setItem(logId, compactImageLogTraces(next));
+    };
+    const patchVideoById = (id: string, patch: Partial<QuickVideoResult>) => setMediaItems("videos", videosRef.current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    const patchFileById = (id: string, patch: Partial<QuickFileResult>) => setMediaItems("files", filesRef.current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    const patchAudioById = (id: string, patch: Partial<LogMediaResult>) => setMediaItems("audios", audiosRef.current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
 
     const ensureMediaLog = useCallback(
         (text: string, modelValue: string) => {
@@ -343,9 +372,12 @@ export default function QuickCreatePage() {
         const log = logsRef.current.find((entry) => entry.id === activeLogId);
         if (!log) return;
         mediaLogLoadedRef.current = activeLogId;
-        setVideos(log.videos || []);
-        setFiles(log.files || []);
-        setAudios(log.audios || []);
+        videosRef.current = log.videos || [];
+        filesRef.current = log.files || [];
+        audiosRef.current = log.audios || [];
+        setVideos(videosRef.current);
+        setFiles(filesRef.current);
+        setAudios(audiosRef.current);
         mediaLogIdRef.current = log.videos?.length || log.files?.length || log.audios?.length ? activeLogId : null;
     }, [activeLogId, logs]);
     const repairingRef = useRef(new Set<string>());
@@ -478,7 +510,10 @@ export default function QuickCreatePage() {
             .then(() => setLogState(loaded.sort((a, b) => b.createdAt - a.createdAt)))
             .catch(() => undefined);
         return () => {
-            abortRef.current?.abort();
+            // 卸载（切菜单）时只中止图片槽位（有 task 可续）；视频/文件/音频让请求在后台跑完并落库。
+            itemAbortsRef.current.forEach((controller, key) => {
+                if (!key.startsWith("media:")) controller.abort();
+            });
         };
     }, [setLogState]);
 
@@ -968,9 +1003,10 @@ export default function QuickCreatePage() {
         ensureMediaLog(text, effectiveConfig.videoModel || effectiveConfig.model);
         const videoId = retryId || nanoid();
         itemAbortsRef.current.set(`media:${videoId}`, controller);
+        activeMediaPolls.add(`video:${videoId}`);
         const patchVideo = (patch: Partial<QuickVideoResult>) => patchVideoById(videoId, patch);
         if (retryId) patchVideo({ status: "pending", error: undefined, url: undefined, task: undefined, progress: 0 });
-        else setVideos((value) => [...value, { id: videoId, status: "pending", meta: { model: videoModel, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
+        else setMediaItems("videos", [...videosRef.current, { id: videoId, status: "pending", meta: { model: videoModel, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
         setRunning(true);
         const startedAt = Date.now();
         let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
@@ -1021,6 +1057,8 @@ export default function QuickCreatePage() {
             if (task) await settleVideoTaskCredits(task, "failed", { errorMessage, upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
             patchVideo({ status: "failed", error: errorMessage });
         } finally {
+            activeMediaPolls.delete(`video:${videoId}`);
+            itemAbortsRef.current.delete(`media:${videoId}`);
             setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
@@ -1051,9 +1089,10 @@ export default function QuickCreatePage() {
         let usedFileModel = effectiveConfig.fileModel || effectiveConfig.model;
         const fileId = retryId || nanoid();
         itemAbortsRef.current.set(`media:${fileId}`, controller);
+        activeMediaPolls.add(`file:${fileId}`);
         const patchFile = (patch: Partial<QuickFileResult>) => patchFileById(fileId, patch);
         if (retryId) patchFile({ status: "pending", error: undefined, url: undefined, task: undefined, zipUrl: undefined });
-        else setFiles((value) => [...value, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
+        else setMediaItems("files", [...filesRef.current, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
         setRunning(true);
         try {
             setActiveUserModelId(isUserModelValue(fileModel) ? userModelIdOf(fileModel) : "");
@@ -1100,6 +1139,8 @@ export default function QuickCreatePage() {
         } catch (error) {
             patchFile({ status: "failed", error: error instanceof Error ? error.message : "文件生成失败" });
         } finally {
+            activeMediaPolls.delete(`file:${fileId}`);
+            itemAbortsRef.current.delete(`media:${fileId}`);
             setActiveUserModelId("");
             setRunning(false);
         }
@@ -1126,14 +1167,17 @@ export default function QuickCreatePage() {
         const patchAudio = (patch: Partial<LogMediaResult>) => patchAudioById(audioId, patch);
         if (retryId) patchAudio({ status: "pending", error: undefined, url: undefined });
         const format = effectiveConfig.audioFormat || "mp3";
-        setAudios((value) => [
-            ...value,
-            {
-                id: audioId,
-                status: "pending",
-                meta: { model: findUserModel(userModelGroups, audioModel)?.name || audioModel, quality: audioVoiceLabel(effectiveConfig.audioVoice), kind: format },
-            },
-        ]);
+        if (!retryId) {
+            // 追加到已加载的媒体列表，并直接写回会话记录（后台跑完也能落库）。
+            setMediaItems("audios", [
+                ...audiosRef.current,
+                {
+                    id: audioId,
+                    status: "pending",
+                    meta: { model: findUserModel(userModelGroups, audioModel)?.name || audioModel, quality: audioVoiceLabel(effectiveConfig.audioVoice), kind: format },
+                },
+            ]);
+        }
         setRunning(true);
         setActiveUserModelId(isUserModelValue(audioModel) ? userModelIdOf(audioModel) : "");
         try {
@@ -1162,6 +1206,7 @@ export default function QuickCreatePage() {
         } catch (error) {
             patchAudio({ status: "failed", error: error instanceof Error ? error.message : "音频生成失败" });
         } finally {
+            itemAbortsRef.current.delete(`media:${audioId}`);
             setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
@@ -1175,8 +1220,9 @@ export default function QuickCreatePage() {
         const key = `video:${video.id}`;
         const task = video.task as Awaited<ReturnType<typeof createVideoGenerationTask>> | undefined;
         const resolvedModel = video.resolvedModel;
-        if (!task || !resolvedModel || resumedMediaRef.current.has(key)) return;
+        if (!task || !resolvedModel || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
         resumedMediaRef.current.add(key);
+        activeMediaPolls.add(key);
         const config = buildVideoConfig({ ...effectiveConfig, model: resolvedModel, vquality: video.meta?.resolution || videoQualityValue }, resolvedModel);
         try {
             let state = await pollVideoGenerationTask(config, task);
@@ -1189,6 +1235,8 @@ export default function QuickCreatePage() {
             patchVideoById(video.id, { status: "success", url: stored.url, error: undefined });
         } catch (error) {
             patchVideoById(video.id, { status: "failed", error: error instanceof Error ? error.message : "视频任务恢复失败" });
+        } finally {
+            activeMediaPolls.delete(key);
         }
     };
 
@@ -1196,8 +1244,9 @@ export default function QuickCreatePage() {
         const key = `file:${file.id}`;
         const task = file.task as Awaited<ReturnType<typeof createEditableFileTask>> | undefined;
         const resolvedModel = file.resolvedModel;
-        if (!task || !resolvedModel || resumedMediaRef.current.has(key)) return;
+        if (!task || !resolvedModel || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
         resumedMediaRef.current.add(key);
+        activeMediaPolls.add(key);
         try {
             let current = await pollEditableFileTask(effectiveConfig, resolvedModel, task);
             while (current.status === "queued" || current.status === "running") {
@@ -1216,6 +1265,8 @@ export default function QuickCreatePage() {
             if (stored?.zip?.storageKey) patchFileById(file.id, { zipStorageKey: stored.zip.storageKey, zipUrl: storageFileUrl(stored.zip.storageKey) });
         } catch (error) {
             patchFileById(file.id, { status: "failed", error: error instanceof Error ? error.message : "文件任务恢复失败" });
+        } finally {
+            activeMediaPolls.delete(key);
         }
     };
 
@@ -1292,6 +1343,9 @@ export default function QuickCreatePage() {
         setActiveLogId(null);
         mediaLogIdRef.current = null;
         mediaLogLoadedRef.current = null;
+        videosRef.current = [];
+        filesRef.current = [];
+        audiosRef.current = [];
         setVideos([]);
         setFiles([]);
         setAudios([]);
