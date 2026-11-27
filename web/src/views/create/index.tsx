@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
-import { ArrowUp, Check, FolderPlus, History, ListChecks, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, FolderPlus, History, ListChecks, LoaderCircle, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
 import { nanoid } from "nanoid";
@@ -16,6 +16,8 @@ import type { ItemRequestMeta } from "@/types/image-generation";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
 import { reportAiCall } from "@/services/ai-call-log";
+import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
+import { audioFormatLabel, audioFormatOptions, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
 import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask } from "@/services/api/editable-files";
 import type { EditableFileKind } from "@/types/file-generation";
@@ -121,18 +123,25 @@ const VWORKFLOW_OPTIONS: ParamOption[] = [
     { value: "cf-multi-reference", label: "CF 多参考" },
     { value: "cf-mj", label: "CF-MJ" },
 ];
+const AUDIO_SPEED_OPTIONS: ParamOption[] = [
+    { value: "0.5", label: "0.5x" },
+    { value: "1", label: "1x" },
+    { value: "1.5", label: "1.5x" },
+    { value: "2", label: "2x" },
+];
 const FILE_KIND_OPTIONS: ParamOption[] = [
     { value: "ppt", label: "PPTX" },
     { value: "psd", label: "PSD" },
     { value: "svg", label: "SVG" },
 ];
 
-type CreateMode = "image" | "video" | "file";
+type CreateMode = "image" | "video" | "file" | "audio";
 
 const MODES: Array<{ key: CreateMode; label: string }> = [
     { key: "image", label: "图片" },
     { key: "video", label: "视频" },
     { key: "file", label: "PPT&PSD" },
+    { key: "audio", label: "音频" },
 ];
 
 export default function QuickCreatePage() {
@@ -160,12 +169,14 @@ export default function QuickCreatePage() {
     const fileUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "file"), [userModelGroups]);
     const videoChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "video"), [effectiveConfig]);
     const fileChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "file"), [effectiveConfig]);
+    const audioUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "audio"), [userModelGroups]);
+    const audioChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "audio"), [effectiveConfig]);
     const [activeLogId, setActiveLogId] = useState<string | null>(null);
     const [restoreReady, setRestoreReady] = useState(false);
     // 提示词放大浮层：记录触发按钮的横坐标，让气泡尾巴对准它。
     const [promptExpanded, setPromptExpanded] = useState(false);
     // 管理员可以临时切到渠道模型（调试具体渠道用），普通用户只能看到用户模型。
-    const [channelMode, setChannelMode] = useState({ image: false, video: false, file: false });
+    const [channelMode, setChannelMode] = useState({ image: false, video: false, file: false, audio: false });
     // 最近一次槽位失败原因：转存失败属于本地问题，不该触发换渠道重试。
     const lastSlotErrorRef = useRef("");
     const [promptAnchorX, setPromptAnchorX] = useState(0);
@@ -184,6 +195,7 @@ export default function QuickCreatePage() {
     // PPT/PSD 模式：一次生成一个文件，结果可直接下载。
     const [fileKind, setFileKind] = useState<EditableFileKind>("ppt");
     const [files, setFiles] = useState<QuickFileResult[]>([]);
+    const [audios, setAudios] = useState<Array<{ id: string; status: "pending" | "success" | "failed"; url?: string; name?: string; error?: string; meta?: ItemRequestMeta }>>([]);
     /*
      * 参数直接读写全局配置：默认值来自管理员在「默认配置」里设的全站默认，
      * 用户改任何一项都会通过 updateConfig 无感写进自己的偏好。
@@ -198,11 +210,12 @@ export default function QuickCreatePage() {
     const activeUserModel = useMemo(() => {
         if (mode === "video") return findUserModel(userModelGroups, effectiveConfig.videoModel || effectiveConfig.model);
         if (mode === "file") return findUserModel(userModelGroups, effectiveConfig.fileModel || effectiveConfig.model);
+        if (mode === "audio") return findUserModel(userModelGroups, effectiveConfig.audioModel || effectiveConfig.model);
         return findUserModel(userModelGroups, model);
     }, [mode, userModelGroups, effectiveConfig.videoModel, effectiveConfig.fileModel, effectiveConfig.model, model]);
     const videoSecondsValue = Math.max(1, Math.round(Number(effectiveConfig.videoSeconds) || 1));
     const estimatedCost = useMemo(
-        () => estimateUserModelCost(activeUserModel, { count: mode === "video" ? 1 : count, seconds: mode === "video" ? videoSecondsValue : undefined }),
+        () => estimateUserModelCost(activeUserModel, { count: mode === "image" ? count : 1, seconds: mode === "video" ? videoSecondsValue : undefined }),
         [activeUserModel, mode, count, videoSecondsValue],
     );
     // 模型是否可用于生成：用户模型查用户模型列表（有候选会在生成时解析），渠道模型走原检查。
@@ -213,7 +226,7 @@ export default function QuickCreatePage() {
     const estimatedCostDetail = useMemo(() => {
         if (!activeUserModel || estimatedCost <= 0) return "";
         if (activeUserModel.billingMode === "per_second") return `${activeUserModel.creditCost} 点/秒 × ${videoSecondsValue}s`;
-        const units = mode === "video" ? 1 : count;
+        const units = mode === "image" ? count : 1;
         return `${activeUserModel.creditCost} 点/次 × ${units}`;
     }, [activeUserModel, estimatedCost, mode, count, videoSecondsValue]);
     // MiniMax 渠道才有工作流参数；模型 ID 形如 `channelId::modelName`，据此找所属渠道。
@@ -316,6 +329,13 @@ export default function QuickCreatePage() {
         if (isUserModelValue(current)) return;
         updateConfig("fileModel", fileUserGroups[0].options[0].value);
     }, [fileUserGroups, effectiveConfig.fileModel, effectiveConfig.model, channelMode.file]);
+
+    useEffect(() => {
+        if (!audioUserGroups.length || channelMode.audio) return;
+        const current = effectiveConfig.audioModel || effectiveConfig.model;
+        if (isUserModelValue(current)) return;
+        updateConfig("audioModel", audioUserGroups[0].options[0].value);
+    }, [audioUserGroups, effectiveConfig.audioModel, effectiveConfig.model, channelMode.audio]);
 
     // 历史会话与图片创作页共用同一份日志，两边看到的是同一条记录。
     useEffect(() => {
@@ -519,6 +539,10 @@ export default function QuickCreatePage() {
         }
         if (mode === "file") {
             await generateFile(text);
+            return;
+        }
+        if (mode === "audio") {
+            await generateAudio(text);
             return;
         }
         // 用户模型：先解析出可用的渠道模型列表（按重试顺序），再逐个尝试。
@@ -726,6 +750,61 @@ export default function QuickCreatePage() {
         }
     };
 
+    /** 音频模式：一次请求直接返回音频文件，按候选渠道重试，失败才报错。 */
+    const generateAudio = async (text: string) => {
+        const audioModel = effectiveConfig.audioModel;
+        if (!modelReady(audioModel)) {
+            message.warning("当前没有可用的音频模型");
+            openConfigDialog(true);
+            return;
+        }
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const audioId = nanoid();
+        const patchAudio = (patch: Partial<(typeof audios)[number]>) => setAudios((value) => value.map((item) => (item.id === audioId ? { ...item, ...patch } : item)));
+        const format = effectiveConfig.audioFormat || "mp3";
+        setAudios((value) => [
+            ...value,
+            {
+                id: audioId,
+                status: "pending",
+                meta: { model: findUserModel(userModelGroups, audioModel)?.name || audioModel, quality: audioVoiceLabel(effectiveConfig.audioVoice), kind: format },
+            },
+        ]);
+        setRunning(true);
+        setActiveUserModelId(isUserModelValue(audioModel) ? userModelIdOf(audioModel) : "");
+        try {
+            const resolved = isUserModelValue(audioModel) ? (await resolveUserModelCandidates(userModelIdOf(audioModel))).map((item) => item.modelId) : [];
+            const attempts = resolved.length ? resolved : [audioModel];
+            let lastError = "";
+            for (const attemptModel of attempts) {
+                if (controller.signal.aborted) break;
+                try {
+                    const result = await requestAudioGeneration({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel }, text, { signal: controller.signal });
+                    const stored = await storeGeneratedAudio(result, format, text.slice(0, 80));
+                    patchAudio({ status: "success", url: stored.url, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
+                    lastError = "";
+                    break;
+                } catch (error) {
+                    if (controller.signal.aborted) break;
+                    lastError = error instanceof Error ? error.message : "音频生成失败";
+                }
+            }
+            if (controller.signal.aborted) {
+                patchAudio({ status: "failed", error: "已取消生成" });
+            } else if (lastError) {
+                patchAudio({ status: "failed", error: lastError });
+                message.error(lastError);
+            }
+        } catch (error) {
+            patchAudio({ status: "failed", error: error instanceof Error ? error.message : "音频生成失败" });
+        } finally {
+            setActiveUserModelId("");
+            setRunning(false);
+            abortRef.current = null;
+        }
+    };
+
     const stop = () => {
         abortRef.current?.abort();
         abortRef.current = null;
@@ -924,7 +1003,7 @@ export default function QuickCreatePage() {
                 value={prompt}
                 onChange={setPrompt}
                 onClose={() => setPromptExpanded(false)}
-                placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "描述你想要的 PPT / PSD 内容…"}
+                placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : mode === "audio" ? "描述你想生成的音频内容…" : "描述你想要的 PPT / PSD 内容…"}
                 anchorX={promptAnchorX}
             />
             <div className="flex min-w-0 flex-1 flex-col">
@@ -953,6 +1032,40 @@ export default function QuickCreatePage() {
                                 <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
                                     <div className="text-sm text-fg-muted">描述你要做的东西，按 Enter 生成 PPT / PSD</div>
                                     <div className="text-xs text-fg-faint">PSD 需要至少一张参考图；SVG 可直接生成矢量稿</div>
+                                </div>
+                            )
+                        ) : mode === "audio" ? (
+                            audios.length ? (
+                                <div className="mx-auto flex w-full max-w-2xl flex-col gap-2">
+                                    {audios.map((audio) => (
+                                        <div key={audio.id} className="rounded-xl border border-line bg-surface p-3">
+                                            <div className="mb-2 flex items-center justify-between gap-2">
+                                                <span className="truncate text-xs text-fg-faint">
+                                                    {audio.meta ? [audio.meta.model, audio.meta.quality, audio.meta.kind ? audioFormatLabel(audio.meta.kind) : ""].filter(Boolean).join(" · ") : ""}
+                                                </span>
+                                                {audio.status === "success" ? (
+                                                    <button type="button" onClick={() => saveAs(audio.url!, audio.name || "audio.mp3")} className="shrink-0 rounded px-1.5 py-1 transition hover:bg-surface-hover">
+                                                        <span className={TEXT_MUTED}>下载</span>
+                                                    </button>
+                                                ) : null}
+                                            </div>
+                                            {audio.status === "success" && audio.url ? (
+                                                <audio src={audio.url} controls className="w-full" />
+                                            ) : audio.status === "failed" ? (
+                                                <div className="text-xs text-red-600">{audio.error || "音频生成失败"}</div>
+                                            ) : (
+                                                <div className="flex items-center gap-2 text-xs text-fg-faint">
+                                                    <LoaderCircle className="size-4 animate-spin" />
+                                                    <span>正在生成音频…</span>
+                                                </div>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                                    <div className="text-sm text-fg-muted">描述你想听的音频，按 Enter 生成</div>
+                                    <div className="text-xs text-fg-faint">支持选择声音、格式与语速</div>
                                 </div>
                             )
                         ) : !isImageMode ? (
@@ -1065,7 +1178,7 @@ export default function QuickCreatePage() {
                                         }
                                     }}
                                     rows={2}
-                                    placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : "描述你想要的 PPT / PSD 内容…"}
+                                    placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : mode === "audio" ? "描述你想生成的音频内容…" : "描述你想要的 PPT / PSD 内容…"}
                                     className="min-w-0 flex-1 resize-none bg-transparent py-1.5 pl-2 text-sm text-fg outline-none placeholder:text-fg-faint"
                                 />
                                 <button
@@ -1123,7 +1236,7 @@ export default function QuickCreatePage() {
                                         {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                     </>
-                                ) : (
+                                ) : mode === "file" ? (
                                     <>
                                         <ModelSourcePicker
                                             config={effectiveConfig}
@@ -1138,6 +1251,29 @@ export default function QuickCreatePage() {
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, file: next }))}
                                         />
                                         <SliderPill ariaLabel="类型" options={FILE_KIND_OPTIONS} value={fileKind} onChange={(value) => setFileKind(value as EditableFileKind)} />
+                                    </>
+                                ) : (
+                                    <>
+                                        <ModelSourcePicker
+                                            config={effectiveConfig}
+                                            value={effectiveConfig.audioModel || ""}
+                                            onChange={(value) => updateConfig("audioModel", value)}
+                                            capability="audio"
+                                            groups={userModelGroups}
+                                            pickerGroups={audioUserGroups}
+                                            channelModels={audioChannelModels}
+                                            isAdmin={isAdmin}
+                                            channelMode={channelMode.audio}
+                                            onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, audio: next }))}
+                                        />
+                                        <SliderPill ariaLabel="声音" options={audioVoiceOptions} value={effectiveConfig.audioVoice || "alloy"} onChange={(value) => updateConfig("audioVoice", value)} />
+                                        <SliderPill ariaLabel="格式" options={audioFormatOptions} value={effectiveConfig.audioFormat || "mp3"} onChange={(value) => updateConfig("audioFormat", value)} />
+                                        <SliderPill
+                                            ariaLabel="语速"
+                                            options={AUDIO_SPEED_OPTIONS}
+                                            value={effectiveConfig.audioSpeed || "1"}
+                                            onChange={(value) => updateConfig("audioSpeed", value)}
+                                        />
                                     </>
                                 )}
                                 <div className="ml-auto flex items-center gap-1">

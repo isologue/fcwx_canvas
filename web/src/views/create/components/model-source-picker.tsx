@@ -25,7 +25,7 @@ export function ModelSourcePicker({
     config: AiConfig;
     value: string;
     onChange: (value: string) => void;
-    capability: "image" | "video" | "file";
+    capability: "image" | "video" | "file" | "audio";
     groups: UserModelGroup[];
     pickerGroups: Array<{ label: string; options: Array<{ value: string; label: string }> }>;
     channelModels: string[];
