@@ -149,56 +149,17 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	}
 	/*
 	 * 这里不清理待送达登记：任务创建成功后，异步任务可能在中途失败（上游报错 / 超时 / 内容拒绝），
-	 * 那时前端会带同一个 requestId 调 Settle 结算退款。送达与否由前端判断：
-	 * 页面在拿到响应前就离开 → sendBeacon 调 Abandon 退款。
+	 * 那时前端会带同一个 requestId 调 Settle 结算退款。
+	 * 页面在拿到响应前就离开 → sendBeacon 按「已消费」结算（不退款：请求已经发给上游了）。
 	 */
 	_ = copyErr
-}
-
-// Abandon 处理客户端离开时的「这次生成没送达」通知：核对还在待送达状态的扣点后退款。
-//
-// 前端给每个计费 POST 带上 X-Canvas-Request-Id；代理扣点时登记成「待送达」，
-// 响应成功转发后移除。页面刷新 / 关闭时前端把仍然 pending 的 requestId 发给这里，
-// 说明结果没送到用户手里，于是退款。
-func (h *ProxyHandler) Abandon(c *gin.Context) {
-	session, ok := middleware.CurrentSession(c)
-	if !ok {
-		response.Abort(c, 401, 401, "请先登录")
-		return
-	}
-	var input struct {
-		RequestID string `json:"requestId"`
-	}
-	if err := c.ShouldBindJSON(&input); err != nil || strings.TrimSpace(input.RequestID) == "" {
-		response.Abort(c, 400, 400, "无效的请求 ID")
-		return
-	}
-	requestID := strings.TrimSpace(input.RequestID)
-	h.pendingMu.Lock()
-	entry, exists := h.pending[requestID]
-	if exists && (entry.userID != session.ID || time.Since(entry.createdAt) > time.Hour) {
-		exists = false
-	}
-	if exists {
-		delete(h.pending, requestID)
-	}
-	h.pendingMu.Unlock()
-	if !exists {
-		response.OK(c, gin.H{"refunded": false})
-		return
-	}
-	if err := h.credits.Refund(session.ID, entry.cost, "生成请求未送达（页面已离开）"); err != nil {
-		log.Printf("退回未送达点数失败 user=%s cost=%d: %v", session.ID, entry.cost, err)
-		response.Fail(c, 500, "退款失败")
-		return
-	}
-	response.OK(c, gin.H{"refunded": true, "cost": entry.cost})
 }
 
 // Settle 结算一次生成：任务最终失败时退款，成功时只清掉登记。
 //
 // 上游异步任务创建成功就算「调用完成」，但任务本身可能失败；这里允许前端在拿到终态后
 // 带同一个 requestId 回来结算，失败就退款（上游对失败任务通常也会退渠道费用）。
+// 页面在拿到响应前离开时，前端也会按「已消费」调一次这里，因为请求已经发给上游了。
 func (h *ProxyHandler) Settle(c *gin.Context) {
 	session, ok := middleware.CurrentSession(c)
 	if !ok {

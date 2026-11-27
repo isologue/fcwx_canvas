@@ -130,8 +130,6 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// AI 服务端代理：真实密钥只在 Go 侧注入，浏览器拿不到。
 		authorized.Any("/ai-proxy", proxyHandler.Forward)
-	// 客户端离开时通知「生成请求未送达」，服务端据此退回已扣点数。
-	authorized.POST("/generation/abandon", proxyHandler.Abandon)
 	// 异步任务终态结算：失败退款、成功清除登记。
 	authorized.POST("/generation/settle", proxyHandler.Settle)
 

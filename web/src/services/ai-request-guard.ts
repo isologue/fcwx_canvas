@@ -52,11 +52,14 @@ export function installAiRequestGuard() {
         },
     );
 
-    // 刷新 / 关页面时把还没收到响应的请求告诉服务端，由服务端退款。
+    /*
+     * 刷新 / 关页面时，还没收到响应的创建请求按「已消费」处理，不退款：
+     * 请求已经发给上游了，只是我们不知道结果，不能假设用户没消耗。
+     */
     const flush = () => {
         for (const requestId of pending) {
             try {
-                navigator.sendBeacon("/go-api/generation/abandon", new Blob([JSON.stringify({ requestId })], { type: "application/json" }));
+                navigator.sendBeacon("/go-api/generation/settle", new Blob([JSON.stringify({ requestId, outcome: "success", reason: "页面离开，按已消费处理" })], { type: "application/json" }));
             } catch {
                 // ignore
             }

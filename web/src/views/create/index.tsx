@@ -380,12 +380,27 @@ export default function QuickCreatePage() {
         const log = logsRef.current.find((entry) => entry.id === activeLogId);
         if (!log) return;
         mediaLogLoadedRef.current = activeLogId;
-        videosRef.current = log.videos || [];
-        filesRef.current = log.files || [];
-        audiosRef.current = log.audios || [];
+        /*
+         * 刷新/关页面时还没结束、又没有上游任务可续的结果（同步接口，例如音频），
+         * 响应已经丢了，没法再续，直接标记成中断失败，避免一直显示生成中。
+         */
+        const normalizeMedia = (items: LogMediaResult[]) =>
+            items.map((item) => (item.status === "pending" && !item.task ? { ...item, status: "failed" as const, error: "生成已中断，请重试" } : item));
+        const nextVideos = normalizeMedia(log.videos || []);
+        const nextFiles = normalizeMedia(log.files || []);
+        const nextAudios = normalizeMedia(log.audios || []);
+        videosRef.current = nextVideos;
+        filesRef.current = nextFiles;
+        audiosRef.current = nextAudios;
         setVideos(videosRef.current);
         setFiles(filesRef.current);
         setAudios(audiosRef.current);
+        const changed = (log.videos || []).some((item, index) => item !== nextVideos[index]) || (log.files || []).some((item, index) => item !== nextFiles[index]) || (log.audios || []).some((item, index) => item !== nextAudios[index]);
+        if (changed) {
+            const next = { ...log, videos: nextVideos, files: nextFiles, audios: nextAudios };
+            logsRef.current = logsRef.current.map((entry) => (entry.id === log.id ? next : entry));
+            void logStore.setItem(log.id, compactImageLogTraces(next));
+        }
         mediaLogIdRef.current = log.videos?.length || log.files?.length || log.audios?.length ? activeLogId : null;
     }, [activeLogId, logs]);
     const repairingRef = useRef(new Set<string>());
