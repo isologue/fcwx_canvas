@@ -7,12 +7,20 @@ import type { GeneratedImage, GenerationLog, GenerationLogConfig, ImageGeneratio
 
 // 仅压缩诊断字段，图片本身和恢复轮询所需的任务参数保持原样。
 export function compactImageLogTraces(log: GenerationLog): GenerationLog {
-    return { ...log, items: (log.items || []).map((item) => ({
-        ...item,
-        requestParams: prepareAiLogValue(item.requestParams),
-        responseResult: prepareAiLogValue(item.responseResult),
-        task: item.task ? { ...item.task, requestParams: prepareAiLogValue(item.task.requestParams), createResponse: prepareAiLogValue(item.task.createResponse) } : undefined,
-    })) };
+    return {
+        ...log,
+        items: (log.items || []).map((item) => {
+            // base64 图片体积太大，不能落本地记录；转存成功后会用站内地址覆盖。
+            const image = item.image && item.image.dataUrl.startsWith("data:") && !item.image.storageKey ? { ...item.image, dataUrl: "" } : item.image;
+            return {
+                ...item,
+                image,
+                requestParams: prepareAiLogValue(item.requestParams),
+                responseResult: prepareAiLogValue(item.responseResult),
+                task: item.task ? { ...item.task, requestParams: prepareAiLogValue(item.task.requestParams), createResponse: prepareAiLogValue(item.task.createResponse) } : undefined,
+            };
+        }),
+    };
 }
 
 export function canPollImageItem(item: ImageGenerationLogItem) {

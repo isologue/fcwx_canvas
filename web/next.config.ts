@@ -37,7 +37,12 @@ export default function nextConfig(phase: string): NextConfig {
         // Go 后端只接管 /go-api/*，其余 /api/* 仍由 Next 处理，避免迁移过程中互相覆盖。
         // 注意：rewrites 在构建时求值，容器里 GO_API_ORIGIN 在运行期才有值，
         // 因此这里固定转发到 compose 里的服务名，由部署环境决定解析结果。
-        async rewrites() {
+        /**
+     * 图片/视频转存是服务端把上游媒体下载回本站，几十 MB 的视频经常超过 30s。
+     * Next 的 rewrite 代理默认 30s 就断开（前端会看到 500），这里放宽到 5 分钟。
+     */
+    experimental: { proxyTimeout: 300000 },
+    async rewrites() {
             const origin = process.env.GO_API_ORIGIN?.trim() || "http://server:8080";
             return [{ source: "/go-api/:path*", destination: `${origin.replace(/\/+$/, "")}/api/:path*` }];
         },

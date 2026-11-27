@@ -15,6 +15,7 @@ import { buildImageGenerationLog, compactImageLogTraces, finalizeImageLog } from
 import type { ItemRequestMeta } from "@/types/image-generation";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
+import { reportAiCall } from "@/services/ai-call-log";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
 import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, pollEditableFileTask } from "@/services/api/editable-files";
 import type { EditableFileKind } from "@/types/file-generation";
@@ -24,7 +25,7 @@ import { uploadMediaFile } from "@/services/file-storage";
 import { buildVideoConfig } from "@/lib/video-config";
 import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { selectableModelsByCapability, setActiveUserModelId, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, selectableModelsByCapability, setActiveUserModelId, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
@@ -307,8 +308,73 @@ export default function QuickCreatePage() {
         return state;
     };
 
-    const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], signal: AbortSignal) => {
-        const startedAt = Date.now();
+    /**
+     * 后台转存：图片已经展示给用户了，这里只负责把上游临时地址换成站内存储。
+     * 失败不打扰用户，只在调用日志里标一条「转存失败」，方便管理员排查。
+     */
+    const importInBackground = async (input: {
+        logId: string;
+        itemId: string;
+        raw: { id: string; dataUrl: string };
+        text: string;
+        startedAt: number;
+        config: AiConfig;
+    }) => {
+        const importStartedAt = Date.now();
+        const upstreamSeconds = (importStartedAt - input.startedAt) / 1000;
+        try {
+            const stored = await uploadImage(input.raw.dataUrl, {
+                title: input.text.slice(0, 80),
+                source: "generated",
+                metadata: { logId: input.logId, itemId: input.itemId, imageId: input.raw.id, taskCreatedAt: input.startedAt },
+            });
+            patchItem(input.logId, input.itemId, {
+                image: {
+                    id: input.raw.id,
+                    dataUrl: stored.url,
+                    storageKey: stored.storageKey,
+                    durationMs: Date.now() - input.startedAt,
+                    width: stored.width,
+                    height: stored.height,
+                    bytes: stored.bytes,
+                    mimeType: stored.mimeType,
+                },
+            });
+            reportImageCall({ ...input, upstreamSeconds, storage: "ok", localSeconds: (Date.now() - importStartedAt) / 1000 });
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : "转存失败";
+            patchItem(input.logId, input.itemId, { importError: reason });
+            reportImageCall({ ...input, upstreamSeconds, storage: "failed", storageError: reason, localSeconds: (Date.now() - importStartedAt) / 1000 });
+        } finally {
+            // 转存结果要落回本地记录，否则刷新后还是上游临时地址。
+            const latest = logsRef.current.find((entry) => entry.id === input.logId);
+            if (latest) void logStore.setItem(latest.id, compactImageLogTraces(latest));
+        }
+    };
+
+    const reportImageCall = (input: {
+        text: string;
+        config: AiConfig;
+        upstreamSeconds: number;
+        localSeconds: number;
+        storage: "ok" | "failed";
+        storageError?: string;
+    }) => {
+        void reportAiCall({
+            kind: "image",
+            model: modelOptionName(input.config.model),
+            status: "success",
+            reason: "quick-create",
+            durationSeconds: input.upstreamSeconds + input.localSeconds,
+            upstreamDurationSeconds: input.upstreamSeconds,
+            localProcessingDurationSeconds: input.localSeconds,
+            requestParams: { prompt: input.text, size: input.config.size, quality: input.config.quality, resolution: input.config.resolution },
+            responseResult: input.storage === "ok" ? { storage: "ok" } : { storage: "failed", storageError: input.storageError },
+            errorMessage: input.storage === "ok" ? undefined : `图片转存失败：${input.storageError || ""}`,
+        });
+    };
+
+    const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], signal: AbortSignal) => {        const startedAt = Date.now();
         patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
             const start = await createImageGenerationTask(config, text, refs, undefined, { signal });
@@ -324,19 +390,18 @@ export default function QuickCreatePage() {
             }
             const raw = images[0];
             if (!raw) throw new Error("接口没有返回图片");
-            patchItem(logId, itemId, { status: "rendering", progress: 100 });
-            const stored = await uploadImage(raw.dataUrl, { title: text.slice(0, 80), source: "generated", metadata: { logId, itemId, imageId: raw.id, taskCreatedAt: startedAt } });
-            const image: GeneratedImage = {
+            // 先直接展示上游给的地址（临时 URL 或 data:），不等转存。
+            const upstreamImage: GeneratedImage = {
                 id: raw.id,
-                dataUrl: stored.url,
-                storageKey: stored.storageKey,
+                dataUrl: raw.dataUrl,
                 durationMs: Date.now() - startedAt,
-                width: stored.width,
-                height: stored.height,
-                bytes: stored.bytes,
-                mimeType: stored.mimeType,
+                width: 0,
+                height: 0,
+                bytes: 0,
             };
-            patchItem(logId, itemId, { status: "success", image, error: undefined });
+            patchItem(logId, itemId, { status: "success", image: upstreamImage, error: undefined });
+            // 转存放后台：成功就把地址换成站内存储，失败只在调用日志里标记，不影响出图。
+            void importInBackground({ logId, itemId, raw, text, startedAt, config });
             return true;
         } catch (error) {
             if (signal.aborted) {

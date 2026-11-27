@@ -51,6 +51,8 @@ export type ImageGenerationLogItem = {
     renderDurationMs?: number;
     image?: GeneratedImage;
     error?: string;
+    /** 转存失败原因：只进调用日志，不打扰用户。 */
+    importError?: string;
     requestParams?: unknown;
     responseResult?: unknown;
 };
