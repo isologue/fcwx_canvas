@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Image } from "antd";
-import { ChevronLeft, ChevronRight, Download, FileStack } from "lucide-react";
+import { Image, Tooltip } from "antd";
+import { Brush, ChevronLeft, ChevronRight, Download, FileStack, Grid2x2 } from "lucide-react";
 import { motion } from "motion/react";
 
 import type { GeneratedImage, ImageGenerationLogItem, ItemRequestMeta, LogMediaResult } from "@/types/image-generation";
@@ -199,6 +199,8 @@ export function ResultCarousel({
     onRetry,
     onCancel,
     onRefresh,
+    onSplit,
+    onMaskEdit,
 }: {
     items: ImageGenerationLogItem[];
     fallbackMeta?: ItemRequestMeta;
@@ -208,6 +210,9 @@ export function ResultCarousel({
     onRetry?: (item: ImageGenerationLogItem) => void;
     onCancel?: (item: ImageGenerationLogItem) => void;
     onRefresh?: (item: ImageGenerationLogItem) => void;
+    /** 图片节点同款：按行列切分、蒙版局部修改。 */
+    onSplit?: (item: ImageGenerationLogItem) => void;
+    onMaskEdit?: (item: ImageGenerationLogItem) => void;
 }) {
     const [index, setIndex] = useFollowTail(items.length);
     const active = items[index];
@@ -275,6 +280,16 @@ export function ResultCarousel({
                             <button type="button" onClick={() => onReference(active.image!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
                                 <span className={TEXT_MUTED}>作参考</span>
                             </button>
+                            <Tooltip title="按行列切分图片">
+                                <button type="button" onClick={() => onSplit?.(active)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="切分图片">
+                                    <Grid2x2 className={`size-3.5 ${TEXT_MUTED}`} />
+                                </button>
+                            </Tooltip>
+                            <Tooltip title="添加蒙版遮罩后局部修改">
+                                <button type="button" onClick={() => onMaskEdit?.(active)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="局部修改">
+                                    <Brush className={`size-3.5 ${TEXT_MUTED}`} />
+                                </button>
+                            </Tooltip>
                             <button type="button" onClick={() => onDownload(active.image!, index)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
                                 <Download className={`size-3.5 ${TEXT_MUTED}`} />
                             </button>

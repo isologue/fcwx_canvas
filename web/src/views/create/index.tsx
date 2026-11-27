@@ -8,6 +8,10 @@ import { motion } from "motion/react";
 import { nanoid } from "nanoid";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
+import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
+import { splitDataUrl } from "@/lib/canvas/canvas-image-data";
+import { readImageMeta } from "@/lib/image-utils";
 import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
@@ -197,6 +201,9 @@ export default function QuickCreatePage() {
     const promptExpandRef = useRef<HTMLButtonElement>(null);
     const [running, setRunning] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    // 画布图片节点同款能力：按行列切分、蒙版局部修改。
+    const [splitItem, setSplitItem] = useState<ImageGenerationLogItem | null>(null);
+    const [maskItem, setMaskItem] = useState<ImageGenerationLogItem | null>(null);
     const [dragging, setDragging] = useState(false);
     const [sessionsOpen, setSessionsOpen] = useState(false);
     // 弹确认框时鼠标会离开侧栏，这里锁住避免面板自动收起。
@@ -690,7 +697,7 @@ export default function QuickCreatePage() {
         });
     };
 
-    const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], globalSignal: AbortSignal) => {
+    const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], globalSignal: AbortSignal, mask?: ReferenceImage) => {
         const key = `${logId}:${itemId}`;
         const controller = itemController(key);
         const signal = controller.signal;
@@ -702,7 +709,7 @@ export default function QuickCreatePage() {
         let trace: { requestParams?: unknown; responseResult?: unknown } = {};
         patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
-            const start = await createImageGenerationTask(config, text, refs, undefined, { signal });
+            const start = await createImageGenerationTask(config, text, refs, mask, { signal });
             let images: Array<{ id: string; dataUrl: string }>;
             if (start.mode === "immediate") {
                 images = start.images;
@@ -985,6 +992,129 @@ export default function QuickCreatePage() {
             abortRef.current = null;
             const settled = logsRef.current.find((entry) => entry.id === log.id);
             if (settled) void logStore.setItem(settled.id, compactImageLogTraces(settled));
+        }
+    };
+
+    /*
+     * 按行列切分：纯客户端裁剪，不重新生成。
+     * 切出来的图直接追加到当前会话记录，和正常出图一样可以下载 / 存为资产。
+     */
+    const confirmSplitImage = async (params: CanvasImageSplitParams) => {
+        const item = splitItem;
+        const logId = activeLogId;
+        setSplitItem(null);
+        const source = item?.image?.dataUrl;
+        if (!item || !logId || !source) return;
+        let pieces: Array<{ dataUrl: string }> = [];
+        try {
+            pieces = await splitDataUrl(source, params);
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "切分失败");
+            return;
+        }
+        const metas = await Promise.all(pieces.map((piece) => readImageMeta(piece.dataUrl).catch(() => null)));
+        const newItems: ImageGenerationLogItem[] = pieces.map((piece, index) => ({
+            id: nanoid(),
+            status: "success",
+            requestMeta: { ...(item.requestMeta || {}), size: `${params.columns} 列 × ${params.rows} 行` },
+            image: {
+                id: nanoid(),
+                dataUrl: piece.dataUrl,
+                durationMs: 0,
+                width: metas[index]?.width || 0,
+                height: metas[index]?.height || 0,
+                bytes: 0,
+            },
+        }));
+        patchLog(logId, (log) => ({ ...log, items: [...log.items, ...newItems] }));
+        persistLog(logId);
+        message.success(`已切分为 ${newItems.length} 张`);
+        // 后台转存到站内存储，和正常出图一致；失败就保留原图地址。
+        for (const entry of newItems) {
+            const dataUrl = entry.image?.dataUrl;
+            if (!dataUrl) continue;
+            void uploadImage(dataUrl, { title: "切分图片", source: "generated", metadata: { logId, itemId: entry.id } })
+                .then((stored) => {
+                    patchItem(logId, entry.id, { image: { ...entry.image!, dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes } });
+                    persistLog(logId);
+                })
+                .catch(() => undefined);
+        }
+    };
+
+    /*
+     * 蒙版局部修改：把原图当参考图、框选区域当 mask 走图片编辑接口，
+     * 结果和正常生成一样追加进当前会话。
+     */
+    const confirmMaskEdit = async (payload: CanvasImageMaskEditPayload) => {
+        const item = maskItem;
+        const logId = activeLogId;
+        setMaskItem(null);
+        const source = item?.image;
+        if (!item || !logId || !source) return;
+        const instruction = payload.prompt.trim();
+        if (!instruction) {
+            message.warning("请先写一下要修改什么");
+            return;
+        }
+        const imageModel = effectiveConfig.imageModel || effectiveConfig.model;
+        const gate = userModelGate("image", imageModel);
+        if (gate) {
+            message.warning(gate);
+            return;
+        }
+        const usingUserModel = isUserModelValue(imageModel);
+        const userModel = usingUserModel ? findUserModel(userModelGroups, imageModel) : undefined;
+        const candidates = usingUserModel ? await resolveUserModelCandidates(userModelIdOf(imageModel)) : [];
+        if (usingUserModel && !candidates.length) {
+            message.error("这个模型暂时没有可用渠道，请联系管理员");
+            return;
+        }
+        if (!usingUserModel && !modelReady(imageModel)) {
+            message.warning("请先完成配置");
+            openConfigDialog(true);
+            return;
+        }
+        const text = `只修改蒙版透明区域，其他区域保持不变。${instruction}`;
+        const refs: ReferenceImage[] = [
+            { id: source.id || nanoid(), name: "source.png", type: "image/png", dataUrl: source.dataUrl, storageKey: source.storageKey },
+        ];
+        const mask: ReferenceImage = { id: nanoid(), name: "mask.png", type: "image/png", dataUrl: payload.maskDataUrl };
+        const requestMeta: ItemRequestMeta = { model: userModel?.name || imageModel, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
+        const itemId = nanoid();
+        patchLog(logId, (log) => ({
+            ...log,
+            model: imageModel,
+            status: "生成中",
+            items: [...log.items, { id: itemId, status: "creating", requestMeta }],
+        }));
+        const controller = new AbortController();
+        abortRef.current = controller;
+        explicitStopRef.current = false;
+        setRunning(true);
+        try {
+            const attemptModels = usingUserModel ? candidates.map((candidate) => candidate.modelId) : [imageModel];
+            let succeeded = false;
+            for (const attemptModel of attemptModels) {
+                if (controller.signal.aborted) break;
+                if (attemptModel !== attemptModels[0]) patchItem(logId, itemId, { status: "creating", error: undefined, task: undefined, progress: 0 });
+                // 预留 prompt 方便记录展示。
+                patchItem(logId, itemId, { requestMeta });
+                const ok = await runSlot(logId, itemId, text, { ...effectiveConfig, model: attemptModel, imageModel: attemptModel, count: "1" }, refs, controller.signal, mask);
+                if (ok) {
+                    succeeded = true;
+                    break;
+                }
+            }
+            if (!succeeded && !controller.signal.aborted) message.error("局部修改失败，可以到记录里重试");
+        } catch (error) {
+            console.error("[mask-edit]", error);
+            message.error(error instanceof Error ? error.message : "局部修改失败");
+        } finally {
+            setActiveUserModelId("");
+            setRunning(false);
+            abortRef.current = null;
+            persistLog(logId);
         }
     };
 
@@ -1671,6 +1801,8 @@ export default function QuickCreatePage() {
                                 onRetry={(item) => activeLogId && void retryImageItem(activeLogId, item.id)}
                                 onCancel={(item) => activeLogId && cancelImageItem(activeLogId, item.id)}
                                 onRefresh={(item) => activeLogId && void refreshImageItem(activeLogId, item.id)}
+                                onSplit={(item) => setSplitItem(item)}
+                                onMaskEdit={(item) => setMaskItem(item)}
                             />
                         ) : (
                             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
@@ -1957,6 +2089,9 @@ export default function QuickCreatePage() {
                 }}
             />
             <AssetPickerModal open={assetPickerOpen} onClose={() => setAssetPickerOpen(false)} onInsert={(payload) => void insertPickedAsset(payload)} />
+            {/* 和画布图片节点同款的两个编辑能力 */}
+            <CanvasNodeSplitDialog dataUrl={splitItem?.image?.dataUrl || ""} open={Boolean(splitItem)} onClose={() => setSplitItem(null)} onConfirm={(params) => void confirmSplitImage(params)} description={(count) => `生成 ${count} 张切片，确认后直接加入当前创作记录`} />
+            <CanvasNodeMaskEditDialog dataUrl={maskItem?.image?.dataUrl || ""} open={Boolean(maskItem)} onClose={() => setMaskItem(null)} onConfirm={(payload) => void confirmMaskEdit(payload)} />
         </div>
     );
 }
