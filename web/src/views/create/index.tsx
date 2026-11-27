@@ -610,9 +610,10 @@ export default function QuickCreatePage() {
     const releaseItemController = (key: string) => itemAbortsRef.current.delete(key);
     const cancelItems = (keys: string[]) => keys.forEach((key) => itemAbortsRef.current.get(key)?.abort());
 
-    const pollUntilSettled = async (config: AiConfig, task: ImageGenerationTask, signal: AbortSignal) => {
+    const pollUntilSettled = async (config: AiConfig, task: ImageGenerationTask, signal: AbortSignal, onProgress?: (progress: number) => void) => {
         let state = await pollImageGenerationTask(config, task, { signal });
         while (state.status === "pending") {
+            if (typeof state.progress === "number") onProgress?.(state.progress);
             await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
             if (signal.aborted) throw new DOMException("已取消", "AbortError");
             state = await pollImageGenerationTask(config, task, { signal });
@@ -733,7 +734,7 @@ export default function QuickCreatePage() {
                 patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0, taskCreatedAt: startedAt });
                 const waitingLog = logsRef.current.find((entry) => entry.id === logId);
                 if (waitingLog) void logStore.setItem(waitingLog.id, compactImageLogTraces(waitingLog));
-                const state = await pollUntilSettled(config, start.task, signal);
+                const state = await pollUntilSettled(config, start.task, signal, (progress) => patchItem(logId, itemId, { progress }));
                 if (state.status === "failed") throw new Error(state.error);
                 if (state.status !== "completed") throw new Error("生成任务未完成");
                 images = state.images;
@@ -817,7 +818,7 @@ export default function QuickCreatePage() {
         patchItem(logId, itemId, { status: "waiting" });
         try {
             const config: AiConfig = { ...effectiveConfig, ...log.config, model: item.task.model, imageModel: item.task.model, count: "1" };
-            const state = await pollUntilSettled(config, item.task, controller.signal);
+            const state = await pollUntilSettled(config, item.task, controller.signal, (progress) => patchItem(logId, itemId, { progress }));
             if (state.status === "completed") {
                 const raw = state.images[0];
                 if (!raw) throw new Error("任务已完成，但没有返回图片");
