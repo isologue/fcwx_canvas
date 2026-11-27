@@ -23,12 +23,18 @@ export function PromptSelectDialog({ open, onOpenChange, onSelect }: { open: boo
     const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [selectedCategory, setSelectedCategory] = useState(ALL_PROMPTS_OPTION);
     const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+    const [activeImage, setActiveImage] = useState("");
     const { query, items, tags: promptTags, categories: promptCategories } = usePromptList({ keyword, tags: selectedTags, category: selectedCategory, enabled: open });
     const preview = previewIndex === null ? undefined : items[previewIndex];
+    const previewImages = preview ? Array.from(new Set([preview.coverUrl, ...preview.referenceImageUrls].filter(Boolean))) : [];
 
     useEffect(() => {
         if (!open) setPreviewIndex(null);
     }, [open]);
+
+    useEffect(() => {
+        setActiveImage(preview?.coverUrl || "");
+    }, [preview]);
 
     useEffect(() => {
         if (query.isError) message.error(query.error instanceof Error ? query.error.message : t("prompts.loadFailed"));
@@ -136,8 +142,25 @@ export function PromptSelectDialog({ open, onOpenChange, onSelect }: { open: boo
             >
                 {preview ? (
                     <div className="flex h-[80dvh] max-h-[720px] min-h-0 flex-col sm:flex-row" data-canvas-no-zoom>
-                        <div className="relative flex min-h-0 flex-1 items-center justify-center bg-subtle p-4">
-                            <PromptCover src={preview.coverUrl} alt={preview.title} className="max-h-full max-w-full object-contain" />
+                        <div className="flex min-h-0 flex-1 flex-col gap-2 bg-subtle p-4">
+                            <div className="flex min-h-0 flex-1 items-center justify-center">
+                                <PromptCover src={activeImage || preview.coverUrl} alt={preview.title} className="max-h-full max-w-full object-contain" />
+                            </div>
+                            {previewImages.length > 1 ? (
+                                <div className="thin-scrollbar flex shrink-0 gap-2 overflow-x-auto">
+                                    {previewImages.slice(0, 8).map((url) => (
+                                        <button
+                                            key={url}
+                                            type="button"
+                                            onClick={() => setActiveImage(url)}
+                                            className={`shrink-0 overflow-hidden rounded-md border-2 transition ${url === activeImage ? "border-accent-solid" : "border-transparent opacity-70 hover:opacity-100"}`}
+                                            aria-label="切换查看这张图"
+                                        >
+                                            <PromptCover src={url} alt="" className="size-14 object-cover" />
+                                        </button>
+                                    ))}
+                                </div>
+                            ) : null}
                             {previewIndex !== null && previewIndex > 0 ? (
                                 <button
                                     type="button"

@@ -1,4 +1,5 @@
 import { Copy, FolderPlus } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Button, Modal, Tag } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -11,7 +12,13 @@ import { formatPromptDate, type Prompt } from "@/services/api/prompts";
  */
 export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset }: { prompt: Prompt | null; onClose: () => void; onCopy: (prompt: string) => void; onSaveAsset?: (prompt: Prompt) => void }) {
     const { i18n, t } = useTranslation();
-    const references = prompt ? prompt.referenceImageUrls.filter((url) => url !== prompt.coverUrl).slice(0, 8) : [];
+    // 有多张参考图时可以点缩略图切换主图，默认显示封面。
+    const [activeImage, setActiveImage] = useState("");
+    useEffect(() => {
+        setActiveImage(prompt?.coverUrl || "");
+    }, [prompt]);
+    const images = prompt ? Array.from(new Set([prompt.coverUrl, ...prompt.referenceImageUrls].filter(Boolean))) : [];
+    const references = images.slice(0, 8);
 
     return (
         <Modal open={Boolean(prompt)} onCancel={onClose} footer={null} width={1080} centered title={null} styles={{ body: { padding: 0 } }} destroyOnHidden>
@@ -19,12 +26,20 @@ export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset }: { p
                 <div className="flex h-[80dvh] max-h-[760px] min-h-0 flex-col sm:flex-row">
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 bg-subtle p-4">
                         <div className="flex min-h-0 flex-1 items-center justify-center">
-                            <PromptCover src={prompt.coverUrl} alt={prompt.title} className="max-h-full max-w-full object-contain" />
+                            <PromptCover src={activeImage || prompt.coverUrl} alt={prompt.title} className="max-h-full max-w-full object-contain" />
                         </div>
                         {references.length ? (
                             <div className="thin-scrollbar flex shrink-0 gap-2 overflow-x-auto">
                                 {references.map((url) => (
-                                    <PromptCover key={url} src={url} alt="" className="size-16 shrink-0 rounded-md object-cover" />
+                                    <button
+                                        key={url}
+                                        type="button"
+                                        onClick={() => setActiveImage(url)}
+                                        className={`shrink-0 overflow-hidden rounded-md border-2 transition ${url === activeImage ? "border-accent-solid" : "border-transparent opacity-70 hover:opacity-100"}`}
+                                        aria-label="切换查看这张图"
+                                    >
+                                        <PromptCover src={url} alt="" className="size-16 object-cover" />
+                                    </button>
                                 ))}
                             </div>
                         ) : null}
