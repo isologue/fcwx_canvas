@@ -51,6 +51,9 @@ func Migrate(db *gorm.DB) error {
 	if err := ensureTransactionTypeConstraint(db); err != nil {
 		return err
 	}
+	if err := ensureTimestampDefaults(db); err != nil {
+		return err
+	}
 	log.Printf("数据库结构就绪")
 	return nil
 }
@@ -78,4 +81,16 @@ func ensureTransactionTypeConstraint(db *gorm.DB) error {
 		return fmt.Errorf("更新点数流水类型约束失败: %w", err)
 	}
 	return nil
+}
+
+// ensureTimestampDefaults 给点数流水补默认时间并修掉历史空值。
+//
+// created_at 是允许为空的列，之前有脚本手工插入流水时没写时间，
+// 列表按 created_at DESC 排序时 NULL 会跑到最前面（NULLS FIRST），
+// 看起来像一条没有时间、一直置顶的记录。这里补默认值并回填空值。
+func ensureTimestampDefaults(db *gorm.DB) error {
+	if err := db.Exec(`ALTER TABLE credit_transactions ALTER COLUMN created_at SET DEFAULT NOW()`).Error; err != nil {
+		return err
+	}
+	return db.Exec(`UPDATE credit_transactions SET created_at = NOW() WHERE created_at IS NULL`).Error
 }

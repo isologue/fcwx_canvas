@@ -208,7 +208,7 @@ func (s *CreditService) History(userID string, limit int) ([]TransactionView, er
 		limit = 50
 	}
 	var rows []model.CreditTransaction
-	if err := s.db.Where("user_id = ?", userID).Order("created_at DESC").Limit(limit).Find(&rows).Error; err != nil {
+	if err := s.db.Where("user_id = ?", userID).Order("created_at DESC NULLS LAST").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	views := make([]TransactionView, 0, len(rows))
