@@ -6,7 +6,7 @@ import { useEffect, useRef } from "react";
  * 点阵流光加载动画：一圈彩色光波从中心向外扩散，点的大小和透明度跟着波动。
  * 用 canvas 画，几百上千个点也只有一次绘制，不会拖慢页面。
  */
-export function DotMatrixLoader({ label, progress, onDark = false }: { label?: string; progress?: number; onDark?: boolean }) {
+export function DotMatrixLoader({ label, detail, progress, onDark = false }: { label?: string; detail?: string; progress?: number; onDark?: boolean }) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -79,7 +79,16 @@ export function DotMatrixLoader({ label, progress, onDark = false }: { label?: s
     return (
         <div ref={wrapRef} className="relative flex size-full items-center justify-center overflow-hidden">
             <canvas ref={canvasRef} className="pointer-events-none absolute inset-0" />
-            {label ? <span className={`absolute inset-x-4 top-3 text-center text-xs ${onDark ? "text-white/70" : "text-fg-faint"}`}>{label}</span> : null}
+            {label || detail ? (
+                <div className="absolute inset-x-3 top-3 flex flex-col items-center gap-1">
+                    {label ? (
+                        <span className={`rounded-full border px-2.5 py-0.5 text-center text-xs ${onDark ? "border-white/20 bg-black/50 text-white/80" : "border-line bg-surface/90 text-fg-muted"}`}>{label}</span>
+                    ) : null}
+                    {detail ? (
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] tabular-nums ${onDark ? "bg-black/40 text-white/55" : "bg-surface/80 text-fg-faint"}`}>{detail}</span>
+                    ) : null}
+                </div>
+            ) : null}
             {typeof progress === "number" && progress > 0 ? (
                 <div className={`absolute bottom-3 right-3 rounded-full border px-2.5 py-0.5 text-xs shadow-sm ${onDark ? "border-white/20 bg-black/50 text-white/80" : "border-line bg-surface/85 text-fg-muted"}`}>
                     {Math.round(progress)}%

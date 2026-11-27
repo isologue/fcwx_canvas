@@ -38,6 +38,90 @@ function MetaLine({ meta }: { meta?: ItemRequestMeta }) {
 
 export type QuickVideoResult = LogMediaResult;
 export type QuickFileResult = LogMediaResult;
+/** 耗时展示：60 秒内用秒，超过用分秒。 */
+function formatElapsed(ms: number) {
+    const total = Math.max(0, Math.round(ms / 1000));
+    if (total < 60) return `${total}s`;
+    return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`;
+}
+
+/** 每秒刷新一次的时钟，只在生成中才走。 */
+function useElapsedClock(active: boolean) {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        if (!active) return;
+        setNow(Date.now());
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [active]);
+    return now;
+}
+
+/** 生成中的耗时文案：等待结果 X，本地处理阶段再补一段。 */
+export function PendingElapsedText({ startedAt, resultReceivedAt, phase }: { startedAt?: number; resultReceivedAt?: number; phase?: string }) {
+    const now = useElapsedClock(true);
+    const waitingMs = startedAt ? Math.max(0, now - startedAt - (phase === "rendering" && resultReceivedAt ? now - resultReceivedAt : 0)) : 0;
+    const renderMs = phase === "rendering" && resultReceivedAt ? Math.max(0, now - resultReceivedAt) : 0;
+    return (
+        <span className="text-[11px] tabular-nums text-fg-faint">
+            等待结果 {formatElapsed(waitingMs)}
+            {phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}
+        </span>
+    );
+}
+
+/** 图片生成中的卡片：阶段文案 + 等待耗时。 */
+function ImagePendingCard({ item }: { item?: ImageGenerationLogItem }) {
+    const pending = Boolean(item && item.status !== "success" && item.status !== "failed");
+    const now = useElapsedClock(pending);
+    const waitingMs = Math.max(item?.waitingDurationMs || 0, item?.taskCreatedAt ? now - item.taskCreatedAt : 0);
+    const renderMs = item?.status === "rendering" && item.resultReceivedAt ? Math.max(item.renderDurationMs || 0, now - item.resultReceivedAt) : 0;
+    const waitingOnly = item?.status === "rendering" ? Math.max(0, waitingMs - renderMs) : waitingMs;
+    const progress = typeof item?.progress === "number" && item.progress > 0 ? item.progress : undefined;
+    const label = item?.status === "creating" ? "正在创建任务" : item?.status === "rendering" ? "正在保存并渲染图片" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
+    return (
+        <DotMatrixLoader
+            label={label}
+            detail={`等待结果 ${formatElapsed(waitingOnly)}${item?.status === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`}
+            progress={progress}
+        />
+    );
+}
+
+/** 视频生成中的卡片。 */
+function VideoPendingCard({ video }: { video?: QuickVideoResult }) {
+    const pending = Boolean(video && video.status === "pending");
+    const now = useElapsedClock(pending);
+    const startedAt = video?.taskCreatedAt || (video?.task as { createdAt?: number } | undefined)?.createdAt;
+    const renderMs = video?.phase === "rendering" && video.resultReceivedAt ? Math.max(0, now - video.resultReceivedAt) : 0;
+    const waitingMs = startedAt ? Math.max(0, now - startedAt - renderMs) : 0;
+    const progress = typeof video?.progress === "number" && video.progress > 0 ? video.progress : undefined;
+    const label = video?.phase === "rendering" ? "上游已完成，正在转存并渲染视频" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
+    return (
+        <DotMatrixLoader
+            label={label}
+            detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`}
+            progress={progress}
+            onDark
+        />
+    );
+}
+
+/** 文件生成中的卡片。 */
+function FilePendingCard({ file }: { file?: QuickFileResult }) {
+    const pending = Boolean(file && file.status === "pending");
+    const now = useElapsedClock(pending);
+    const renderMs = file?.phase === "rendering" && file.resultReceivedAt ? Math.max(0, now - file.resultReceivedAt) : 0;
+    const waitingMs = file?.taskCreatedAt ? Math.max(0, now - file.taskCreatedAt - renderMs) : 0;
+    const progress = typeof file?.progress === "number" && file.progress > 0 ? file.progress : undefined;
+    return (
+        <DotMatrixLoader
+            label={file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟"}
+            detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`}
+            progress={progress}
+        />
+    );
+}
 
 /**
  * 3D 封面流：中间完整展示，两侧 rotateY + 缩放 + 淡出，像退回背景。
@@ -243,10 +327,7 @@ export function ResultCarousel({
                         ) : item?.status === "failed" ? (
                             <div className="px-4 text-center text-xs text-red-600">{item.error || "生成失败"}</div>
                         ) : (
-                            <DotMatrixLoader
-                                label={item?.status === "waiting" ? "正在创建图像" : item?.status === "rendering" ? "保存中" : "提交中"}
-                                progress={typeof item?.progress === "number" ? item.progress : undefined}
-                            />
+                            <ImagePendingCard item={item} />
                         )}
                     </div>
                 );
@@ -320,7 +401,7 @@ export function VideoCarousel({ videos, onDownload, onRetry, onCancel, onRefresh
                         ) : video?.status === "failed" ? (
                             <div className="px-4 text-center text-xs text-red-400">{video.error || "视频生成失败"}</div>
                         ) : (
-                            <DotMatrixLoader label="正在生成视频，通常需要 1–5 分钟" onDark />
+                            <VideoPendingCard video={video} />
                         )}
                     </div>
                 );
@@ -382,7 +463,7 @@ export function FileCarousel({ files, onDownload, onDownloadZip, onRetry, onCanc
                         ) : file?.status === "failed" ? (
                             <div className="text-xs text-red-600">{file.error || "文件生成失败"}</div>
                         ) : (
-                            <DotMatrixLoader label="正在生成文件，通常需要 3–7 分钟" />
+                            <FilePendingCard file={file} />
                         )}
                     </div>
                 );

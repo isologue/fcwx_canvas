@@ -76,6 +76,10 @@ export type LogMediaResult = {
     task?: unknown;
     progress?: number;
     phase?: string;
+    /** 开始等待上游的时间，用于展示已等待耗时。 */
+    taskCreatedAt?: number;
+    /** 上游结果已拿到、正在本地转存的时间。 */
+    resultReceivedAt?: number;
 };
 
 export type GenerationLog = {

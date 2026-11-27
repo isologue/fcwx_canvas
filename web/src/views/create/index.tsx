@@ -42,7 +42,7 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem, LogMediaResult } from "@/types/image-generation";
 
 import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
-import { FileCarousel, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
+import { FileCarousel, PendingElapsedText, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
 import { PromptExpandOverlay } from "./components/prompt-expand";
 import { ModelSourcePicker } from "./components/model-source-picker";
 
@@ -730,7 +730,7 @@ export default function QuickCreatePage() {
                 images = start.images;
                 trace = { requestParams: start.requestParams, responseResult: start.responseResult };
             } else {
-                patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0 });
+                patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0, taskCreatedAt: startedAt });
                 const waitingLog = logsRef.current.find((entry) => entry.id === logId);
                 if (waitingLog) void logStore.setItem(waitingLog.id, compactImageLogTraces(waitingLog));
                 const state = await pollUntilSettled(config, start.task, signal);
@@ -756,6 +756,7 @@ export default function QuickCreatePage() {
                 height: 0,
                 bytes: 0,
             };
+            patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: Date.now() });
             patchItem(logId, itemId, { status: "success", image: upstreamImage, error: undefined });
             persistLog(logId);
             // 转存放后台：成功就把地址换成站内存储，失败只在调用日志里标记，不影响出图。
@@ -1155,7 +1156,7 @@ export default function QuickCreatePage() {
         activeMediaPolls.add(`video:${videoId}`);
         const patchVideo = (patch: Partial<QuickVideoResult>) => patchVideoById(videoId, patch);
         if (retryId) patchVideo({ status: "pending", error: undefined, url: undefined, task: undefined, progress: 0 });
-        else setMediaItems("videos", [...videosRef.current, { id: videoId, status: "pending", meta: { model: videoModel, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
+        else setMediaItems("videos", [...videosRef.current, { id: videoId, status: "pending", taskCreatedAt: Date.now(), meta: { model: videoModel, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
         setRunning(true);
         const startedAt = Date.now();
         let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
@@ -1195,6 +1196,7 @@ export default function QuickCreatePage() {
             const upstreamSeconds = (Date.now() - startedAt) / 1000;
             const stored = await storeGeneratedVideo(result, text.slice(0, 80));
             const localStartedAt = Date.now();
+            patchVideo({ phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
             await settleVideoTaskCredits(task, "success", {
                 result: { upstreamResponse: result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes } },
                 upstreamDurationSeconds: upstreamSeconds,
@@ -1241,7 +1243,7 @@ export default function QuickCreatePage() {
         activeMediaPolls.add(`file:${fileId}`);
         const patchFile = (patch: Partial<QuickFileResult>) => patchFileById(fileId, patch);
         if (retryId) patchFile({ status: "pending", error: undefined, url: undefined, task: undefined, zipUrl: undefined });
-        else setMediaItems("files", [...filesRef.current, { id: fileId, status: "pending", meta: { model: fileModel, kind: fileKind } }]);
+        else setMediaItems("files", [...filesRef.current, { id: fileId, status: "pending", taskCreatedAt: Date.now(), meta: { model: fileModel, kind: fileKind } }]);
         setRunning(true);
         try {
             setActiveUserModelId(isUserModelValue(fileModel) ? userModelIdOf(fileModel) : "");
@@ -1273,6 +1275,7 @@ export default function QuickCreatePage() {
             const extension = fileKind === "psd" ? "psd" : fileKind === "svg" ? "svg" : "pptx";
             const fileName = `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}`;
             const zipUrl = current.result?.zip_url;
+            patchFile({ phase: "rendering", progress: 100, resultReceivedAt: Date.now() });
             patchFile({ status: "success", url, zipUrl, name: fileName });
             // 上游链接是一次性的：后台转存到站内存储，失败只记 storageError，不影响出文件。
             void (async () => {
@@ -1323,6 +1326,7 @@ export default function QuickCreatePage() {
                 {
                     id: audioId,
                     status: "pending",
+                    taskCreatedAt: Date.now(),
                     meta: { model: findUserModel(userModelGroups, audioModel)?.name || audioModel, quality: audioVoiceLabel(effectiveConfig.audioVoice), kind: format },
                 },
             ]);
@@ -1408,6 +1412,7 @@ export default function QuickCreatePage() {
             if (!url) throw new Error("接口没有返回文件地址");
             const extension = task.kind === "psd" ? "psd" : task.kind === "svg" ? "svg" : "pptx";
             const zipUrl = current.result?.zip_url;
+            patchFileById(file.id, { phase: "rendering", progress: 100, resultReceivedAt: Date.now() });
             patchFileById(file.id, { status: "success", url, zipUrl, name: file.name || `文件.${extension}`, error: undefined });
             const stored = await importEditableFileUrls(current.id, task.kind, url, zipUrl).catch(() => null);
             if (stored?.primary?.storageKey) patchFileById(file.id, { storageKey: stored.primary.storageKey, url: storageFileUrl(stored.primary.storageKey) });
@@ -1791,6 +1796,7 @@ export default function QuickCreatePage() {
                                                 <div className="flex items-center gap-2 text-xs text-fg-faint">
                                                     <LoaderCircle className="size-4 animate-spin" />
                                                     <span>正在生成音频…</span>
+                                                    <PendingElapsedText startedAt={audio.taskCreatedAt} resultReceivedAt={audio.resultReceivedAt} phase={audio.phase} />
                                                 </div>
                                             )}
                                         </div>
