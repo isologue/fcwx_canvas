@@ -138,8 +138,6 @@ func Register(router *gin.Engine, deps Deps) {
 		// 点数：生成前扣点、失败退回、查余额与流水
 		authorized.GET("/credits/balance", creditHandler.Balance)
 		authorized.GET("/credits/transactions", creditHandler.History)
-		authorized.POST("/credits/charge", creditHandler.Charge)
-		authorized.POST("/credits/refund", creditHandler.Refund)
 
 		// 提示词库：列表、来源、配图。配图由 <img> 直接加载，同样走登录校验。
 		authorized.GET("/prompts", promptHandler.List)

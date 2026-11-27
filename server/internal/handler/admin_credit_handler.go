@@ -63,3 +63,10 @@ func (h *AdminCreditHandler) History(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"transactions": views})
 }
+
+func defaultReason(value string) string {
+	if value == "" {
+		return "管理员调整"
+	}
+	return value
+}
