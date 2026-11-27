@@ -177,6 +177,8 @@ type ConfigStore = {
     importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null }) => ChannelCredentialsImportResult;
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
     replaceSharedConfig: (payload: { config: AiConfig; webdav: WebdavSyncConfig; canManage: boolean; canManageUrl?: boolean }) => void;
+    /** 只同步渠道/模型列表，保留用户本地已选的模型，避免刷新把选择覆盖回去。 */
+    replaceChannels: (channels: ModelChannel[]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
@@ -296,6 +298,10 @@ export const useConfigStore = create<ConfigStore>()(
                         ...state.webdav,
                         [key]: value,
                     },
+                })),
+            replaceChannels: (channels) =>
+                set((state) => ({
+                    config: { ...state.config, channels },
                 })),
             replaceSharedConfig: ({ config, webdav, canManage, canManageUrl }) =>
                 set({
