@@ -4,6 +4,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Check, ChevronRight, Group, Video, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
+import { resolveGenerationModels } from "@/hooks/use-user-model-picker";
 import { createImageGenerationTask, pollImageGenerationTask, requestImageQuestion, type ImageGenerationTask } from "@/services/api/image";
 import { fetchCanvasProject, flushCanvasProjectSaves, queueCanvasProjectSave } from "@/services/api/canvas-projects";
 import { buildAiErrorRequestParams, buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
@@ -692,7 +693,20 @@ function InfiniteCanvasPage() {
         async (params: { targetNodeId: string; originNodeId: string; config: AiConfig; prompt: string; references?: ReferenceImage[]; mask?: ReferenceImage; signal?: AbortSignal }) => {
             const createdAt = Date.now();
             try {
-                const start = await createImageGenerationTask(params.config, params.prompt, params.references || [], params.mask, { signal: params.signal });
+                // 用户模型按候选顺序尝试；普通渠道模型直接用。
+                const imageModels = await resolveGenerationModels(params.config.model);
+                let start: Awaited<ReturnType<typeof createImageGenerationTask>> | null = null;
+                let lastImageError: unknown = null;
+                for (const attemptModel of imageModels) {
+                    try {
+                        start = await createImageGenerationTask({ ...params.config, model: attemptModel }, params.prompt, params.references || [], params.mask, { signal: params.signal });
+                        break;
+                    } catch (error) {
+                        if (params.signal?.aborted) throw error;
+                        lastImageError = error;
+                    }
+                }
+                if (!start) throw lastImageError ?? new Error("图片生成失败");
                 if (start.mode === "immediate") {
                     const resultReceivedAt = Date.now();
                     const image = start.images[0];
@@ -746,7 +760,20 @@ function InfiniteCanvasPage() {
     const runCanvasVideoGeneration = useCallback(
         async (params: { targetNodeId: string; config: AiConfig; prompt: string; references: ReferenceImage[]; videoReferences: Parameters<typeof createVideoGenerationTask>[3]; audioReferences: Parameters<typeof createVideoGenerationTask>[4]; signal?: AbortSignal }) => {
             const createdAt = Date.now();
-            const task = await createVideoGenerationTask(params.config, params.prompt, params.references, params.videoReferences, params.audioReferences, { signal: params.signal });
+            // 用户模型按候选顺序尝试建任务。
+            const videoModels = await resolveGenerationModels(params.config.model);
+            let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
+            let lastVideoError: unknown = null;
+            for (const attemptModel of videoModels) {
+                try {
+                    task = await createVideoGenerationTask({ ...params.config, model: attemptModel }, params.prompt, params.references, params.videoReferences, params.audioReferences, { signal: params.signal });
+                    break;
+                } catch (error) {
+                    if (params.signal?.aborted) throw error;
+                    lastVideoError = error;
+                }
+            }
+            if (!task) throw lastVideoError ?? new Error("视频生成失败");
             const metadata: CanvasGenerationTaskMetadata = { ...task, kind: "video", createdAt, phase: "waiting" };
             resumedCanvasTaskIdsRef.current.add(params.targetNodeId);
             setNodes((prev) => prev.map((item) => (item.id === params.targetNodeId ? { ...item, metadata: { ...item.metadata, generationTask: metadata, waitingDurationMs: 0, renderDurationMs: 0 } } : item)));

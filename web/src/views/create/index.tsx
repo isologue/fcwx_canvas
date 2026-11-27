@@ -35,6 +35,7 @@ import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/ty
 import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
 import { FileCarousel, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
 import { PromptExpandOverlay } from "./components/prompt-expand";
+import { ModelSourcePicker } from "./components/model-source-picker";
 
 /*
  * 注意：项目里有一条未分层的 `input, button, select { color: inherit }` 规则，
@@ -155,12 +156,16 @@ export default function QuickCreatePage() {
     const imageUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "image"), [userModelGroups]);
     // 管理员切到「渠道」时用这份列表。
     const imageChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "image"), [effectiveConfig]);
+    const videoUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "video"), [userModelGroups]);
+    const fileUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "file"), [userModelGroups]);
+    const videoChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "video"), [effectiveConfig]);
+    const fileChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "file"), [effectiveConfig]);
     const [activeLogId, setActiveLogId] = useState<string | null>(null);
     const [restoreReady, setRestoreReady] = useState(false);
     // 提示词放大浮层：记录触发按钮的横坐标，让气泡尾巴对准它。
     const [promptExpanded, setPromptExpanded] = useState(false);
     // 管理员可以临时切到渠道模型（调试具体渠道用），普通用户只能看到用户模型。
-    const [channelModelMode, setChannelModelMode] = useState(false);
+    const [channelMode, setChannelMode] = useState({ image: false, video: false, file: false });
     // 最近一次槽位失败原因：转存失败属于本地问题，不该触发换渠道重试。
     const lastSlotErrorRef = useRef("");
     const [promptAnchorX, setPromptAnchorX] = useState(0);
@@ -270,11 +275,25 @@ export default function QuickCreatePage() {
 
     // 用户模型存在、但当前值还是渠道模型时，默认选第一个用户模型。
     useEffect(() => {
-        if (!imageUserGroups.length) return;
+        if (!imageUserGroups.length || channelMode.image) return;
         const current = effectiveConfig.imageModel || effectiveConfig.model;
         if (isUserModelValue(current)) return;
         updateConfig("imageModel", imageUserGroups[0].options[0].value);
-    }, [imageUserGroups, effectiveConfig.imageModel, effectiveConfig.model]);
+    }, [imageUserGroups, effectiveConfig.imageModel, effectiveConfig.model, channelMode.image]);
+
+    useEffect(() => {
+        if (!videoUserGroups.length || channelMode.video) return;
+        const current = effectiveConfig.videoModel || effectiveConfig.model;
+        if (isUserModelValue(current)) return;
+        updateConfig("videoModel", videoUserGroups[0].options[0].value);
+    }, [videoUserGroups, effectiveConfig.videoModel, effectiveConfig.model, channelMode.video]);
+
+    useEffect(() => {
+        if (!fileUserGroups.length || channelMode.file) return;
+        const current = effectiveConfig.fileModel || effectiveConfig.model;
+        if (isUserModelValue(current)) return;
+        updateConfig("fileModel", fileUserGroups[0].options[0].value);
+    }, [fileUserGroups, effectiveConfig.fileModel, effectiveConfig.model, channelMode.file]);
 
     // 历史会话与图片创作页共用同一份日志，两边看到的是同一条记录。
     useEffect(() => {
@@ -1048,46 +1067,35 @@ export default function QuickCreatePage() {
                                     <>
                                         <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
-                                        <ModelPicker
+                                        <ModelSourcePicker
                                             config={effectiveConfig}
                                             value={model}
                                             onChange={(value) => updateConfig("imageModel", value)}
                                             capability="image"
-                                            groups={imageUserGroups.length && !channelModelMode ? imageUserGroups : undefined}
-                                            labelOf={(value) => {
-                                                const userModel = findUserModel(userModelGroups, value);
-                                                if (!userModel) return value;
-                                                return userModel.creditCost > 0 ? `${userModel.name} · ${formatUserModelCost(userModel)}` : userModel.name;
-                                            }}
-                                            arrow
+                                            groups={userModelGroups}
+                                            pickerGroups={imageUserGroups}
+                                            channelModels={imageChannelModels}
+                                            isAdmin={isAdmin}
+                                            channelMode={channelMode.image}
+                                            onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, image: next }))}
                                         />
-                                        {isAdmin && imageUserGroups.length ? (
-                                            <Tooltip title={channelModelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，自动失败重试）"}>
-                                                <button
-                                                    type="button"
-                                                    aria-label="切换模型来源"
-                                                    onClick={() => {
-                                                        const next = !channelModelMode;
-                                                        setChannelModelMode(next);
-                                                        if (next) {
-                                                            const first = imageChannelModels[0];
-                                                            if (first) updateConfig("imageModel", first);
-                                                        } else if (imageUserGroups[0]) {
-                                                            updateConfig("imageModel", imageUserGroups[0].options[0].value);
-                                                        }
-                                                    }}
-                                                    className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${channelModelMode ? "border-fg bg-surface-hover" : "border-line hover:bg-surface-hover"}`}
-                                                >
-                                                    <span className="text-fg-muted">{channelModelMode ? "渠道" : "分组"}</span>
-                                                </button>
-                                            </Tooltip>
-                                        ) : null}
                                         <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
                                         <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
                                     </>
                                 ) : mode === "video" ? (
                                     <>
-                                        <ModelPicker config={effectiveConfig} value={effectiveConfig.videoModel || effectiveConfig.model} onChange={(value) => updateConfig("videoModel", value)} capability="video" arrow />
+                                        <ModelSourcePicker
+                                            config={effectiveConfig}
+                                            value={effectiveConfig.videoModel || effectiveConfig.model}
+                                            onChange={(value) => updateConfig("videoModel", value)}
+                                            capability="video"
+                                            groups={userModelGroups}
+                                            pickerGroups={videoUserGroups}
+                                            channelModels={videoChannelModels}
+                                            isAdmin={isAdmin}
+                                            channelMode={channelMode.video}
+                                            onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, video: next }))}
+                                        />
                                         <SliderPill ariaLabel="清晰度" options={VQUALITY_OPTIONS} value={effectiveConfig.vquality || "720"} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
                                         <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
                                         {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
@@ -1095,7 +1103,18 @@ export default function QuickCreatePage() {
                                     </>
                                 ) : (
                                     <>
-                                        <ModelPicker config={effectiveConfig} value={effectiveConfig.fileModel || effectiveConfig.model} onChange={(value) => updateConfig("fileModel", value)} capability="file" arrow />
+                                        <ModelSourcePicker
+                                            config={effectiveConfig}
+                                            value={effectiveConfig.fileModel || effectiveConfig.model}
+                                            onChange={(value) => updateConfig("fileModel", value)}
+                                            capability="file"
+                                            groups={userModelGroups}
+                                            pickerGroups={fileUserGroups}
+                                            channelModels={fileChannelModels}
+                                            isAdmin={isAdmin}
+                                            channelMode={channelMode.file}
+                                            onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, file: next }))}
+                                        />
                                         <SliderPill ariaLabel="类型" options={FILE_KIND_OPTIONS} value={fileKind} onChange={(value) => setFileKind(value as EditableFileKind)} />
                                     </>
                                 )}

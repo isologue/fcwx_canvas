@@ -1,0 +1,36 @@
+"use client";
+
+import { useCallback, useEffect, useMemo } from "react";
+
+import { findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
+import type { ModelCapability } from "@/stores/use-config-store";
+
+/** 模型选择器用的用户模型分组（带点数标签），进入页面时自动拉一次。 */
+export function useUserModelPicker(capability: ModelCapability) {
+    const groups = useUserModelStore((state) => state.groups);
+    useEffect(() => {
+        void useUserModelStore.getState().load();
+    }, []);
+
+    const options = useMemo(() => userModelsByCapability(groups, capability), [groups, capability]);
+    const labelOf = useCallback(
+        (value: string) => {
+            const userModel = findUserModel(groups, value);
+            if (!userModel) return value;
+            return userModel.creditCost > 0 ? `${userModel.name} · ${formatUserModelCost(userModel)}` : userModel.name;
+        },
+        [groups],
+    );
+
+    return { groups: options, labelOf };
+}
+
+/**
+ * 把配置里的模型值展开成「按顺序尝试的渠道模型」：
+ * 用户模型 → 候选列表；普通渠道模型 → 它自己。
+ */
+export async function resolveGenerationModels(model: string): Promise<string[]> {
+    if (!isUserModelValue(model)) return [model];
+    const candidates = await resolveUserModelCandidates(userModelIdOf(model));
+    return candidates.length ? candidates.map((item) => item.modelId) : [];
+}
