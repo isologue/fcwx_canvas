@@ -6,9 +6,9 @@ import type { ColumnsType } from "antd/es/table";
 import { GripVertical, Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
-import { CAPABILITY_OPTIONS, CapabilityPicker } from "./components/capability-picker";
+import { CAPABILITY_OPTIONS, CapabilityPicker } from "@/app/admin/components/capability-picker";
 import { FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
-import { InlineNumber, InlineText } from "./components/inline-fields";
+import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 type ChannelModel = {
@@ -438,12 +438,6 @@ export default function AdminChannelsPage() {
                     />
                 );
             },
-        },
-        {
-            title: "显示名称",
-            dataIndex: "displayName",
-            width: 160,
-            render: (value: string, row) => <InlineText value={value || ""} placeholder={row.modelName || "留空用模型名"} onCommit={(next) => void updateModel(row, { displayName: next })} />,
         },
         {
             title: "能力",

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Checkbox, Input, Modal } from "antd";
-import { CapabilityPicker } from "./capability-picker";
+import { CapabilityPicker } from "@/app/admin/components/capability-picker";
 
 
 export type FetchedModelItem = { name: string; capabilities: string[] };

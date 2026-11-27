@@ -110,7 +110,17 @@ WHERE id = $2 AND credit_balance >= $1
 
 原先「锁定用户渠道地址」的机制（`LOCKED_CHANNEL_BASE_URL` 环境变量 + `enforceLockedBaseUrl`）已随渠道托管一起删除：普通用户不再接触渠道配置，锁定地址失去意义。
 
-### 2.6 兑换码
+### 2.6 用户模型（分组 + 多渠道候选）
+
+用户端不再直接看到渠道模型，而是看到 `user_models`。一个用户模型可以绑定多个 `channel_models` 作为候选（`user_model_candidates`），按 `sort_order` 依次尝试，前一个失败自动换下一个，全部失败才向用户报错。分组（`user_model_groups`）用于把模型按「低质量 / 高质量」这类维度归类展示。
+
+- `user_model_groups`：`name`、`sort_order`、`enabled`
+- `user_models`：`group_id`、`name`（用户看到的名称）、`capabilities`（jsonb）、`credit_cost`、`sort_order`、`enabled`
+- `user_model_candidates`：`user_model_id`、`channel_model_id`、`sort_order`（即重试顺序）
+
+管理接口 `/go-api/admin/user-model-groups`、`/go-api/admin/user-models`；用户端只读 `/go-api/user-models`（分组 + 启用模型）和 `/go-api/user-models/:id/candidates`（按顺序返回可用渠道模型，停用的渠道或模型会被过滤）。
+
+### 2.7 兑换码
 
 `redeem_codes` 存管理员批量生成的点数兑换码，`credits` 是面额，`status` 取 `unused` / `used` / `revoked`，同一批生成共用一个 `batch_id` 方便按批次排查。`expires_at` 为 NULL 表示长期有效。
 
@@ -359,6 +369,36 @@ CREATE TABLE IF NOT EXISTS prompt_resources (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (source_id, identity_key, kind, image_role, image_index)
+);
+```
+
+CREATE TABLE IF NOT EXISTS user_model_groups (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS user_models (
+  id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  capabilities JSONB NOT NULL DEFAULT '[]'::jsonb,
+  credit_cost BIGINT NOT NULL DEFAULT 0,
+  sort_order INT NOT NULL DEFAULT 0,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS user_model_candidates (
+  id TEXT PRIMARY KEY,
+  user_model_id TEXT NOT NULL,
+  channel_model_id TEXT NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ```
 

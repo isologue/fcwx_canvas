@@ -84,6 +84,9 @@ func NewModels() []any {
 	return []any{
 		&Channel{},
 		&ChannelModel{},
+		&UserModelGroup{},
+		&UserModel{},
+		&UserModelCandidate{},
 		// 点数流水表在旧库里已存在但为空，这里只补 model_id 一列用于追溯扣点来源。
 		&CreditTransaction{},
 		&RedeemCode{},

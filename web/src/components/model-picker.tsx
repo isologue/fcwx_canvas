@@ -3,7 +3,7 @@ import { Cpu } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
@@ -18,13 +18,19 @@ type ModelPickerProps = {
     onMissingConfig?: () => void;
   /** 弹层是否显示气泡尾巴（快速创作页用，默认关闭）。 */
   arrow?: boolean;
+  /** 分组选项（用户模型按分组展示时用）；给了就优先用分组渲染。 */
+  groups?: Array<{ label: string; options: Array<{ value: string; label: string }> }>;
+  /** 自定义取值对应的显示名，用于用户模型这类非渠道值。 */
+  labelOf?: (value: string) => string;
 };
 
-export function ModelPicker({ config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig, arrow = false }: ModelPickerProps) {
+export function ModelPicker({ config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig, arrow = false, groups, labelOf }: ModelPickerProps) {
     const { t } = useTranslation();
     const pickerId = useId();
     const [open, setOpen] = useState(false);
     const options = useMemo(() => Array.from(new Set([...(config.channelMode === "local" && !capability ? [value] : []), ...selectableModelsByCapability(config, capability)].filter((model): model is string => Boolean(model)))), [capability, config, value]);
+    const flatGroups = useMemo(() => (groups || []).flatMap((group) => group.options), [groups]);
+    const labelOfValue = (model: string) => labelOf?.(model) || modelOptionLabel(config, model);
     const current = value || "";
     const pickerPlaceholder = placeholder || t("settingsPanels.model.select");
 
@@ -56,10 +62,10 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 )}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
-                title={current ? modelOptionLabel(config, current) : pickerPlaceholder}
+                title={current ? labelOfValue(current) : pickerPlaceholder}
             >
                 <ModelIcon model={current} />
-                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? modelOptionLabel(config, current) : pickerPlaceholder}</span>
+                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{current ? labelOfValue(current) : pickerPlaceholder}</span>
             </SelectTrigger>
             <SelectContent arrow={arrow}
                 data-canvas-node-panel
@@ -72,7 +78,21 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
             >
-                {options.length ? (
+                {groups && flatGroups.length ? (
+                    groups.map((group) => (
+                        <SelectGroup key={group.label}>
+                            <SelectLabel>{group.label}</SelectLabel>
+                            {group.options.map((option) => (
+                                <SelectItem key={option.value} value={option.value} textValue={option.label}>
+                                    <span className="flex min-w-0 items-center gap-2">
+                                        <ModelIcon model={option.label} />
+                                        <span className="truncate">{option.label}</span>
+                                    </span>
+                                </SelectItem>
+                            ))}
+                        </SelectGroup>
+                    ))
+                ) : options.length ? (
                     options.map((model) => (
                         <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>
                             <ModelLabel config={config} model={model} />

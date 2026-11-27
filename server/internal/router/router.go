@@ -31,6 +31,9 @@ func Register(router *gin.Engine, deps Deps) {
 	channelService := service.NewChannelService(deps.DB, deps.Cipher)
 	channelHandler := handler.NewChannelHandler(channelService)
 
+	userModelService := service.NewUserModelService(deps.DB)
+	userModelHandler := handler.NewUserModelHandler(userModelService)
+
 	creditService := service.NewCreditService(deps.DB)
 	creditHandler := handler.NewCreditHandler(creditService)
 	adminCreditHandler := handler.NewAdminCreditHandler(creditService)
@@ -115,6 +118,8 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 用户端：可选模型清单，不含密钥
 		authorized.GET("/models", channelHandler.PublicList)
+	authorized.GET("/user-models", userModelHandler.PublicList)
+	authorized.GET("/user-models/:id/candidates", userModelHandler.Resolve)
 
 		// AI 服务端代理：真实密钥只在 Go 侧注入，浏览器拿不到。
 		authorized.Any("/ai-proxy", proxyHandler.Forward)
@@ -177,6 +182,13 @@ func Register(router *gin.Engine, deps Deps) {
 		admin.POST("/channels/:id/models/fetch", channelHandler.FetchModels)
 	admin.POST("/channels/models", channelHandler.SaveModel)
 		admin.DELETE("/channels/models/:id", channelHandler.DeleteModel)
+
+	admin.GET("/user-model-groups", userModelHandler.AdminList)
+	admin.POST("/user-model-groups", userModelHandler.SaveGroup)
+	admin.DELETE("/user-model-groups/:id", userModelHandler.DeleteGroup)
+	admin.POST("/user-models", userModelHandler.SaveModel)
+	admin.DELETE("/user-models/:id", userModelHandler.DeleteModel)
+	admin.POST("/user-models/:id/candidates", userModelHandler.SetCandidates)
 
 		// 点数运营：给用户增减点数、查看某个用户的流水
 		admin.POST("/credits/adjust", adminCreditHandler.Adjust)

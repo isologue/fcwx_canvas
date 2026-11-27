@@ -1,0 +1,95 @@
+"use client";
+
+import { create } from "zustand";
+
+export type UserModelItem = {
+    id: string;
+    name: string;
+    capabilities: string[];
+    creditCost: number;
+    groupId: string;
+    groupName: string;
+};
+
+export type UserModelGroup = {
+    id: string;
+    name: string;
+    models: UserModelItem[];
+};
+
+export type ResolvedCandidate = { channelId: string; modelId: string; modelName: string };
+
+/** 用户模型的取值前缀，避免和渠道模型 id（"<channelId>::<model>"）混淆。 */
+export const USER_MODEL_PREFIX = "um:";
+
+export function isUserModelValue(value?: string | null) {
+    return Boolean(value && value.startsWith(USER_MODEL_PREFIX));
+}
+
+export function userModelIdOf(value: string) {
+    return value.slice(USER_MODEL_PREFIX.length);
+}
+
+type UserModelState = {
+    groups: UserModelGroup[];
+    loading: boolean;
+    loaded: boolean;
+    load: (force?: boolean) => Promise<void>;
+};
+
+export const useUserModelStore = create<UserModelState>((set, get) => ({
+    groups: [],
+    loading: false,
+    loaded: false,
+    load: async (force = false) => {
+        if (get().loading) return;
+        if (get().loaded && !force) return;
+        set({ loading: true });
+        try {
+            const payload = (await fetch("/go-api/user-models", { cache: "no-store" }).then((res) => res.json())) as {
+                code: number;
+                data?: { groups?: UserModelGroup[] };
+            };
+            set({ groups: payload.code === 0 ? payload.data?.groups || [] : [], loaded: true });
+        } catch {
+            set({ groups: [], loaded: true });
+        } finally {
+            set({ loading: false });
+        }
+    },
+}));
+
+export function userModelsByCapability(groups: UserModelGroup[], capability?: string) {
+    return groups
+        .map((group) => ({
+            label: group.name,
+            options: group.models.filter((model) => !capability || model.capabilities.includes(capability)).map((model) => ({
+                value: `${USER_MODEL_PREFIX}${model.id}`,
+                label: model.name,
+            })),
+        }))
+        .filter((group) => group.options.length > 0);
+}
+
+export function findUserModel(groups: UserModelGroup[], value?: string | null) {
+    if (!isUserModelValue(value)) return undefined;
+    const id = userModelIdOf(value!);
+    for (const group of groups) {
+        const model = group.models.find((item) => item.id === id);
+        if (model) return model;
+    }
+    return undefined;
+}
+
+/** 拉取某个用户模型可用的渠道模型（已按重试顺序排好）。 */
+export async function resolveUserModelCandidates(userModelId: string): Promise<ResolvedCandidate[]> {
+    try {
+        const payload = (await fetch(`/go-api/user-models/${encodeURIComponent(userModelId)}/candidates`, { cache: "no-store" }).then((res) => res.json())) as {
+            code: number;
+            data?: { candidates?: ResolvedCandidate[] };
+        };
+        return payload.code === 0 ? payload.data?.candidates || [] : [];
+    } catch {
+        return [];
+    }
+}

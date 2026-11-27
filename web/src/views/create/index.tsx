@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Drawer, Image, Tooltip } from "antd";
 import { ArrowUp, Check, FolderPlus, History, ListChecks, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
@@ -26,6 +26,7 @@ import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
+import { findUserModel, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "@/types/image-generation";
@@ -148,10 +149,14 @@ export default function QuickCreatePage() {
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const logsRef = useRef<GenerationLog[]>([]);
     const userId = useUserStore((state) => state.user?.id ?? "");
+    const userModelGroups = useUserModelStore((state) => state.groups);
+    const imageUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "image"), [userModelGroups]);
     const [activeLogId, setActiveLogId] = useState<string | null>(null);
     const [restoreReady, setRestoreReady] = useState(false);
     // 提示词放大浮层：记录触发按钮的横坐标，让气泡尾巴对准它。
     const [promptExpanded, setPromptExpanded] = useState(false);
+    // 最近一次槽位失败原因：转存失败属于本地问题，不该触发换渠道重试。
+    const lastSlotErrorRef = useRef("");
     const [promptAnchorX, setPromptAnchorX] = useState(0);
     const promptExpandRef = useRef<HTMLButtonElement>(null);
     const [running, setRunning] = useState(false);
@@ -201,6 +206,19 @@ export default function QuickCreatePage() {
         },
         [patchLog],
     );
+
+    // 用户模型分组：进入页面拉一次，图片模型选择器按分组展示。
+    useEffect(() => {
+        void useUserModelStore.getState().load();
+    }, []);
+
+    // 用户模型存在、但当前值还是渠道模型时，默认选第一个用户模型。
+    useEffect(() => {
+        if (!imageUserGroups.length) return;
+        const current = effectiveConfig.imageModel || effectiveConfig.model;
+        if (isUserModelValue(current)) return;
+        updateConfig("imageModel", imageUserGroups[0].options[0].value);
+    }, [imageUserGroups, effectiveConfig.imageModel, effectiveConfig.model]);
 
     // 历史会话与图片创作页共用同一份日志，两边看到的是同一条记录。
     useEffect(() => {
@@ -314,12 +332,16 @@ export default function QuickCreatePage() {
                 mimeType: stored.mimeType,
             };
             patchItem(logId, itemId, { status: "success", image, error: undefined });
+            return true;
         } catch (error) {
             if (signal.aborted) {
                 patchItem(logId, itemId, { status: "failed", error: "已取消生成" });
-                return;
+                return false;
             }
-            patchItem(logId, itemId, { status: "failed", error: error instanceof Error ? error.message : "生成失败" });
+            const message2 = error instanceof Error ? error.message : "生成失败";
+            lastSlotErrorRef.current = message2;
+            patchItem(logId, itemId, { status: "failed", error: message2 });
+            return false;
         }
     };
 
@@ -338,7 +360,17 @@ export default function QuickCreatePage() {
             await generateFile(text);
             return;
         }
-        if (!isAiConfigReady(effectiveConfig, model)) {
+        // 用户模型：先解析出可用的渠道模型列表（按重试顺序），再逐个尝试。
+        const usingUserModel = isUserModelValue(model);
+        const userModel = usingUserModel ? findUserModel(userModelGroups, model) : undefined;
+        let candidates: Array<{ channelId: string; modelId: string; modelName: string }> = [];
+        if (usingUserModel) {
+            candidates = await resolveUserModelCandidates(userModelIdOf(model));
+            if (!candidates.length) {
+                message.error("这个模型暂时没有可用渠道，请联系管理员");
+                return;
+            }
+        } else if (!isAiConfigReady(effectiveConfig, model)) {
             message.warning("请先完成配置");
             openConfigDialog(true);
             return;
@@ -351,7 +383,7 @@ export default function QuickCreatePage() {
         const controller = new AbortController();
         abortRef.current = controller;
         const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
-        const requestMeta: ItemRequestMeta = { model, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
+        const requestMeta: ItemRequestMeta = { model: userModel?.name || model, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
         const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const, requestMeta }));
         /*
          * 同一次会话里多次生成要累加，不能把上一次的结果冲掉。
@@ -384,7 +416,27 @@ export default function QuickCreatePage() {
         setActiveLogId(log.id);
         setRunning(true);
         try {
-            await Promise.all(newItems.map((item) => runSlot(log.id, item.id, text, snapshotConfig, references, controller.signal)));
+            // 依次尝试候选渠道：任一成功就结束；全失败才提示。
+            const attemptModels = usingUserModel ? candidates.map((item) => item.modelId) : [model];
+            let succeeded = false;
+            for (const [attemptIndex, attemptModel] of attemptModels.entries()) {
+                if (controller.signal.aborted) break;
+                if (attemptIndex > 0) {
+                    // 换下一个渠道前，把上一轮失败状态清掉重来。
+                    for (const item of newItems) patchItem(log.id, item.id, { status: "creating", error: undefined, task: undefined, progress: 0 });
+                }
+                lastSlotErrorRef.current = "";
+                const results = await Promise.all(newItems.map((item) => runSlot(log.id, item.id, text, { ...snapshotConfig, model: attemptModel }, references, controller.signal)));
+                if (results.some(Boolean)) {
+                    succeeded = true;
+                    break;
+                }
+                // 本地转存失败换渠道也没用，直接停，避免白白再生成一次。
+                if (lastSlotErrorRef.current.includes("转存")) break;
+            }
+            if (!succeeded && !controller.signal.aborted) {
+                message.error("所有渠道都失败了，请稍后再试或联系管理员");
+            }
         } finally {
             setRunning(false);
             abortRef.current = null;
@@ -843,7 +895,15 @@ export default function QuickCreatePage() {
                                     <>
                                         <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
-                                        <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" arrow />
+                                        <ModelPicker
+                                            config={effectiveConfig}
+                                            value={model}
+                                            onChange={(value) => updateConfig("imageModel", value)}
+                                            capability="image"
+                                            groups={imageUserGroups.length ? imageUserGroups : undefined}
+                                            labelOf={(value) => findUserModel(userModelGroups, value)?.name || value}
+                                            arrow
+                                        />
                                         <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
                                         <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
                                     </>
