@@ -1,12 +1,10 @@
 "use client";
 
-import { ArrowRight, ImageOff } from "lucide-react";
-import { useState } from "react";
-import { App, Button, Image, Modal, Tag } from "antd";
-import { useEffect, useRef } from "react";
+import { ArrowRight, ImageOff, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { App, Button, Image, Modal } from "antd";
 import { useRouter } from "next/navigation";
 
-import { PromptCover } from "@/components/prompts/prompt-cover";
 import { fetchPrompts } from "@/services/api/prompts";
 import { fetchShowcase } from "@/services/api/showcase";
 import { navigationTools } from "@/constant/navigation-tools";
@@ -27,13 +25,13 @@ export default function IndexPage() {
     const [primaryTool] = navigationTools;
     const [items, setItems] = useState<GalleryItem[]>([]);
     const [source, setSource] = useState<"showcase" | "prompts">("showcase");
+    const [previewOpen, setPreviewOpen] = useState(false);
     const [previewIndex, setPreviewIndex] = useState(0);
-    // 桌面手风琴当前展开的卡片；鼠标移入/聚焦时切换。
-    const [activeIndex, setActiveIndex] = useState(0);
     // 视频单独用自己的预览弹窗；图片仍走 antd 的图片预览（可缩放）。
     const [videoPreview, setVideoPreview] = useState<GalleryItem | null>(null);
     const imageItems = items.filter((item) => item.mediaType !== "video");
-    const openItem = (item: GalleryItem) => {
+    const openItem = (item: GalleryItem | undefined) => {
+        if (!item) return;
         if (item.mediaType === "video") {
             setVideoPreview(item);
             return;
@@ -41,7 +39,6 @@ export default function IndexPage() {
         setPreviewIndex(Math.max(0, imageItems.findIndex((entry) => entry.id === item.id)));
         setPreviewOpen(true);
     };
-    const [previewOpen, setPreviewOpen] = useState(false);
 
     useEffect(() => {
         let cancelled = false;
@@ -73,7 +70,7 @@ export default function IndexPage() {
         <main className="relative h-full overflow-y-auto bg-background text-fg">
             {/* 作品展示 */}
             <section className="mx-auto max-w-7xl px-6 pb-16 pt-6">
-                <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+                <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
                     <div>
                         <h2 className="text-2xl font-semibold text-fg sm:text-3xl">作品展示</h2>
                         <p className="mt-2 text-sm text-fg-muted">{source === "showcase" ? "由平台精选的创作成果，点击可查看大图。" : "来自提示词库的精选案例，点击可查看大图。"}</p>
@@ -84,61 +81,7 @@ export default function IndexPage() {
                 </div>
 
                 {items.length ? (
-                    <>
-                        {/* 桌面/平板：横向手风琴，鼠标悬停展开当前卡片。 */}
-                        <div className="hidden h-[320px] gap-2 md:flex lg:h-[440px]">
-                            {items.slice(0, 7).map((item, index) => {
-                                const active = index === activeIndex;
-                                return (
-                                    <button
-                                        key={`accordion-${item.id}`}
-                                        type="button"
-                                        onMouseEnter={() => setActiveIndex(index)}
-                                        onFocus={() => setActiveIndex(index)}
-                                        onClick={() => openItem(item)}
-                                        className={cn(
-                                            "group relative min-w-0 cursor-pointer overflow-hidden rounded-xl border bg-surface text-left transition-[flex-grow] duration-500 ease-out",
-                                            active ? "border-line-strong" : "border-line",
-                                        )}
-                                        style={{ flexBasis: 0, flexGrow: active ? (items.length <= 2 ? 2 : 4) : 1 }}
-                                    >
-                                        <ShowcaseMedia item={item} active={active} />
-                                        {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-10 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
-                                        <div className={cn("pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent transition duration-500", active ? "opacity-100" : "opacity-0")} />
-                                        <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 p-4 text-white transition duration-500", active ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0")}>
-                                            {item.tags.length ? (
-                                                <div className="mb-2 flex flex-wrap gap-1.5">
-                                                    {item.tags.slice(0, 2).map((tag) => (
-                                                        <Tag key={tag} variant="filled" className="m-0 bg-white/15 text-[11px] text-white backdrop-blur">
-                                                            {tag}
-                                                        </Tag>
-                                                    ))}
-                                                </div>
-                                            ) : null}
-                                            <h3 className="truncate text-sm font-medium">{item.title || "未命名作品"}</h3>
-                                            {item.description ? <p className="mt-1 line-clamp-2 text-xs leading-5 text-white/75">{item.description}</p> : null}
-                                        </div>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                        {/* 手机：横向滑动卡片。 */}
-                        <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2 md:hidden">
-                            {items.map((item, index) => (
-                                <button
-                                    key={`mobile-${item.id}`}
-                                    type="button"
-                                    onClick={() => openItem(item)}
-                                    className="relative aspect-[3/4] w-[72%] shrink-0 snap-center cursor-pointer overflow-hidden rounded-xl border border-line bg-surface text-left"
-                                >
-                                    {item.mediaType === "video" ? <ShowcaseVideo src={item.imageUrl} active className="size-full object-cover" /> : <PromptCover src={item.imageUrl} alt={item.title} className="size-full object-cover" />}
-                                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-4 text-white">
-                                        <h3 className="truncate text-sm font-medium">{item.title || "未命名作品"}</h3>
-                                    </div>
-                                </button>
-                            ))}
-                        </div>
-                    </>
+                    <ShowcaseStage items={items} onOpen={openItem} />
                 ) : (
                     <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line py-20 text-fg-faint">
                         <ImageOff className="size-8" />
@@ -170,24 +113,161 @@ export default function IndexPage() {
 }
 
 /**
- * 手风琴卡片媒体：收起时裁切填满，展开时按原始比例完整显示，
- * 空出来的地方用同一张图放大模糊做背景，避免出现难看的黑边。
+ * 首页作品舞台：竖向堆叠的卡片轮播。
+ * - 卡片固定尺寸，上下错位排布，自动循环切换；
+ * - 鼠标悬停时当前卡片按图片原始比例展开，两侧用模糊图填充；
+ * - 点当前卡片看大图，点其他卡片切到该作品。
  */
-function ShowcaseMedia({ item, active }: { item: GalleryItem; active: boolean }) {
-    if (item.mediaType === "video") {
-        return <ShowcaseVideo src={item.imageUrl} active={active} className={cn("size-full transition duration-700", active ? "object-contain" : "scale-105 object-cover")} />;
-    }
-    if (!active) {
-        return <PromptCover src={item.imageUrl} alt={item.title} className="size-full scale-105 object-cover transition duration-700" />;
-    }
+function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item: GalleryItem) => void }) {
+    const visible = items.slice(0, 7);
+    const [active, setActive] = useState(0);
+    const [hover, setHover] = useState(false);
+    const [ratios, setRatios] = useState<Record<string, number>>({});
+    const safeActive = visible.length ? active % visible.length : 0;
+    const current = visible[safeActive];
+
+    useEffect(() => {
+        if (visible.length < 2 || hover) return;
+        const timer = window.setInterval(() => setActive((value) => (value + 1) % visible.length), 4200);
+        return () => window.clearInterval(timer);
+    }, [visible.length, hover]);
+
+    const rememberRatio = (id: string) => (event: React.SyntheticEvent<HTMLImageElement>) => {
+        const image = event.currentTarget;
+        if (!image.naturalWidth || !image.naturalHeight) return;
+        setRatios((current) => (current[id] ? current : { ...current, [id]: image.naturalWidth / image.naturalHeight }));
+    };
+
+    const baseWidth = 360;
+    const baseHeight = 470;
+    const ratio = current ? ratios[current.id] || 0.75 : 0.75;
+    // 悬停时按原始比例放大当前卡片（限制在盒子内）。
+    const maxWidth = 480;
+    const maxHeight = 560;
+    const expandedWidth = ratio >= maxWidth / maxHeight ? maxWidth : maxHeight * ratio;
+    const expandedHeight = expandedWidth / ratio;
+
+    const next = () => setActive((value) => (value + 1) % Math.max(1, visible.length));
+
     return (
-        <div className="relative size-full overflow-hidden bg-black/5">
-            <PromptCover src={item.imageUrl} alt="" className="absolute inset-0 size-full scale-110 object-cover opacity-60 blur-2xl" />
-            <PromptCover src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" />
+        <div className="relative overflow-hidden rounded-[28px] bg-fg text-background">
+            {/* 桌面：左侧作品信息 + 右侧堆叠卡片。 */}
+            <div className="hidden min-h-[740px] gap-8 p-10 md:grid md:grid-cols-[300px_minmax(0,1fr)] lg:p-14">
+                <div className="relative z-10 flex flex-col justify-between">
+                    <div className="space-y-1 text-[11px] uppercase tracking-[0.28em] text-background/45">
+                        <div>PEOPLE</div>
+                        <div>PLACES</div>
+                        <div>STORIES</div>
+                        <div>STYLE</div>
+                    </div>
+                    <div className="space-y-4">
+                        <div className="text-6xl font-semibold leading-none tabular-nums">{String(safeActive + 1).padStart(2, "0")}</div>
+                        <h3 className="max-w-[250px] text-3xl font-semibold uppercase leading-[1.1] tracking-tight">{current?.title || "未命名作品"}</h3>
+                        {current?.description ? <p className="line-clamp-3 max-w-[260px] text-xs leading-5 text-background/55">{current.description}</p> : null}
+                        <div className="flex flex-wrap gap-1.5">
+                            {current?.tags.slice(0, 3).map((tag) => (
+                                <span key={tag} className="rounded-full border border-background/20 px-2 py-0.5 text-[10px] uppercase tracking-wider text-background/60">
+                                    {tag}
+                                </span>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="text-[10px] uppercase tracking-[0.24em] text-background/40">
+                        {String(safeActive + 1).padStart(2, "0")} / {String(visible.length).padStart(2, "0")}
+                    </div>
+                </div>
+
+                <div className="relative flex items-center justify-center" style={{ perspective: 1400 }} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+                    <div className="pointer-events-none absolute right-0 top-0 text-right text-[10px] uppercase leading-4 tracking-[0.24em] text-background/35">
+                        <div>EST.</div>
+                        <div>2026</div>
+                    </div>
+                    <div className="pointer-events-none absolute bottom-0 left-0 text-[10px] uppercase leading-4 tracking-[0.24em] text-background/35">
+                        <div>PHOTOS</div>
+                        <div>IDEAS</div>
+                        <div>STAY</div>
+                    </div>
+                    {visible.map((item, index) => {
+                        let rel = index - safeActive;
+                        if (rel > visible.length / 2) rel -= visible.length;
+                        if (rel < -visible.length / 2) rel += visible.length;
+                        const abs = Math.abs(rel);
+                        if (abs > 2) return null;
+                        const isActive = rel === 0;
+                        const width = isActive ? (hover ? expandedWidth : baseWidth) : baseWidth * 0.84;
+                        const height = isActive ? (hover ? expandedHeight : baseHeight) : baseHeight * 0.84;
+                        return (
+                            <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => (isActive ? onOpen(item) : setActive(index))}
+                                onMouseEnter={() => {
+                                    if (!isActive) setActive(index);
+                                }}
+                                aria-label={isActive ? `查看作品：${item.title}` : `切换到作品：${item.title}`}
+                                className={cn("absolute left-1/2 top-1/2 overflow-hidden rounded-2xl border shadow-2xl transition-[opacity,box-shadow]", isActive ? "border-background/25 opacity-100" : "border-transparent opacity-70 hover:opacity-90")}
+                                style={{
+                                    width,
+                                    height,
+                                    zIndex: 20 - abs,
+                                    transform: `translate(-50%, -50%) translateY(${rel * 186}px) scale(${isActive ? 1 : abs === 1 ? 0.84 : 0.7}) rotateX(${rel * -5}deg)`,
+                                    transition: "width 600ms cubic-bezier(.22,.61,.36,1), height 600ms cubic-bezier(.22,.61,.36,1), transform 700ms cubic-bezier(.22,.61,.36,1), opacity 500ms",
+                                }}
+                            >
+                                {isActive && hover ? (
+                                    <>
+                                        <img src={item.imageUrl} alt="" aria-hidden className="absolute inset-0 size-full scale-110 object-cover opacity-60 blur-2xl" />
+                                        <img src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" onLoad={rememberRatio(item.id)} />
+                                    </>
+                                ) : item.mediaType === "video" ? (
+                                    <ShowcaseVideo src={item.imageUrl} active={isActive} className="size-full object-cover" />
+                                ) : (
+                                    <img src={item.imageUrl} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={rememberRatio(item.id)} />
+                                )}
+                                {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-20 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
+                            </button>
+                        );
+                    })}
+                    <button
+                        type="button"
+                        onClick={next}
+                        aria-label="下一个作品"
+                        className="absolute -bottom-1 right-0 z-30 flex size-12 items-center justify-center rounded-full bg-background text-fg shadow-lg transition hover:scale-105"
+                    >
+                        <span className="text-fg">
+                            <RefreshCw className="size-5" />
+                        </span>
+                    </button>
+                </div>
+            </div>
+
+            {/* 手机：单张卡片 + 上下条。 */}
+            <div className="flex flex-col gap-5 p-6 md:hidden">
+                <button type="button" onClick={() => onOpen(current)} className="relative aspect-[3/4] overflow-hidden rounded-2xl border border-background/15 bg-background/10">
+                    {current?.mediaType === "video" ? (
+                        <ShowcaseVideo src={current.imageUrl} active className="size-full object-cover" />
+                    ) : (
+                        <img src={current?.imageUrl || ""} alt={current?.title || ""} className="size-full object-cover" />
+                    )}
+                    {current?.mediaType === "video" ? <span className="absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
+                </button>
+                <div className="flex items-end justify-between gap-4">
+                    <div>
+                        <div className="text-[10px] uppercase tracking-[0.24em] text-background/40">
+                            {String(safeActive + 1).padStart(2, "0")} / {String(visible.length).padStart(2, "0")}
+                        </div>
+                        <div className="mt-1 text-lg font-semibold uppercase leading-tight">{current?.title || "未命名作品"}</div>
+                    </div>
+                    <button type="button" onClick={next} className="rounded-full bg-background px-3 py-1.5 text-xs">
+                        <span className="text-fg">下一条</span>
+                    </button>
+                </div>
+            </div>
         </div>
     );
 }
-/** 手风琴里的视频：展开时才播放，其他保持首帧，避免同时解码多个视频。 */
+
+/** 堆叠卡片里的视频：当前卡片才播放，其他保持首帧，避免同时解码多个视频。 */
 function ShowcaseVideo({ src, active, className }: { src: string; active: boolean; className?: string }) {
     const ref = useRef<HTMLVideoElement>(null);
     useEffect(() => {
