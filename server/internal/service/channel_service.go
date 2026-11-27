@@ -291,7 +291,11 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	}
 	var existing model.ChannelModel
 	if s.db.Where("id = ?", id).First(&existing).Error == nil {
-		return s.db.Model(&model.ChannelModel{}).Where("id = ?", id).Updates(updates).Error
+		if err := s.db.Model(&model.ChannelModel{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		// 能力可能变了，引用这个模型的用户模型要重算能力并集。
+		return SyncUserModelCapabilitiesForChannelModel(s.db, id)
 	}
 	/*
 	 * 新增走显式 INSERT：
@@ -302,12 +306,15 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	 * 直接写 SQL 两个问题都没有。
 	 */
 	now := time.Now()
-	return s.db.Exec(
+	if err := s.db.Exec(
 		`INSERT INTO channel_models
 			(id, channel_id, model_name, display_name, capabilities, credit_cost, enabled, sort_order, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
 		row.ID, row.ChannelID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.CreditCost, row.Enabled, row.SortOrder, now, now,
-	).Error
+	).Error; err != nil {
+		return err
+	}
+	return SyncUserModelCapabilitiesForChannelModel(s.db, id)
 }
 
 func (s *ChannelService) DeleteModel(id string) error {
@@ -319,7 +326,10 @@ func (s *ChannelService) DeleteModel(id string) error {
 		return err
 	}
 	// 删掉一行后把剩下的序号重排成 0..n-1，避免排序出现空洞。
-	return s.renumberModels(row.ChannelID)
+	if err := s.renumberModels(row.ChannelID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // renumberModels 按当前排序重写 sort_order，让序号始终连续。

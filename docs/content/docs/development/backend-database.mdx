@@ -115,7 +115,7 @@ WHERE id = $2 AND credit_balance >= $1
 用户端不再直接看到渠道模型，而是看到 `user_models`。一个用户模型可以绑定多个 `channel_models` 作为候选（`user_model_candidates`），按 `sort_order` 依次尝试，前一个失败自动换下一个，全部失败才向用户报错。分组（`user_model_groups`）用于把模型按「低质量 / 高质量」这类维度归类展示。
 
 - `user_model_groups`：`name`、`sort_order`、`enabled`
-- `user_models`：`group_id`、`name`（用户看到的名称）、`capabilities`（jsonb）、`credit_cost`、`sort_order`、`enabled`
+- `user_models`：`group_id`、`name`（用户看到的名称）、`capabilities`（jsonb，**由候选渠道模型的能力并集自动维护，不要手填**）、`credit_cost`、`sort_order`、`enabled`
 - `user_model_candidates`：`user_model_id`、`channel_model_id`、`sort_order`（即重试顺序）
 
 管理接口 `/go-api/admin/user-model-groups`、`/go-api/admin/user-models`；用户端只读 `/go-api/user-models`（分组 + 启用模型）和 `/go-api/user-models/:id/candidates`（按顺序返回可用渠道模型，停用的渠道或模型会被过滤）。

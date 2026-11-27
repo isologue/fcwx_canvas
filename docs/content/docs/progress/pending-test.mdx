@@ -4,7 +4,7 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- 快速创作的图片调用日志恢复完整：返回结果里带 `upstreamResponse`（异步任务会同时保留 `createResponse` 与 `finalResponse` 原始 JSON）和 `localResult`（站内 storageKey / 尺寸 / 体积），请求参数优先用真实 HTTP 请求；失败的调用也会补一条日志并带上失败响应。- 视频清晰度按渠道协议区分：OpenAI / SD 兼容渠道只有 480p / 720p / 1080p，MiniMax 系（minimax_* / hailuo_* / omni_*）才有 768p / 2K / 4K，默认值也跟着协议走。
+- 用户模型的能力改成**按绑定渠道模型取并集**，后台不再手选能力：新增模型后绑定候选、或修改某个渠道模型的能力，用户模型的能力会自动跟着变（`user_models.capabilities` 由服务端维护）；用户端模型选择器会按并集出现在对应能力的列表里，例如同时绑定生图和视频模型时，图片和视频模式都能选到它。- 快速创作的图片调用日志恢复完整：返回结果里带 `upstreamResponse`（异步任务会同时保留 `createResponse` 与 `finalResponse` 原始 JSON）和 `localResult`（站内 storageKey / 尺寸 / 体积），请求参数优先用真实 HTTP 请求；失败的调用也会补一条日志并带上失败响应。- 视频清晰度按渠道协议区分：OpenAI / SD 兼容渠道只有 480p / 720p / 1080p，MiniMax 系（minimax_* / hailuo_* / omni_*）才有 768p / 2K / 4K，默认值也跟着协议走。
 - 文件模式（PPT / PSD / SVG）参考图改成和图片一致的格式规则：开了 WebDAV 传公网地址，没开或拿不到公网地址时回落到 base64 data URL（实测请求体里是 `data:image/png;base64,...`）。
 - 文件产物转存站内 + 素材 ZIP：新增 `POST /api/storage/editable-files/import-urls`，按任务 id + 产物地址直接落库（storageKey 由任务 id 派生，幂等）；前端生成成功后后台转存，结果卡片多一个「下载素材 ZIP」。
 - 参考图支持排序并显示「图1 / 图2」编号，顺序即提示词里的引用顺序。

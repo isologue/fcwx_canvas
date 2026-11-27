@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Select, Switch, Table } from "antd";
+import { App, Button, Select, Switch, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { GripVertical, Plus, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
-import { CapabilityPicker } from "@/app/admin/components/capability-picker";
+import { CAPABILITY_OPTIONS } from "@/app/admin/components/capability-picker";
 import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
 import { CandidateModal, type ChannelModelOption } from "./components/candidate-modal";
 
@@ -362,19 +362,18 @@ export default function AdminUserModelsPage() {
             title: "能力",
             dataIndex: "capabilities",
             width: 190,
-            render: (values: string[], row) => {
-                const group = groups.find((item) => item.id === row.groupId);
+            render: (values: string[]) => {
+                // 能力由绑定渠道模型取并集，不能单独编辑；候选为空时会显示「未绑定」。
+                const list = values || [];
+                if (!list.length) return <span className="text-xs text-fg-faint">未绑定渠道</span>;
                 return (
-                    <CapabilityPicker
-                        value={values || []}
-                        onChange={(next) => {
-                            if (!next.length) {
-                                message.warning("至少要保留一个能力");
-                                return;
-                            }
-                            if (group) updateGroupModel(group, row, { capabilities: next });
-                        }}
-                    />
+                    <span className="flex flex-wrap items-center gap-1">
+                        {CAPABILITY_OPTIONS.filter((option) => list.includes(option.value)).map((option) => (
+                            <Tag key={option.value} color="blue">
+                                {option.label}
+                            </Tag>
+                        ))}
+                    </span>
                 );
             },
         },

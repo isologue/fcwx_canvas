@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -147,17 +148,26 @@ func (s *UserModelService) ListAdmin() ([]AdminUserModelGroupView, error) {
 		})
 	}
 
+	// 能力不单独维护，统一按候选渠道模型取并集。
+	capabilities, err := s.capabilitiesByUserModel()
+	if err != nil {
+		return nil, err
+	}
 	byGroup := map[string][]AdminUserModelView{}
 	for _, item := range models {
 		candidates := byModel[item.ID]
 		if candidates == nil {
 			candidates = []UserModelCandidateView{}
 		}
+		modelCapabilities := capabilities[item.ID]
+		if modelCapabilities == nil {
+			modelCapabilities = []string{}
+		}
 		byGroup[item.GroupID] = append(byGroup[item.GroupID], AdminUserModelView{
 			ID:           item.ID,
 			GroupID:      item.GroupID,
 			Name:         item.Name,
-			Capabilities: item.Capabilities,
+			Capabilities: modelCapabilities,
 			CreditCost:   item.CreditCost,
 			BillingMode:  item.BillingMode,
 			SortOrder:    item.SortOrder,
@@ -196,6 +206,10 @@ func (s *UserModelService) ListPublic() ([]PublicUserModelGroupView, error) {
 	if err := s.db.Where("enabled = ?", true).Order("sort_order ASC, created_at ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	capabilities, err := s.capabilitiesByUserModel()
+	if err != nil {
+		return nil, err
+	}
 	views := make([]PublicUserModelGroupView, 0, len(groups))
 	for _, group := range groups {
 		models := make([]PublicUserModelView, 0)
@@ -203,10 +217,14 @@ func (s *UserModelService) ListPublic() ([]PublicUserModelGroupView, error) {
 			if item.GroupID != group.ID {
 				continue
 			}
+			modelCapabilities := capabilities[item.ID]
+			if modelCapabilities == nil {
+				modelCapabilities = []string{}
+			}
 			models = append(models, PublicUserModelView{
 				ID:           item.ID,
 				Name:         item.Name,
-				Capabilities: item.Capabilities,
+				Capabilities: modelCapabilities,
 				CreditCost:   item.CreditCost,
 				BillingMode:  item.BillingMode,
 				GroupID:      group.ID,
@@ -305,10 +323,8 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 	if strings.TrimSpace(input.GroupID) == "" {
 		return "", errors.New("请选择所属分组")
 	}
-	capabilities, ok := normalizeCapabilities(input.Capabilities)
-	if !ok {
-		return "", errors.New("至少选择一个能力")
-	}
+	// 能力由候选渠道模型决定，这里先存空数组，保存候选后再同步。
+	capabilities := []string{}
 	id := strings.TrimSpace(input.ID)
 	if id == "" {
 		id = newID()
@@ -333,7 +349,13 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 			billing_mode = EXCLUDED.billing_mode,
 			sort_order = EXCLUDED.sort_order, enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at`,
 		id, input.GroupID, name, string(capabilitiesJSON), input.CreditCost, billingMode, input.SortOrder, enabled, now, now).Error
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	if err := s.syncCapabilities(s.db, id); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (s *UserModelService) DeleteModel(id string) error {
@@ -379,6 +401,105 @@ func (s *UserModelService) SetCandidates(userModelID string, channelModelIDs []s
 			}
 			order++
 		}
-		return nil
+		// 候选变了，能力并集跟着变。
+		return s.syncCapabilities(tx, userModelID)
 	})
+}
+
+// capabilityOrder 是并集的展示顺序，和后台能力标签一致。
+var capabilityOrder = []string{"text", "image", "video", "audio", "file"}
+
+// unionCapabilities 把多个渠道模型的能力合成一个有序、去重的列表。
+func unionCapabilities(sets [][]string) []string {
+	seen := map[string]bool{}
+	for _, list := range sets {
+		for _, value := range list {
+			if value != "" {
+				seen[value] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, value := range capabilityOrder {
+		if seen[value] {
+			out = append(out, value)
+			delete(seen, value)
+		}
+	}
+	// 未在固定顺序里的能力也要带上，按字典序稳定输出。
+	rest := make([]string, 0, len(seen))
+	for value := range seen {
+		rest = append(rest, value)
+	}
+	sort.Strings(rest)
+	return append(out, rest...)
+}
+
+// capabilitiesByUserModel 读取每个用户模型候选渠道模型的能力并集。
+func (s *UserModelService) capabilitiesByUserModel() (map[string][]string, error) {
+	type row struct {
+		UserModelID  string
+		Capabilities string
+	}
+	var rows []row
+	if err := s.db.Raw(`
+		SELECT c.user_model_id, cm.capabilities::text AS capabilities
+		FROM user_model_candidates c
+		JOIN channel_models cm ON cm.id = c.channel_model_id`).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	grouped := map[string][][]string{}
+	for _, item := range rows {
+		var list []string
+		if err := json.Unmarshal([]byte(item.Capabilities), &list); err != nil {
+			continue
+		}
+		grouped[item.UserModelID] = append(grouped[item.UserModelID], list)
+	}
+	out := make(map[string][]string, len(grouped))
+	for id, sets := range grouped {
+		out[id] = unionCapabilities(sets)
+	}
+	return out, nil
+}
+
+// syncCapabilities 把候选渠道模型的能力并集写回 user_models.capabilities（读接口也会实时算，双保险）。
+func (s *UserModelService) syncCapabilities(tx *gorm.DB, userModelID string) error {
+	var rows []struct {
+		Capabilities string
+	}
+	if err := tx.Raw(`
+		SELECT cm.capabilities::text AS capabilities
+		FROM user_model_candidates c
+		JOIN channel_models cm ON cm.id = c.channel_model_id
+		WHERE c.user_model_id = ?`, userModelID).Scan(&rows).Error; err != nil {
+		return err
+	}
+	sets := make([][]string, 0, len(rows))
+	for _, row := range rows {
+		var list []string
+		if err := json.Unmarshal([]byte(row.Capabilities), &list); err == nil {
+			sets = append(sets, list)
+		}
+	}
+	payload, err := json.Marshal(unionCapabilities(sets))
+	if err != nil {
+		return err
+	}
+	return tx.Exec(`UPDATE user_models SET capabilities = ?::jsonb, updated_at = NOW() WHERE id = ?`, string(payload), userModelID).Error
+}
+
+// SyncUserModelCapabilitiesForChannelModel 在渠道模型的能力变更后，重算引用它的用户模型能力并集。
+func SyncUserModelCapabilitiesForChannelModel(db *gorm.DB, channelModelID string) error {
+	var ids []string
+	if err := db.Raw(`SELECT DISTINCT user_model_id FROM user_model_candidates WHERE channel_model_id = ?`, channelModelID).Scan(&ids).Error; err != nil {
+		return err
+	}
+	service := &UserModelService{db: db}
+	for _, id := range ids {
+		if err := service.syncCapabilities(db, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
