@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -66,6 +67,8 @@ type ResolvedCandidate struct {
 	ChannelID string `json:"channelId"`
 	ModelID   string `json:"modelId"`
 	ModelName string `json:"modelName"`
+	// APIFormat 决定前端显示哪套参数（openai / minimax / gemini / sd）。
+	APIFormat string `json:"apiFormat"`
 }
 
 type UserModelGroupInput struct {
@@ -253,10 +256,11 @@ func (s *UserModelService) ResolveCandidates(userModelID string) ([]ResolvedCand
 	type row struct {
 		ChannelID string
 		ModelName string
+		APIFormat string
 	}
 	var rows []row
 	if err := s.db.Raw(`
-		SELECT ch.id AS channel_id, cm.model_name
+		SELECT ch.id AS channel_id, cm.model_name, ch.api_format
 		FROM user_model_candidates c
 		JOIN channel_models cm ON cm.id = c.channel_model_id
 		JOIN channels ch ON ch.id = cm.channel_id
@@ -270,6 +274,7 @@ func (s *UserModelService) ResolveCandidates(userModelID string) ([]ResolvedCand
 			ChannelID: item.ChannelID,
 			ModelID:   item.ChannelID + "::" + item.ModelName,
 			ModelName: item.ModelName,
+			APIFormat: item.APIFormat,
 		})
 	}
 	return out, nil
@@ -369,6 +374,9 @@ func (s *UserModelService) DeleteModel(id string) error {
 
 // SetCandidates 整体替换候选列表，数组顺序就是重试顺序。
 func (s *UserModelService) SetCandidates(userModelID string, channelModelIDs []string) error {
+	if err := s.ensureSameAPIFormat(channelModelIDs); err != nil {
+		return err
+	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Model(&model.UserModel{}).Where("id = ?", userModelID).Count(&count).Error; err != nil {
@@ -502,4 +510,29 @@ func SyncUserModelCapabilitiesForChannelModel(db *gorm.DB, channelModelID string
 		}
 	}
 	return nil
+}
+
+// ensureSameAPIFormat 同一个用户模型的候选必须使用相同协议。
+// 不同协议（如 minimax 与 sd）的视频参数完全不同，混在一起时前端无法显示正确参数。
+func (s *UserModelService) ensureSameAPIFormat(channelModelIDs []string) error {
+	if len(channelModelIDs) < 2 {
+		return nil
+	}
+	type row struct {
+		APIFormat string
+	}
+	var rows []row
+	if err := s.db.Raw(`SELECT DISTINCT ch.api_format AS api_format
+		FROM channel_models cm JOIN channels ch ON ch.id = cm.channel_id
+		WHERE cm.id IN ?`, channelModelIDs).Scan(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) <= 1 {
+		return nil
+	}
+	formats := make([]string, 0, len(rows))
+	for _, item := range rows {
+		formats = append(formats, item.APIFormat)
+	}
+	return fmt.Errorf("同一用户模型的候选必须使用相同的接口协议，当前选了 %s；请按协议拆分成多个用户模型", strings.Join(formats, " / "))
 }

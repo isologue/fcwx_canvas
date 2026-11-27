@@ -15,6 +15,7 @@ import { readImageMeta } from "@/lib/image-utils";
 import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
+import { useModelProtocol } from "@/hooks/use-model-protocol";
 import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, finalizeImageLog, normalizeImageLogItem } from "@/lib/image-generation-log";
 import type { ItemRequestMeta } from "@/types/image-generation";
 import { buildEditableFileImages } from "@/lib/editable-file-references";
@@ -262,11 +263,13 @@ export default function QuickCreatePage() {
     }, [activeUserModel, estimatedCost, mode, count, videoSecondsValue]);
     // MiniMax 渠道才有工作流参数；模型 ID 形如 `channelId::modelName`，据此找所属渠道。
     const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
-    const videoChannel = effectiveConfig.channels.find((channel) => videoModel.startsWith(`${channel.id}::`));
-    const videoSupportsWorkflow = Boolean(videoChannel?.supportsWorkflowId) || videoChannel?.apiFormat === "minimax";
-    // OpenAI 协议只认 480p/720p/1080p；MiniMax 才有 768p/2K/4K。
-    // 用户模型（um:）拿不到渠道对象，退回按模型名判断 MiniMax 系（minimax_* / hailuo_* / omni_*）。
-    const isMiniMaxVideo = videoChannel?.apiFormat === "minimax" || /minimax|hailuo|omni/i.test(modelOptionName(effectiveConfig.videoModel || effectiveConfig.model));
+    /*
+     * 协议来自用户模型的候选渠道（用户模型本身没有协议信息）。
+     * MiniMax 才有 768p/2K/4K 和工作流参数；OpenAI / SD 只有 480p/720p/1080p。
+     */
+    const videoProtocol = useModelProtocol(videoModel);
+    const isMiniMaxVideo = videoProtocol.apiFormat === "minimax";
+    const videoSupportsWorkflow = videoProtocol.supportsWorkflowId;
     const videoQualityOptions = isMiniMaxVideo ? VIDEO_QUALITY_OPTIONS_MINIMAX : VIDEO_QUALITY_OPTIONS_STANDARD;
     const videoQualityDefault = isMiniMaxVideo ? "768" : "720";
     const videoQualityValue = videoQualityOptions.some((option) => option.value === effectiveConfig.vquality) ? effectiveConfig.vquality || videoQualityDefault : videoQualityDefault;
@@ -1150,7 +1153,7 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
-        const videoSnapshot = { ...effectiveConfig, vquality: videoQualityValue };
+        const videoSnapshot = { ...effectiveConfig, vquality: videoQualityValue, supportsWorkflowId: effectiveConfig.supportsWorkflowId || videoProtocol.supportsWorkflowId };
         ensureMediaLog(text, effectiveConfig.videoModel || effectiveConfig.model);
         const videoId = retryId || nanoid();
         itemAbortsRef.current.set(`media:${videoId}`, controller);

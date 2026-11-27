@@ -11,7 +11,7 @@ export function buildVideoConfig(config: AiConfig, model: string): AiConfig {
         videoModel: model,
         size: minimax ? normalizeMiniMaxVideoSize(config.size) : normalizeVideoSize(config.size),
         videoSeconds: normalizeVideoSeconds(config.videoSeconds),
-        vquality: normalizeResolution(config.vquality),
+        vquality: normalizeResolution(clampVideoQuality(config.vquality, requestConfig.apiFormat) || config.vquality),
         videoGenerateAudio: config.videoGenerateAudio || "true",
         videoWatermark: config.videoWatermark || "false",
     };
@@ -34,4 +34,19 @@ export function normalizeVideoSize(value: string) {
 
 export function normalizeResolution(value: string) {
     return normalizeVideoResolutionValue(value);
+}
+
+// 不同协议支持的清晰度不同：MiniMax 有 768p/2K/4K，OpenAI / SD 只有 480p/720p/1080p。
+// 换了协议重试时把上一套取值收敛到目标协议能接受的范围，避免上游直接报参数错误。
+export function clampVideoQuality(value: string | undefined, apiFormat: string | undefined) {
+    const quality = (value || "").trim().toUpperCase();
+    if (!quality) return value;
+    if (apiFormat === "minimax") {
+        if (quality === "720" || quality === "720P") return "768";
+        if (["480", "768", "1080", "2K", "4K"].includes(quality.replace(/P$/, ""))) return quality;
+        return "768";
+    }
+    if (quality === "768") return "720";
+    if (quality === "2K" || quality === "4K") return "1080";
+    return value;
 }

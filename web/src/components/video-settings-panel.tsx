@@ -1,3 +1,5 @@
+"use client";
+
 import { useEffect, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -5,6 +7,7 @@ import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { useModelProtocol } from "@/hooks/use-model-protocol";
 
 const resolutionOptions = [
     { value: "720", label: "720p" },
@@ -66,7 +69,12 @@ type VideoSettingsPanelProps = {
 export function VideoSettingsPanel({ model, config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
     const selectedModel = model || config.videoModel || config.model;
-    const requestConfig = resolveModelRequestConfig(config, selectedModel);
+    // 用户模型（um:）的协议在候选渠道上，解析后按协议渲染参数面板。
+    const protocol = useModelProtocol(selectedModel);
+    const baseRequestConfig = resolveModelRequestConfig(config, selectedModel);
+    const requestConfig = protocol.apiFormat
+        ? { ...baseRequestConfig, apiFormat: protocol.apiFormat as AiConfig["apiFormat"], supportsWorkflowId: protocol.supportsWorkflowId || baseRequestConfig.supportsWorkflowId }
+        : baseRequestConfig;
     if (requestConfig.apiFormat === "minimax") {
         return <MiniMaxVideoSettingsPanel model={selectedModel} config={requestConfig} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} />;
     }

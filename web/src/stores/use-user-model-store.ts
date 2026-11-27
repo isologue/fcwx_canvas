@@ -18,7 +18,7 @@ export type UserModelGroup = {
     models: UserModelItem[];
 };
 
-export type ResolvedCandidate = { channelId: string; modelId: string; modelName: string };
+export type ResolvedCandidate = { channelId: string; modelId: string; modelName: string; apiFormat?: string };
 
 /** 用户模型的取值前缀，避免和渠道模型 id（"<channelId>::<model>"）混淆。 */
 export const USER_MODEL_PREFIX = "um:";
