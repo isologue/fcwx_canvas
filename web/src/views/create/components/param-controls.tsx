@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Dropdown, Popover } from "antd";
+import { Dropdown, Popover, Tooltip } from "antd";
 import { ChevronDown } from "lucide-react";
 import { motion } from "motion/react";
 
@@ -15,7 +15,20 @@ const COLLAPSE_DELAY_MS = 450;
  * 分段滑块胶囊：平时只显示当前值，点击后在气泡里展开滑块。
  * 展开后可在轨道上点击或拖动切换，选完自动关闭。
  */
-export function SliderPill({ options, value, onChange, ariaLabel }: { options: ParamOption[]; value: string; onChange: (value: string) => void; ariaLabel: string }) {
+export function SliderPill({
+    options,
+    value,
+    onChange,
+    ariaLabel,
+    hint,
+}: {
+    options: ParamOption[];
+    value: string;
+    onChange: (value: string) => void;
+    ariaLabel: string;
+    /** 悬停提示：拿到当前值和它的显示名，返回一句说明。 */
+    hint?: (value: string, label: string) => string;
+}) {
     const trackRef = useRef<HTMLDivElement>(null);
     const closeTimer = useRef<number | null>(null);
     const [open, setOpen] = useState(false);
@@ -42,7 +55,7 @@ export function SliderPill({ options, value, onChange, ariaLabel }: { options: P
         if (next && next.value !== value) onChange(next.value);
     };
 
-    return (
+    const popover = (
         <Popover
             trigger="click"
             placement="top"
@@ -101,6 +114,19 @@ export function SliderPill({ options, value, onChange, ariaLabel }: { options: P
                 <ChevronDown className="size-3 shrink-0 text-fg-muted opacity-60" />
             </button>
         </Popover>
+    );
+
+    // 悬停说明用 Tooltip 包在 Popover 外面：套在里面的话 Popover 会拦掉 hover 事件。
+    if (!hint) return popover;
+    return (
+        <Tooltip
+            title={<span className="block max-w-[260px] leading-5">{hint(value, current?.label || "")}</span>}
+            placement="top"
+            mouseEnterDelay={0.35}
+            open={open ? false : undefined}
+        >
+            <span className="inline-flex">{popover}</span>
+        </Tooltip>
     );
 }
 

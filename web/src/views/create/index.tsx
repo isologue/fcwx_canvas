@@ -87,6 +87,20 @@ const VQUALITY_OPTIONS: ParamOption[] = [
     { value: "2K", label: "2K" },
     { value: "4K", label: "4K" },
 ];
+// 参数胶囊的悬停说明：说清「现在是什么 / 调高有什么代价 / 部分模型不认」。
+const QUALITY_HINT = (value: string, label: string) =>
+    value === "auto"
+        ? "当前：自动匹配 —— 由模型自己决定质量档位，想固定风格可以手动选低/中/高。部分模型不支持这个参数，选了也不会生效。"
+        : `当前：${label}。质量越高，细节越丰富、质感越好，生成更慢也更耗点数。部分模型不支持这个参数，选了也不会生效。`;
+
+const RESOLUTION_HINT = (value: string, label: string) =>
+    value === "auto"
+        ? "当前：自动 —— 分辨率由模型按所选比例决定，想固定清晰度就选 1K/2K/4K。部分模型不支持这个参数，选了也不会生效。"
+        : `当前：${label}。分辨率越高，画面越清晰、细节越多，出图更慢也更耗点数。部分模型不支持这个参数，选了也不会生效。`;
+
+const VQUALITY_HINT = (_value: string, label: string) =>
+    `当前：${label}。清晰度越高，画面越清晰，生成更慢也更耗点数。部分模型不支持这个参数，选了也不会生效。`;
+
 const VSECONDS_OPTIONS: ParamOption[] = [
     { value: "6", label: "6s" },
     { value: "10", label: "10s" },
@@ -827,16 +841,16 @@ export default function QuickCreatePage() {
                                 <span className="mx-0.5 h-4 w-px bg-line" />
                                 {isImageMode ? (
                                     <>
-                                        <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} />
+                                        <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                         <ModelPicker config={effectiveConfig} value={model} onChange={(value) => updateConfig("imageModel", value)} capability="image" arrow />
-                                        <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} />
+                                        <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
                                         <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
                                     </>
                                 ) : mode === "video" ? (
                                     <>
                                         <ModelPicker config={effectiveConfig} value={effectiveConfig.videoModel || effectiveConfig.model} onChange={(value) => updateConfig("videoModel", value)} capability="video" arrow />
-                                        <SliderPill ariaLabel="清晰度" options={VQUALITY_OPTIONS} value={effectiveConfig.vquality || "720"} onChange={(value) => updateConfig("vquality", value)} />
+                                        <SliderPill ariaLabel="清晰度" options={VQUALITY_OPTIONS} value={effectiveConfig.vquality || "720"} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
                                         <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
                                         {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
