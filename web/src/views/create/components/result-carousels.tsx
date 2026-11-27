@@ -80,11 +80,7 @@ function ImagePendingCard({ item }: { item?: ImageGenerationLogItem }) {
     const progress = typeof item?.progress === "number" && item.progress > 0 ? item.progress : undefined;
     const label = item?.status === "creating" ? "正在创建任务" : item?.status === "rendering" ? "正在保存并渲染图片" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
     return (
-        <DotMatrixLoader
-            label={label}
-            detail={`等待结果 ${formatElapsed(waitingOnly)}${item?.status === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`}
-            progress={progress}
-        />
+        <DotMatrixLoader label={label} detail={`等待结果 ${formatElapsed(waitingOnly)}${item?.status === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
 }
 
@@ -98,12 +94,7 @@ function VideoPendingCard({ video }: { video?: QuickVideoResult }) {
     const progress = typeof video?.progress === "number" && video.progress > 0 ? video.progress : undefined;
     const label = video?.phase === "rendering" ? "上游已完成，正在转存并渲染视频" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
     return (
-        <DotMatrixLoader
-            label={label}
-            detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`}
-            progress={progress}
-            onDark
-        />
+        <DotMatrixLoader label={label} detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} onDark />
     );
 }
 
@@ -113,13 +104,8 @@ function FilePendingCard({ file }: { file?: QuickFileResult }) {
     const now = useElapsedClock(pending);
     const renderMs = file?.phase === "rendering" && file.resultReceivedAt ? Math.max(0, now - file.resultReceivedAt) : 0;
     const waitingMs = file?.taskCreatedAt ? Math.max(0, now - file.taskCreatedAt - renderMs) : 0;
-    const progress = typeof file?.progress === "number" && file.progress > 0 ? file.progress : undefined;
     return (
-        <DotMatrixLoader
-            label={file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟"}
-            detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`}
-            progress={progress}
-        />
+        <DotMatrixLoader label={file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟"} detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
 }
 

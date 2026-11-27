@@ -6,7 +6,7 @@ import { useEffect, useRef } from "react";
  * 点阵流光加载动画：一圈彩色光波从中心向外扩散，点的大小和透明度跟着波动。
  * 用 canvas 画，几百上千个点也只有一次绘制，不会拖慢页面。
  */
-export function DotMatrixLoader({ label, detail, progress, onDark = false }: { label?: string; detail?: string; progress?: number; onDark?: boolean }) {
+export function DotMatrixLoader({ label, detail, onDark = false }: { label?: string; detail?: string; onDark?: boolean }) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -89,11 +89,7 @@ export function DotMatrixLoader({ label, detail, progress, onDark = false }: { l
                     ) : null}
                 </div>
             ) : null}
-            {typeof progress === "number" && progress > 0 ? (
-                <div className={`absolute bottom-3 right-3 rounded-full border px-2.5 py-0.5 text-xs shadow-sm ${onDark ? "border-white/20 bg-black/50 text-white/80" : "border-line bg-surface/85 text-fg-muted"}`}>
-                    {Math.round(progress)}%
-                </div>
-            ) : null}
+
         </div>
     );
 }
