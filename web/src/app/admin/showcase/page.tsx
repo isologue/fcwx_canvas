@@ -6,12 +6,12 @@ import type { UploadProps } from "antd";
 import { ArrowDown, ArrowUp, ImagePlus, Images, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
+import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { uploadResourceFile } from "@/services/api/resource-upload";
 import { deleteShowcase, fetchAdminShowcase, reorderShowcase, saveShowcase, type ShowcaseItem } from "@/services/api/showcase";
 import { saveSiteSettings } from "@/services/api/site";
 import { useSiteLogo } from "@/components/layout/site-logo-provider";
-import { useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
 
 type ShowcaseForm = {
     title: string;
@@ -34,12 +34,10 @@ export default function AdminShowcasePage() {
     // 保存时用公开路径，预览时用登录态路径或本地对象 URL——新图还没保存，公开接口查不到它。
     const [imagePreview, setImagePreview] = useState("");
     const [assetOpen, setAssetOpen] = useState(false);
+    // 作品类型：图片或视频，首页按类型渲染。
+    const [mediaType, setMediaType] = useState<"image" | "video">("image");
     const { logoUrl: siteLogo, setLogoUrl: setSiteLogo } = useSiteLogo();
     const [logoUploading, setLogoUploading] = useState(false);
-    // 只列当前用户「我的资产」里的图片，不涉及其他用户。
-    // selector 必须返回稳定引用，否则 zustand 会判定每次都变化而无限重渲染。
-    const allAssets = useAssetStore((state) => state.assets);
-    const assetImages = useMemo(() => allAssets.filter((asset): asset is ImageAsset => asset.kind === "image"), [allAssets]);
 
     const load = async () => {
         setLoading(true);
@@ -61,6 +59,7 @@ export default function AdminShowcasePage() {
         setEditing(item || null);
         setImageUrl(item?.imageUrl || "");
         setImagePreview(item?.imageUrl || "");
+        setMediaType(item?.mediaType === "video" ? "video" : "image");
         form.setFieldsValue(
             item
                 ? { title: item.title, description: item.description, tags: item.tags, sortOrder: item.sortOrder, enabled: item.enabled }
@@ -100,21 +99,29 @@ export default function AdminShowcasePage() {
         }
     };
 
-    // 选中「我的资产」里的一张图：已上传过的直接用它的 key，没上传的先传一次。
-    const pickAsset = async (asset: ImageAsset) => {
+    // 从「我的资产」选一张图片或视频：已上传过的直接用它的 key，没上传的先传一次。
+    const handleInsertAsset = async (payload: InsertAssetPayload) => {
+        if (payload.kind !== "image" && payload.kind !== "video") {
+            message.warning("作品展示只支持图片和视频，其他资产请先在画布或生成页保存成图片");
+            return;
+        }
         try {
-            if (asset.data.storageKey) {
-                setImageUrl(`/go-api/showcase/images/${asset.data.storageKey}`);
-                setImagePreview(asset.coverUrl || asset.data.dataUrl);
+            const isVideo = payload.kind === "video";
+            if (payload.storageKey) {
+                setImageUrl(`/go-api/showcase/images/${payload.storageKey}`);
+                setImagePreview(isVideo ? payload.url : payload.dataUrl);
+                setMediaType(payload.kind);
                 setAssetOpen(false);
                 return;
             }
             // 本地资产还没进服务端，先上传一份才能被访客看到。
-            const blob = await fetch(asset.data.dataUrl).then((res) => res.blob());
+            const source = isVideo ? payload.url : payload.dataUrl;
+            const blob = await fetch(source).then((res) => res.blob());
             const key = `showcase-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-            await uploadResourceFile(key, blob, { title: asset.title, source: "showcase" }, undefined);
+            await uploadResourceFile(key, blob, { title: payload.title, source: "showcase" }, undefined);
             setImageUrl(`/go-api/showcase/images/${key}`);
-            setImagePreview(asset.data.dataUrl);
+            setImagePreview(source);
+            setMediaType(payload.kind);
             setAssetOpen(false);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "使用该资产失败");
@@ -131,6 +138,7 @@ export default function AdminShowcasePage() {
             const publicUrl = `/go-api/showcase/images/${key}`;
             setImageUrl(publicUrl);
             setImagePreview(URL.createObjectURL(blob));
+            setMediaType(blob.type.startsWith("video/") ? "video" : "image");
             onSuccess?.(publicUrl);
         } catch (error) {
             const err = error instanceof Error ? error : new Error("上传失败");
@@ -144,7 +152,7 @@ export default function AdminShowcasePage() {
     const save = async () => {
         const values = await form.validateFields();
         if (!imageUrl.trim()) {
-            message.warning("请先上传作品图片或填写图片地址");
+            message.warning("请先上传作品图片/视频或填写地址");
             return;
         }
         setSaving(true);
@@ -156,6 +164,7 @@ export default function AdminShowcasePage() {
                 title: values.title,
                 description: values.description || "",
                 imageUrl: normalized,
+                mediaType,
                 tags: values.tags || [],
                 sortOrder: values.sortOrder ?? 0,
                 enabled: values.enabled,
@@ -247,7 +256,12 @@ export default function AdminShowcasePage() {
                         {items.map((item, index) => (
                             <div key={item.id} className="overflow-hidden rounded-xl border border-line bg-surface">
                                 <div className="relative aspect-[4/3] bg-subtle">
-                                    <PromptCover src={item.imageUrl} alt={item.title} className="h-full w-full object-cover" />
+                                    {item.mediaType === "video" ? (
+                                        <video src={item.imageUrl} muted loop playsInline preload="metadata" className="h-full w-full object-cover" />
+                                    ) : (
+                                        <PromptCover src={item.imageUrl} alt={item.title} className="h-full w-full object-cover" />
+                                    )}
+                                    {item.mediaType === "video" ? <span className="absolute bottom-2 right-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-white">视频</span> : null}
                                     {!item.enabled ? (
                                         <span className="absolute left-2 top-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-white">已停用</span>
                                     ) : null}
@@ -298,22 +312,26 @@ export default function AdminShowcasePage() {
                 width={560}
             >
                 <Form form={form} layout="vertical" className="mt-4">
-                    <Form.Item label="作品图片" required extra="支持上传，也可以直接填写图片地址">
+                    <Form.Item label="作品图片 / 视频" required extra="支持上传图片或视频，也可以直接填写地址">
                         <div className="flex flex-col gap-3">
                             <div className="flex items-center gap-3">
                                 <div className="size-24 overflow-hidden rounded-lg border border-line bg-subtle">
-                                    <PromptCover src={imagePreview} alt="预览" className="h-full w-full object-cover" />
+                                    {mediaType === "video" ? (
+                                        <video src={imagePreview} muted loop playsInline controls className="h-full w-full object-contain" />
+                                    ) : (
+                                        <PromptCover src={imagePreview} alt="预览" className="h-full w-full object-cover" />
+                                    )}
                                 </div>
-                                <Upload accept="image/*" showUploadList={false} customRequest={uploadImage}>
+                                <Upload accept="image/*,video/*" showUploadList={false} customRequest={uploadImage}>
                                     <Button icon={<ImagePlus className="size-4" />} loading={uploading}>
-                                        上传图片
+                                        上传图片/视频
                                     </Button>
                                 </Upload>
                                 <Button icon={<Images className="size-4" />} onClick={() => setAssetOpen(true)}>
                                     从我的资产选择
                                 </Button>
                             </div>
-                            <Input value={imageUrl} onChange={(event) => { setImageUrl(event.target.value); setImagePreview(event.target.value); }} placeholder="或粘贴图片地址：https://… 或 /go-api/storage/files/…" />
+                            <Input value={imageUrl} onChange={(event) => { const value = event.target.value; setImageUrl(value); setImagePreview(value); if (/\\.(mp4|webm|mov|m4v)$/i.test(value.trim())) setMediaType("video"); }} placeholder="或粘贴图片/视频地址：https://… 或 /go-api/storage/files/…" />
                         </div>
                     </Form.Item>
                     <Form.Item name="title" label="标题" rules={[{ required: true, message: "请输入标题" }]}>
@@ -336,30 +354,8 @@ export default function AdminShowcasePage() {
                 </Form>
             </Modal>
 
-            <Modal open={assetOpen} title="从我的资产选择" footer={null} onCancel={() => setAssetOpen(false)} width={960}>
-                <p className="mb-3 text-xs text-fg-faint">图片按原始比例完整展示，点击选用。</p>
-                {assetImages.length ? (
-                    <div className="thin-scrollbar max-h-[62vh] overflow-y-auto pr-1">
-                        <div className="columns-2 gap-3 sm:columns-3 lg:columns-4">
-                            {assetImages.map((asset) => (
-                                <button
-                                    key={asset.id}
-                                    type="button"
-                                    onClick={() => void pickAsset(asset)}
-                                    className="group relative mb-3 block w-full break-inside-avoid overflow-hidden rounded-xl border border-line bg-surface text-left transition hover:border-line-strong hover:shadow-md"
-                                >
-                                    <img src={asset.coverUrl || asset.data.dataUrl} alt={asset.title} className="block h-auto w-full" loading="lazy" />
-                                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent px-2.5 pb-2 pt-7 opacity-0 transition group-hover:opacity-100">
-                                        <div className="line-clamp-2 text-[11px] font-medium text-white">{asset.title}</div>
-                                    </div>
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                ) : (
-                    <div className="py-16 text-center text-sm text-fg-muted">「我的资产」里还没有图片，先在画布或生成页保存几张吧。</div>
-                )}
-            </Modal>
+            <AssetPickerModal open={assetOpen} onClose={() => setAssetOpen(false)} onInsert={(payload) => void handleInsertAsset(payload)} />
+
             </main>
         </AdminRequired>
     );

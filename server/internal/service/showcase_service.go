@@ -49,6 +49,7 @@ type ShowcaseInput struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	ImageURL    string   `json:"imageUrl"`
+	MediaType   string   `json:"mediaType"`
 	Tags        []string `json:"tags"`
 	SortOrder   int      `json:"sortOrder"`
 	Enabled     *bool    `json:"enabled"`
@@ -95,6 +96,7 @@ func (s *ShowcaseService) Save(input ShowcaseInput) (*model.ShowcaseItem, error)
 		Title:       strings.TrimSpace(input.Title),
 		Description: strings.TrimSpace(input.Description),
 		ImageURL:    imageURL,
+		MediaType:   normalizeShowcaseMediaType(input.MediaType, imageURL),
 		Tags:        tags,
 		SortOrder:   input.SortOrder,
 		Enabled:     enabled,
@@ -108,7 +110,7 @@ func (s *ShowcaseService) Save(input ShowcaseInput) (*model.ShowcaseItem, error)
 		 * 而 Select 又能强制写入 enabled=false、sort_order=0 这类零值。
 		 */
 		if err := s.db.Model(&item).Where("id = ?", id).
-			Select("title", "description", "image_url", "tags", "sort_order", "enabled", "updated_at").
+			Select("title", "description", "image_url", "media_type", "tags", "sort_order", "enabled", "updated_at").
 			Updates(&item).Error; err != nil {
 			return nil, err
 		}
@@ -136,4 +138,19 @@ func (s *ShowcaseService) Reorder(ids []string) error {
 		}
 		return nil
 	})
+}
+
+// normalizeShowcaseMediaType 归一化作品类型：没传时按扩展名猜，默认图片。
+func normalizeShowcaseMediaType(value, imageURL string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "image" || value == "video" {
+		return value
+	}
+	lower := strings.ToLower(imageURL)
+	for _, suffix := range []string{".mp4", ".webm", ".mov", ".m4v"} {
+		if strings.HasSuffix(lower, suffix) {
+			return "video"
+		}
+	}
+	return "image"
 }

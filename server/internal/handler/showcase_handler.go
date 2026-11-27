@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"strings"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/infinite-canvas/server/internal/response"
@@ -32,8 +34,14 @@ func (h *ShowcaseHandler) Image(c *gin.Context) {
 		c.String(404, "Not Found")
 		return
 	}
-	mimeType := service.ResolveImageMime(file.Content, file.MimeType)
+	mimeType := file.MimeType
+	if !strings.HasPrefix(mimeType, "video/") {
+		mimeType = service.ResolveImageMime(file.Content, file.MimeType)
+	}
 	c.Header("Content-Type", mimeType)
+	if strings.HasPrefix(mimeType, "video/") {
+		c.Header("Accept-Ranges", "bytes")
+	}
 	c.Header("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
 	c.Data(200, mimeType, file.Content)
 }

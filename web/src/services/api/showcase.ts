@@ -3,6 +3,8 @@ export type ShowcaseItem = {
     title: string;
     description: string;
     imageUrl: string;
+    /** image / video，缺省按图片处理。 */
+    mediaType?: "image" | "video";
     tags: string[];
     sortOrder: number;
     enabled: boolean;
@@ -35,6 +37,7 @@ export async function saveShowcase(input: {
     title: string;
     description: string;
     imageUrl: string;
+    mediaType?: "image" | "video";
     tags: string[];
     sortOrder: number;
     enabled: boolean;

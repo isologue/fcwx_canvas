@@ -1,8 +1,9 @@
 "use client";
 
 import { ArrowRight, ImageOff } from "lucide-react";
-import { useEffect, useState } from "react";
-import { App, Button, Image, Tag } from "antd";
+import { useState } from "react";
+import { App, Button, Image, Modal, Tag } from "antd";
+import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
 import { PromptCover } from "@/components/prompts/prompt-cover";
@@ -16,6 +17,7 @@ type GalleryItem = {
     title: string;
     description: string;
     imageUrl: string;
+    mediaType: "image" | "video";
     tags: string[];
 };
 
@@ -28,6 +30,17 @@ export default function IndexPage() {
     const [previewIndex, setPreviewIndex] = useState(0);
     // 桌面手风琴当前展开的卡片；鼠标移入/聚焦时切换。
     const [activeIndex, setActiveIndex] = useState(0);
+    // 视频单独用自己的预览弹窗；图片仍走 antd 的图片预览（可缩放）。
+    const [videoPreview, setVideoPreview] = useState<GalleryItem | null>(null);
+    const imageItems = items.filter((item) => item.mediaType !== "video");
+    const openItem = (item: GalleryItem) => {
+        if (item.mediaType === "video") {
+            setVideoPreview(item);
+            return;
+        }
+        setPreviewIndex(Math.max(0, imageItems.findIndex((entry) => entry.id === item.id)));
+        setPreviewOpen(true);
+    };
     const [previewOpen, setPreviewOpen] = useState(false);
 
     useEffect(() => {
@@ -38,13 +51,13 @@ export default function IndexPage() {
                 const showcase = await fetchShowcase();
                 if (cancelled) return;
                 if (showcase.length) {
-                    setItems(showcase.map((item) => ({ id: item.id, title: item.title, description: item.description, imageUrl: item.imageUrl, tags: item.tags })));
+                    setItems(showcase.map((item) => ({ id: item.id, title: item.title, description: item.description, imageUrl: item.imageUrl, mediaType: item.mediaType === "video" ? "video" : "image", tags: item.tags })));
                     setSource("showcase");
                     return;
                 }
                 const prompts = await fetchPrompts({ pageSize: 12 });
                 if (cancelled) return;
-                setItems(prompts.items.map((item) => ({ id: item.id, title: item.title, description: item.prompt, imageUrl: item.coverUrl, tags: item.tags })));
+                setItems(prompts.items.map((item) => ({ id: item.id, title: item.title, description: item.prompt, imageUrl: item.coverUrl, mediaType: "image" as const, tags: item.tags })));
                 setSource("prompts");
             } catch (error) {
                 if (!cancelled) message.error(error instanceof Error ? error.message : "获取作品失败");
@@ -82,17 +95,19 @@ export default function IndexPage() {
                                         type="button"
                                         onMouseEnter={() => setActiveIndex(index)}
                                         onFocus={() => setActiveIndex(index)}
-                                        onClick={() => {
-                                            setPreviewIndex(index);
-                                            setPreviewOpen(true);
-                                        }}
+                                        onClick={() => openItem(item)}
                                         className={cn(
                                             "group relative min-w-0 cursor-pointer overflow-hidden rounded-xl border bg-surface text-left transition-[flex-grow] duration-500 ease-out",
                                             active ? "border-line-strong" : "border-line",
                                         )}
                                         style={{ flexBasis: 0, flexGrow: active ? (items.length <= 2 ? 2 : 4) : 1 }}
                                     >
-                                        <PromptCover src={item.imageUrl} alt={item.title} className={cn("size-full object-cover transition duration-700", active ? "scale-100" : "scale-105")} />
+                                        {item.mediaType === "video" ? (
+                                            <ShowcaseVideo src={item.imageUrl} active={active} className={cn("size-full object-cover transition duration-700", active ? "scale-100" : "scale-105")} />
+                                        ) : (
+                                            <PromptCover src={item.imageUrl} alt={item.title} className={cn("size-full object-cover transition duration-700", active ? "scale-100" : "scale-105")} />
+                                        )}
+                                        {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-10 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
                                         <div className={cn("pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent transition duration-500", active ? "opacity-100" : "opacity-0")} />
                                         <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 p-4 text-white transition duration-500", active ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0")}>
                                             {item.tags.length ? (
@@ -117,13 +132,10 @@ export default function IndexPage() {
                                 <button
                                     key={`mobile-${item.id}`}
                                     type="button"
-                                    onClick={() => {
-                                        setPreviewIndex(index);
-                                        setPreviewOpen(true);
-                                    }}
+                                    onClick={() => openItem(item)}
                                     className="relative aspect-[3/4] w-[72%] shrink-0 snap-center cursor-pointer overflow-hidden rounded-xl border border-line bg-surface text-left"
                                 >
-                                    <PromptCover src={item.imageUrl} alt={item.title} className="size-full object-cover" />
+                                    {item.mediaType === "video" ? <ShowcaseVideo src={item.imageUrl} active className="size-full object-cover" /> : <PromptCover src={item.imageUrl} alt={item.title} className="size-full object-cover" />}
                                     <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-4 text-white">
                                         <h3 className="truncate text-sm font-medium">{item.title || "未命名作品"}</h3>
                                     </div>
@@ -148,11 +160,27 @@ export default function IndexPage() {
                 }}
             >
                 <div className="hidden">
-                    {items.map((item) => (
+                    {imageItems.map((item) => (
                         <Image key={item.id} src={item.imageUrl} alt={item.title} />
                     ))}
                 </div>
             </Image.PreviewGroup>
+
+            <Modal open={Boolean(videoPreview)} onCancel={() => setVideoPreview(null)} footer={null} width={960} centered title={videoPreview?.title || "作品视频"} destroyOnHidden>
+                {videoPreview ? <video src={videoPreview.imageUrl} controls autoPlay playsInline className="max-h-[76vh] w-full rounded-lg bg-black object-contain" /> : null}
+            </Modal>
         </main>
     );
+}
+
+/** 手风琴里的视频：展开时才播放，其他保持首帧，避免同时解码多个视频。 */
+function ShowcaseVideo({ src, active, className }: { src: string; active: boolean; className?: string }) {
+    const ref = useRef<HTMLVideoElement>(null);
+    useEffect(() => {
+        const video = ref.current;
+        if (!video) return;
+        if (active) void video.play().catch(() => undefined);
+        else video.pause();
+    }, [active]);
+    return <video ref={ref} src={src} muted loop playsInline preload="metadata" className={className} />;
 }
