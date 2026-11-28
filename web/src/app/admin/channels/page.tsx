@@ -5,7 +5,8 @@ import { App, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Switch,
 import { KeyRound, Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
-import { CAPABILITY_OPTIONS } from "@/app/admin/components/capability-picker";
+import { CAPABILITY_OPTIONS, CapabilityPicker } from "@/app/admin/components/capability-picker";
+import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
 import { FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
@@ -113,10 +114,10 @@ export default function AdminChannelsPage() {
     const [editingCredential, setEditingCredential] = useState<{ credential: Credential | null; channelId: string } | null>(null);
     const [editingModel, setEditingModel] = useState<{ model: ChannelModel | null; credential: Credential } | null>(null);
     const [fetchModal, setFetchModal] = useState<{ credential: Credential; models: string[] } | null>(null);
+    // 全站默认模型（新用户/访客继承），和「默认配置」页是同一份数据。
+    const [globalDefaults, setGlobalDefaults] = useState<Partial<AiConfig>>({});
 
     const config = useConfigStore((state) => state.config);
-    const webdav = useConfigStore((state) => state.webdav);
-    const replaceSharedConfig = useConfigStore((state) => state.replaceSharedConfig);
 
     const load = async () => {
         setLoading(true);
@@ -135,8 +136,18 @@ export default function AdminChannelsPage() {
         }
     };
 
+    const loadDefaults = async () => {
+        try {
+            const payload = (await fetch("/api/admin/defaults", { cache: "no-store" }).then((res) => res.json())) as { code?: number; data?: { config?: Partial<AiConfig> } };
+            if (payload.code === 0) setGlobalDefaults(payload.data?.config || {});
+        } catch {
+            // 读不到就按空处理，不影响渠道维护。
+        }
+    };
+
     useEffect(() => {
         void load();
+        void loadDefaults();
     }, []);
 
     const openChannel = (channel?: Channel) => {
@@ -371,24 +382,64 @@ export default function AdminChannelsPage() {
         }
     };
 
-    // 把某个模型设成某能力的默认模型（写全局配置里对应的 *Model 字段），再点一次取消。
+    // 行内改字段：先本地乐观更新，再整行落库。
+    const updateModel = async (credential: Credential, model: ChannelModel, patch: Partial<ChannelModel>) => {
+        const next = { ...model, ...patch };
+        setChannels((prev) =>
+            prev.map((channel) => ({
+                ...channel,
+                credentials: channel.credentials.map((item) =>
+                    item.id === credential.id ? { ...item, models: item.models.map((row) => (row.id === model.id ? next : row)) } : item,
+                ),
+            })),
+        );
+        if (model.id.startsWith("draft-")) return;
+        try {
+            const payload = (await fetch("/go-api/admin/channels/models", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    id: next.id,
+                    credentialId: credential.id,
+                    modelName: next.modelName,
+                    displayName: next.displayName,
+                    capabilities: next.capabilities,
+                    creditCost: next.creditCost,
+                    enabled: next.enabled,
+                    sortOrder: next.sortOrder,
+                }),
+            }).then((res) => res.json())) as { code: number; msg?: string };
+            if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
+            await load();
+        }
+    };
+
+    // 当前模型是不是某个能力的默认模型（默认值存的是「密钥ID::模型名」）。
+    const defaultCapabilitiesOf = (credential: Credential, model: ChannelModel) =>
+        Object.entries(MODEL_KEY_BY_CAPABILITY)
+            .filter(([, configKey]) => String(globalDefaults[configKey] || "") === `${credential.id}::${model.modelName}`)
+            .map(([capability]) => capability);
+    /*
+     * 把某个模型设成某能力的「全站默认」（新用户/访客继承），再点一次取消。
+     * 写的是 /api/admin/defaults，和「默认配置」页同一份数据；不碰管理员个人偏好。
+     */
     const setDefaultModel = async (credential: Credential, model: ChannelModel, capability: string) => {
         const key = MODEL_KEY_BY_CAPABILITY[capability];
         if (!key) return;
         const value = `${credential.id}::${model.modelName}`;
-        const nextValue = String(config[key] || "") === value ? "" : value;
+        const nextValue = String(globalDefaults[key] || "") === value ? "" : value;
         try {
-            const response = await fetch("/api/shared-config", {
+            const response = await fetch("/api/admin/defaults", {
                 method: "PUT",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ config: { ...config, [key]: nextValue }, webdav }),
+                body: JSON.stringify({ config: { ...globalDefaults, ...config, [key]: nextValue } }),
             });
-            const payload = (await response.json()) as { code?: number; msg?: string; data?: { config?: AiConfig } };
+            const payload = (await response.json()) as { code?: number; msg?: string; data?: { config?: Partial<AiConfig> } };
             if (!response.ok || payload.code !== 0) throw new Error(payload.msg || "保存失败");
-            if (payload.data?.config) {
-                replaceSharedConfig({ config: payload.data.config, webdav, canManage: true, canManageUrl: true });
-            }
-            message.success(nextValue ? `已设为${capabilityLabel(capability)}默认模型` : `已取消${capabilityLabel(capability)}默认`);
+            setGlobalDefaults(payload.data?.config || { ...globalDefaults, [key]: nextValue });
+            message.success(nextValue ? `已设为${capabilityLabel(capability)}默认模型（新用户/访客生效）` : `已取消${capabilityLabel(capability)}默认`);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "设置默认模型失败");
         }
@@ -396,7 +447,7 @@ export default function AdminChannelsPage() {
 
     const isDefault = (credential: Credential, model: ChannelModel, capability: string) => {
         const key = MODEL_KEY_BY_CAPABILITY[capability];
-        return Boolean(key) && String(config[key] || "") === `${credential.id}::${model.modelName}`;
+        return Boolean(key) && String(globalDefaults[key] || "") === `${credential.id}::${model.modelName}`;
     };
 
     return (
@@ -407,7 +458,7 @@ export default function AdminChannelsPage() {
                         <div>
                             <h1 className="text-lg font-semibold text-fg">渠道管理</h1>
                             <p className="mt-1 max-w-3xl text-sm text-fg-muted">
-                                一个渠道是一个上游地址，下面可以加多把密钥；每把密钥单独配协议，并各自拉取/维护模型。用户模型按密钥里的模型顺序做失败切换。
+                                一个渠道是一个上游地址，下面可以加多把密钥；每把密钥单独配协议，并各自拉取/维护模型。用户模型按密钥里的模型顺序做失败切换；模型行的「默认」写入全站默认（新用户/访客继承）。
                             </p>
                         </div>
                         <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openChannel()}>
@@ -474,47 +525,80 @@ export default function AdminChannelsPage() {
 
                                             <div className="divide-y divide-line">
                                                 {credential.models.length ? (
-                                                    credential.models.map((model) => (
-                                                        <div key={model.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
-                                                            <div className="min-w-0 flex-1">
-                                                                <div className="flex items-center gap-2">
-                                                                    <span className="truncate text-sm text-fg">{model.displayName || model.modelName}</span>
-                                                                    {!model.enabled ? <Tag>停用</Tag> : null}
+                                                    credential.models.map((model) => {
+                                                        const defaults = defaultCapabilitiesOf(credential, model);
+                                                        return (
+                                                            <div key={model.id} className="flex flex-wrap items-center gap-2 px-3 py-1.5">
+                                                                <div className="flex w-[210px] min-w-0 flex-col">
+                                                                    <InlineText
+                                                                        value={model.modelName}
+                                                                        required
+                                                                        placeholder="模型名（请求上游用）"
+                                                                        onInvalid={() => message.error("模型名称必填")}
+                                                                        onCommit={(next) => {
+                                                                            if (!next) return;
+                                                                            void updateModel(credential, model, { modelName: next });
+                                                                        }}
+                                                                    />
+                                                                    <InlineText
+                                                                        value={model.displayName}
+                                                                        placeholder="显示名（用户端看到的名称）"
+                                                                        onCommit={(next) => void updateModel(credential, model, { displayName: next })}
+                                                                    />
                                                                 </div>
-                                                                {model.displayName && model.displayName !== model.modelName ? <div className="truncate text-[11px] text-fg-faint">{model.modelName}</div> : null}
+                                                                <div className="min-w-0 flex-1">
+                                                                    <CapabilityPicker
+                                                                        value={model.capabilities}
+                                                                        onChange={(next) => {
+                                                                            if (!next.length) {
+                                                                                message.warning("至少要保留一个能力");
+                                                                                return;
+                                                                            }
+                                                                            void updateModel(credential, model, { capabilities: next });
+                                                                        }}
+                                                                    />
+                                                                </div>
+                                                                <div className="flex shrink-0 items-center gap-1">
+                                                                    <div className="w-16">
+                                                                        <InlineNumber value={model.creditCost} onCommit={(next) => void updateModel(credential, model, { creditCost: next })} />
+                                                                    </div>
+                                                                    <span className="text-[11px] text-fg-faint">点</span>
+                                                                </div>
+                                                                <Tooltip title="启用/停用">
+                                                                    <Switch size="small" checked={model.enabled} onChange={(checked) => void updateModel(credential, model, { enabled: checked })} />
+                                                                </Tooltip>
+                                                                {defaults.length ? (
+                                                                    <Tooltip title={`当前默认：${defaults.map(capabilityLabel).join(" / ")}`}>
+                                                                        <Tag color="gold" className="m-0 text-[11px]">
+                                                                            默认
+                                                                        </Tag>
+                                                                    </Tooltip>
+                                                                ) : null}
+                                                                <Dropdown
+                                                                    menu={{
+                                                                        items: model.capabilities.map((capability) => ({
+                                                                            key: capability,
+                                                                            label: `${isDefault(credential, model, capability) ? "取消" : "设为"}${capabilityLabel(capability)}默认`,
+                                                                        })),
+                                                                        onClick: ({ key }) => void setDefaultModel(credential, model, key),
+                                                                    }}
+                                                                >
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="text"
+                                                                        aria-label="设置默认模型"
+                                                                        icon={<Star className={defaults.length ? "size-3.5 text-amber-500" : "size-3.5"} />}
+                                                                    />
+                                                                </Dropdown>
+                                                                <Tooltip title="编辑排序/完整信息">
+                                                                    <Button size="small" type="text" icon={<Pencil className="size-3.5" />} onClick={() => openModel(credential, model)} />
+                                                                </Tooltip>
+                                                                <Tooltip title="删除模型">
+                                                                    <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => void removeModel(model)} />
+                                                                </Tooltip>
                                                             </div>
-                                                            <div className="flex flex-wrap gap-1">
-                                                                {model.capabilities.map((capability) => (
-                                                                    <Tag key={capability} className="m-0 text-[11px]">
-                                                                        {capabilityLabel(capability)}
-                                                                    </Tag>
-                                                                ))}
-                                                            </div>
-                                                            <span className="w-16 shrink-0 text-right text-xs tabular-nums text-fg-muted">{model.creditCost} 点</span>
-                                                            <Dropdown
-                                                                menu={{
-                                                                    items: model.capabilities.map((capability) => ({
-                                                                        key: capability,
-                                                                        label: (
-                                                                            <span className="inline-flex items-center gap-1.5">
-                                                                                <Star className={isDefault(credential, model, capability) ? "size-3.5 text-amber-500" : "size-3.5 text-fg-faint"} />
-                                                                                设为{capabilityLabel(capability)}默认
-                                                                            </span>
-                                                                        ),
-                                                                    })),
-                                                                    onClick: ({ key }) => void setDefaultModel(credential, model, key),
-                                                                }}
-                                                            >
-                                                                <Button size="small" type="text">默认</Button>
-                                                            </Dropdown>
-                                                            <Tooltip title="编辑模型">
-                                                                <Button size="small" type="text" icon={<Pencil className="size-3.5" />} onClick={() => openModel(credential, model)} />
-                                                            </Tooltip>
-                                                            <Tooltip title="删除模型">
-                                                                <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => void removeModel(model)} />
-                                                            </Tooltip>
-                                                        </div>
-                                                    ))
+                                                        );
+                                                    })
                                                 ) : (
                                                     <div className="px-3 py-4 text-xs text-fg-faint">这把密钥下还没有模型，点「拉取模型」或「添加模型」</div>
                                                 )}
