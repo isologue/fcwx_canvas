@@ -20,6 +20,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
     const replaceChannels = useConfigStore((state) => state.replaceChannels);
     const setUser = useUserStore((state) => state.setUser);
     const setUserHydrated = useUserStore((state) => state.setHydrated);
+    const refreshSession = useUserStore((state) => state.refreshSession);
 
     usePromptSourceScheduler();
 
