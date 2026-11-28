@@ -70,7 +70,9 @@ async function normalizeModelDefaults(config: Record<string, unknown>) {
     const next = { ...config };
     for (const [field, capability] of Object.entries(MODEL_FIELDS)) {
         const value = typeof next[field] === "string" ? (next[field] as string) : "";
-        if (value && valid.has(value)) continue;
+        // 留空表示「不设置默认」，不要自动补；只有失效的值才重新挑。
+        if (!value) continue;
+        if (valid.has(value)) continue;
         const hit = managed
             .flatMap((channel) => channel.models.map((model) => ({ channel, model })))
             .find(({ model }) => model.capabilities.includes(capability));

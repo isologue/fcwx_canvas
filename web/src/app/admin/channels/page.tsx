@@ -580,24 +580,33 @@ export default function AdminChannelsPage() {
                                                                     ) : null}
                                                                 </div>
                                                                 <div className="flex w-[104px] shrink-0 items-center justify-end gap-0.5">
-                                                                    <Dropdown
-                                                                        menu={{
-                                                                            items: model.capabilities.map((capability) => ({
-                                                                                key: capability,
-                                                                                label: `${isDefault(credential, model, capability) ? "取消" : "设为"}${capabilityLabel(capability)}默认`,
-                                                                            })),
-                                                                            onClick: ({ key }) => void setDefaultModel(credential, model, key),
-                                                                        }}
-                                                                    >
-                                                                        <Tooltip title="设为/取消默认">
+                                                                    {model.capabilities.length === 1 ? (
+                                                                        <Button
+                                                                            size="small"
+                                                                            type="text"
+                                                                            aria-label="设置默认模型"
+                                                                            icon={<Star className={defaults.length ? "size-3.5 text-amber-500" : "size-3.5"} />}
+                                                                            onClick={() => void setDefaultModel(credential, model, model.capabilities[0])}
+                                                                        />
+                                                                    ) : (
+                                                                        <Dropdown
+                                                                            trigger={["click"]}
+                                                                            menu={{
+                                                                                items: model.capabilities.map((capability) => ({
+                                                                                    key: capability,
+                                                                                    label: `${isDefault(credential, model, capability) ? "取消" : "设为"}${capabilityLabel(capability)}默认`,
+                                                                                })),
+                                                                                onClick: ({ key }) => void setDefaultModel(credential, model, key),
+                                                                            }}
+                                                                        >
                                                                             <Button
                                                                                 size="small"
                                                                                 type="text"
                                                                                 aria-label="设置默认模型"
                                                                                 icon={<Star className={defaults.length ? "size-3.5 text-amber-500" : "size-3.5"} />}
                                                                             />
-                                                                        </Tooltip>
-                                                                    </Dropdown>
+                                                                        </Dropdown>
+                                                                    )}
                                                                     <Tooltip title="编辑排序/完整信息">
                                                                         <Button size="small" type="text" icon={<Pencil className="size-3.5" />} onClick={() => openModel(credential, model)} />
                                                                     </Tooltip>
