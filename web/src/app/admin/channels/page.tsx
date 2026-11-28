@@ -160,12 +160,13 @@ export default function AdminChannelsPage() {
 
     const saveChannel = async () => {
         const values = await channelForm.validateFields();
+        // id 没注册成 Form.Item，validateFields 取不到，编辑时必须从状态里补回来。
         setSaving(true);
         try {
             const payload = (await fetch("/go-api/admin/channels", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(values),
+                body: JSON.stringify({ ...values, id: editingChannel?.id }),
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             message.success(editingChannel ? "渠道已更新" : "渠道已添加");
@@ -231,12 +232,13 @@ export default function AdminChannelsPage() {
 
     const saveCredential = async () => {
         const values = await credentialForm.validateFields();
+        // id / channelId 不在表单项里，必须从当前编辑状态补，否则会被当成新建、或报「必须归属某个渠道」。
         setSaving(true);
         try {
             const payload = (await fetch("/go-api/admin/channels/credentials", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(values),
+                body: JSON.stringify({ ...values, id: editingCredential?.credential?.id, channelId: editingCredential?.credential?.channelId || editingCredential?.channelId }),
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             message.success(editingCredential?.credential ? "密钥已更新" : "密钥已添加");
@@ -351,12 +353,13 @@ export default function AdminChannelsPage() {
 
     const saveModel = async () => {
         const values = await modelForm.validateFields();
+        // id / credentialId 不在表单项里，必须从当前编辑状态补。
         setSaving(true);
         try {
             const payload = (await fetch("/go-api/admin/channels/models", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(values),
+                body: JSON.stringify({ ...values, id: editingModel?.model?.id, credentialId: editingModel?.credential.id }),
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             message.success(editingModel?.model ? "模型已更新" : "模型已添加");
