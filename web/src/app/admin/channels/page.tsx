@@ -14,7 +14,6 @@ type ChannelModel = {
     id: string;
     credentialId: string;
     modelName: string;
-    displayName: string;
     capabilities: string[];
     creditCost: number;
     enabled: boolean;
@@ -69,7 +68,6 @@ type ModelForm = {
     id?: string;
     credentialId: string;
     modelName: string;
-    displayName: string;
     capabilities: string[];
     creditCost: number;
     enabled: boolean;
@@ -345,8 +343,8 @@ export default function AdminChannelsPage() {
         setEditingModel({ model: model || null, credential });
         modelForm.setFieldsValue(
             model
-                ? { id: model.id, credentialId: credential.id, modelName: model.modelName, displayName: model.displayName, capabilities: model.capabilities, creditCost: model.creditCost, enabled: model.enabled, sortOrder: model.sortOrder }
-                : { credentialId: credential.id, modelName: "", displayName: "", capabilities: ["image"], creditCost: 0, enabled: true, sortOrder: credential.models.length },
+                ? { id: model.id, credentialId: credential.id, modelName: model.modelName, capabilities: model.capabilities, creditCost: model.creditCost, enabled: model.enabled, sortOrder: model.sortOrder }
+                : { credentialId: credential.id, modelName: "", capabilities: ["image"], creditCost: 0, enabled: true, sortOrder: credential.models.length },
         );
         setModelOpen(true);
     };
@@ -402,7 +400,7 @@ export default function AdminChannelsPage() {
                     id: next.id,
                     credentialId: credential.id,
                     modelName: next.modelName,
-                    displayName: next.displayName,
+                    displayName: "",
                     capabilities: next.capabilities,
                     creditCost: next.creditCost,
                     enabled: next.enabled,
@@ -525,11 +523,21 @@ export default function AdminChannelsPage() {
 
                                             <div className="divide-y divide-line">
                                                 {credential.models.length ? (
+                                                    <div className="flex items-center gap-2 bg-subtle/60 px-3 py-1 text-[11px] text-fg-faint">
+                                                        <span className="min-w-0 flex-1">模型名</span>
+                                                        <span className="w-[238px] shrink-0">能力</span>
+                                                        <span className="w-[92px] shrink-0 text-right">点数</span>
+                                                        <span className="w-[64px] shrink-0 text-center">启用</span>
+                                                        <span className="w-[72px] shrink-0 text-center">默认</span>
+                                                        <span className="w-[104px] shrink-0 text-right">操作</span>
+                                                    </div>
+                                                ) : null}
+                                                {credential.models.length ? (
                                                     credential.models.map((model) => {
                                                         const defaults = defaultCapabilitiesOf(credential, model);
                                                         return (
-                                                            <div key={model.id} className="flex flex-wrap items-center gap-2 px-3 py-1.5">
-                                                                <div className="flex w-[210px] min-w-0 flex-col">
+                                                            <div key={model.id} className="flex items-center gap-2 px-3 py-1.5">
+                                                                <div className="min-w-0 flex-1">
                                                                     <InlineText
                                                                         value={model.modelName}
                                                                         required
@@ -540,13 +548,8 @@ export default function AdminChannelsPage() {
                                                                             void updateModel(credential, model, { modelName: next });
                                                                         }}
                                                                     />
-                                                                    <InlineText
-                                                                        value={model.displayName}
-                                                                        placeholder="显示名（用户端看到的名称）"
-                                                                        onCommit={(next) => void updateModel(credential, model, { displayName: next })}
-                                                                    />
                                                                 </div>
-                                                                <div className="min-w-0 flex-1">
+                                                                <div className="w-[238px] shrink-0">
                                                                     <CapabilityPicker
                                                                         value={model.capabilities}
                                                                         onChange={(next) => {
@@ -558,44 +561,50 @@ export default function AdminChannelsPage() {
                                                                         }}
                                                                     />
                                                                 </div>
-                                                                <div className="flex shrink-0 items-center gap-1">
+                                                                <div className="flex w-[92px] shrink-0 items-center justify-end gap-1">
                                                                     <div className="w-16">
                                                                         <InlineNumber value={model.creditCost} onCommit={(next) => void updateModel(credential, model, { creditCost: next })} />
                                                                     </div>
                                                                     <span className="text-[11px] text-fg-faint">点</span>
                                                                 </div>
-                                                                <Tooltip title="启用/停用">
+                                                                <div className="flex w-[64px] shrink-0 items-center justify-center">
                                                                     <Switch size="small" checked={model.enabled} onChange={(checked) => void updateModel(credential, model, { enabled: checked })} />
-                                                                </Tooltip>
-                                                                {defaults.length ? (
-                                                                    <Tooltip title={`当前默认：${defaults.map(capabilityLabel).join(" / ")}`}>
-                                                                        <Tag color="gold" className="m-0 text-[11px]">
-                                                                            默认
-                                                                        </Tag>
+                                                                </div>
+                                                                <div className="flex w-[72px] shrink-0 items-center justify-center">
+                                                                    {defaults.length ? (
+                                                                        <Tooltip title={`当前默认：${defaults.map(capabilityLabel).join(" / ")}`}>
+                                                                            <Tag color="gold" className="m-0 text-[11px]">
+                                                                                默认
+                                                                            </Tag>
+                                                                        </Tooltip>
+                                                                    ) : null}
+                                                                </div>
+                                                                <div className="flex w-[104px] shrink-0 items-center justify-end gap-0.5">
+                                                                    <Dropdown
+                                                                        menu={{
+                                                                            items: model.capabilities.map((capability) => ({
+                                                                                key: capability,
+                                                                                label: `${isDefault(credential, model, capability) ? "取消" : "设为"}${capabilityLabel(capability)}默认`,
+                                                                            })),
+                                                                            onClick: ({ key }) => void setDefaultModel(credential, model, key),
+                                                                        }}
+                                                                    >
+                                                                        <Tooltip title="设为/取消默认">
+                                                                            <Button
+                                                                                size="small"
+                                                                                type="text"
+                                                                                aria-label="设置默认模型"
+                                                                                icon={<Star className={defaults.length ? "size-3.5 text-amber-500" : "size-3.5"} />}
+                                                                            />
+                                                                        </Tooltip>
+                                                                    </Dropdown>
+                                                                    <Tooltip title="编辑排序/完整信息">
+                                                                        <Button size="small" type="text" icon={<Pencil className="size-3.5" />} onClick={() => openModel(credential, model)} />
                                                                     </Tooltip>
-                                                                ) : null}
-                                                                <Dropdown
-                                                                    menu={{
-                                                                        items: model.capabilities.map((capability) => ({
-                                                                            key: capability,
-                                                                            label: `${isDefault(credential, model, capability) ? "取消" : "设为"}${capabilityLabel(capability)}默认`,
-                                                                        })),
-                                                                        onClick: ({ key }) => void setDefaultModel(credential, model, key),
-                                                                    }}
-                                                                >
-                                                                    <Button
-                                                                        size="small"
-                                                                        type="text"
-                                                                        aria-label="设置默认模型"
-                                                                        icon={<Star className={defaults.length ? "size-3.5 text-amber-500" : "size-3.5"} />}
-                                                                    />
-                                                                </Dropdown>
-                                                                <Tooltip title="编辑排序/完整信息">
-                                                                    <Button size="small" type="text" icon={<Pencil className="size-3.5" />} onClick={() => openModel(credential, model)} />
-                                                                </Tooltip>
-                                                                <Tooltip title="删除模型">
-                                                                    <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => void removeModel(model)} />
-                                                                </Tooltip>
+                                                                    <Tooltip title="删除模型">
+                                                                        <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => void removeModel(model)} />
+                                                                    </Tooltip>
+                                                                </div>
                                                             </div>
                                                         );
                                                     })
@@ -682,9 +691,6 @@ export default function AdminChannelsPage() {
                     <Form form={modelForm} layout="vertical" className="mt-3">
                         <Form.Item name="modelName" label="模型名（请求上游用）" rules={[{ required: true, message: "请填写模型名" }]}>
                             <Input placeholder="例如：gpt-image-2" />
-                        </Form.Item>
-                        <Form.Item name="displayName" label="显示名（可选）">
-                            <Input placeholder="留空则显示模型名" />
                         </Form.Item>
                         <Form.Item name="capabilities" label="能力" rules={[{ required: true, message: "至少选择一个能力" }]}>
                             <Select mode="multiple" options={CAPABILITY_OPTIONS.map((item) => ({ value: item.value, label: item.label }))} />
