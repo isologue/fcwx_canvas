@@ -199,10 +199,10 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
                                         <Form.Item label="密码" className="mb-4">
                                             <Input.Password value={webdav.password} placeholder={webdav.passwordConfigured ? "已配置，留空不修改" : "请输入密码或应用密码"} autoComplete="new-password" onChange={(event) => updateWebdavConfig("password", event.target.value)} />
                                         </Form.Item>
-                                        <Form.Item label="根路径" className="mb-4 md:col-span-2">
+                                        <Form.Item label="根路径" className="mb-4 md:col-span-2" extra="文件会写到这个 DAV 目录下面（按用户/文件分层）">
                                             <Input value={webdav.directory} placeholder="chatgpt2api/images" onChange={(event) => updateWebdavConfig("directory", event.target.value)} />
                                         </Form.Item>
-                                        <Form.Item label="公开访问前缀" className="mb-0 md:col-span-2">
+                                        <Form.Item label="公开访问前缀" className="mb-0 md:col-span-2" extra="填「根路径这个目录」对应的公开地址，不要带目录本身。例如根路径是 chatgpt2api/images、公开地址是 https://host/images，生成结果就是 https://host/images/<用户ID>/<文件>。">
                                             <Input value={webdav.publicUrlPrefix} placeholder="https://cdn.example.com/images" onChange={(event) => updateWebdavConfig("publicUrlPrefix", event.target.value)} />
                                         </Form.Item>
                                     </div>

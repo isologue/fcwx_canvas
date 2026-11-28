@@ -167,6 +167,7 @@ WHERE id = $2 AND status = 'unused'
   - 每个用户关联的图片、视频、音频等二进制文件
   - 画布图片预览以 `preview:image:...` 派生键缓存，删除原图时同步删除
   - 上传、按 Range 读取与 WebDAV 公开地址由 Go 的 `StorageService` 处理，内容仍存 PostgreSQL bytea；视频拖动进度只取需要的片段，不整段读入内存
+  - WebDAV 公开地址规则：`公开访问前缀/<相对根路径的路径>`。`公开访问前缀` 必须对应 WebDAV「根路径」这个目录本身的公开地址（例如根路径 `chatgpt2api/images` 对应 `https://host/images`），不能再把根路径拼进去，否则会得到 `/images/chatgpt2api/images/...` 这类 404 地址
 - `user_resources`
   - 图片、视频、音频和文本的统一资源索引
   - 媒体正文仍在 `user_files`，文本正文直接保存在资源索引

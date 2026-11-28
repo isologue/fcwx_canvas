@@ -228,7 +228,13 @@ func (s *WebdavService) uploadWithConfig(cfg WebdavConfig, userID, storageKey, m
 		return "", fmt.Errorf("WebDAV 媒体上传失败（HTTP %d）", status)
 	}
 
-	return strings.TrimRight(publicPrefix, "/") + "/" + encodeSegments(append(append([]string{}, directory...), strings.Split(relPath, "/")...)), nil
+	/*
+	 * 公开地址前缀指的是「与 directory 对应的公开地址」，不是 DAV 根目录：
+	 * 例如 DAV 目录 chatgpt2api/images 对应的公开地址是 https://host/images。
+	 * 因此这里只拼相对目录的路径，不能再把 directory 加一遍，否则会变成
+	 * /images/chatgpt2api/images/... 这种 404 地址。
+	 */
+	return strings.TrimRight(publicPrefix, "/") + "/" + encodeSegments(strings.Split(relPath, "/")), nil
 }
 
 // Test 用已保存的配置验证连通性。
