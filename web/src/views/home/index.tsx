@@ -167,11 +167,15 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
             const now = Date.now();
             if (now - lastSwitch < 320) return;
             lastSwitch = now;
-            setActive((value) => (value + (event.deltaY > 0 ? 1 : visible.length - 1)) % visible.length);
+            const nextIndex = (safeActive + (event.deltaY > 0 ? 1 : visible.length - 1)) % visible.length;
+            setActive(nextIndex);
+            // 切换后指针没有移动，不会触发新卡片的 mouseenter，这里手动把展开状态交给新卡片，
+            // 否则滚轮切换后 hover 效果会「失效」。
+            setExpandedId(hovering ? visible[nextIndex]?.id ?? null : null);
         };
         element.addEventListener("wheel", onWheel, { passive: false });
         return () => element.removeEventListener("wheel", onWheel);
-    }, [visible.length]);
+    }, [visible, safeActive, hovering]);
     const rememberRatio = (id: string) => (event: React.SyntheticEvent<HTMLImageElement>) => {
         const image = event.currentTarget;
         if (!image.naturalWidth || !image.naturalHeight) return;
