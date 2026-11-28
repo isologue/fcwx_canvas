@@ -73,6 +73,42 @@ function readStoredSession(): { userId: string; logId: string } | null {
     }
 }
 
+const DRAFT_KEY = "quick-create-draft";
+type QuickCreateDraft = {
+    userId: string;
+    mode: "image" | "video" | "file" | "audio";
+    prompt: string;
+    references: ReferenceImage[];
+    videoRefs: ReferenceVideo[];
+    audioRefs: ReferenceAudio[];
+    fileKind: EditableFileKind;
+};
+
+function readStoredDraft(): QuickCreateDraft | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = sessionStorage.getItem(DRAFT_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<QuickCreateDraft>;
+        if (!parsed.userId || !parsed.mode) return null;
+        return {
+            userId: parsed.userId,
+            mode: parsed.mode,
+            prompt: typeof parsed.prompt === "string" ? parsed.prompt : "",
+            references: Array.isArray(parsed.references) ? parsed.references : [],
+            videoRefs: Array.isArray(parsed.videoRefs) ? parsed.videoRefs : [],
+            audioRefs: Array.isArray(parsed.audioRefs) ? parsed.audioRefs : [],
+            fileKind: parsed.fileKind || "ppt",
+        };
+    } catch {
+        return null;
+    }
+}
+
+function clearStoredDraft() {
+    if (typeof window === "undefined") return;
+    sessionStorage.removeItem(DRAFT_KEY);
+}
 function clearStoredSession() {
     if (typeof window === "undefined") return;
     sessionStorage.removeItem(ACTIVE_SESSION_KEY);
@@ -191,6 +227,10 @@ export default function QuickCreatePage() {
     const audioChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "audio"), [effectiveConfig]);
     const [activeLogId, setActiveLogId] = useState<string | null>(null);
     const [restoreReady, setRestoreReady] = useState(false);
+    const [logsLoaded, setLogsLoaded] = useState(false);
+    // 草稿恢复（模式 / 提示词 / 参考图）：切菜单或刷新后回到同一个会话状态。
+    const [draftReady, setDraftReady] = useState(false);
+    const draftRestoredRef = useRef(false);
     // 提示词放大浮层：记录触发按钮的横坐标，让气泡尾巴对准它。
     const [promptExpanded, setPromptExpanded] = useState(false);
     // 管理员可以临时切到渠道模型（调试具体渠道用），普通用户只能看到用户模型。
@@ -535,7 +575,10 @@ export default function QuickCreatePage() {
             .iterate((log) => {
                 loaded.push(log);
             })
-            .then(() => setLogState(loaded.sort((a, b) => b.createdAt - a.createdAt)))
+            .then(() => {
+                setLogState(loaded.sort((a, b) => b.createdAt - a.createdAt));
+                setLogsLoaded(true);
+            })
             .catch(() => undefined);
         return () => {
             // 卸载（切菜单）时只中止图片槽位（有 task 可续）；视频/文件/音频让请求在后台跑完并落库。
@@ -552,8 +595,7 @@ export default function QuickCreatePage() {
      * 一次刷新之后它就一直是 reload，区分不了后续的客户端路由跳转。
      */
     useEffect(() => {
-        if (restoreReady || !userId) return;
-        if (!logs.length) return;
+        if (restoreReady || !userId || !logsLoaded) return;
         const stored = readStoredSession();
         setRestoreReady(true);
         if (!stored || stored.userId !== userId) {
@@ -564,8 +606,49 @@ export default function QuickCreatePage() {
         else clearStoredSession();
         // selectLog 定义在下方，放进依赖数组会在渲染期触发 TDZ，这里按需调用即可。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [restoreReady, userId, logs]);
+    }, [restoreReady, userId, logs, logsLoaded]);
 
+    // 草稿恢复必须在历史记录还原之后执行，否则会被 selectLog 里的空参考图覆盖。
+    useEffect(() => {
+        if (!restoreReady || draftRestoredRef.current || !userId) return;
+        draftRestoredRef.current = true;
+        const draft = readStoredDraft();
+        if (draft && draft.userId === userId) {
+            setMode(draft.mode);
+            setFileKind(draft.fileKind);
+            // 草稿里有内容才覆盖；空草稿不要清掉历史记录刚还原出来的参考图。
+            const hasContent = Boolean(draft.prompt.trim() || draft.references.length || draft.videoRefs.length || draft.audioRefs.length);
+            if (hasContent) {
+                setPrompt(draft.prompt);
+                setReferences(draft.references);
+                setVideoRefs(draft.videoRefs);
+                setAudioRefs(draft.audioRefs);
+            }
+        }
+        setDraftReady(true);
+    }, [restoreReady, userId]);
+
+    // 状态变化就存草稿：只存已经落到服务端的图片（storageKey/URL），
+    // 避免把 base64 塞进 sessionStorage 撑爆配额。
+    useEffect(() => {
+        if (!draftReady || !userId) return;
+        const timer = window.setTimeout(() => {
+            const persistableReferences = references.filter((reference) => !String(reference.dataUrl || "").startsWith("data:"));
+            sessionStorage.setItem(
+                DRAFT_KEY,
+                JSON.stringify({
+                    userId,
+                    mode,
+                    prompt,
+                    references: persistableReferences,
+                    videoRefs,
+                    audioRefs,
+                    fileKind,
+                }),
+            );
+        }, 300);
+        return () => window.clearTimeout(timer);
+    }, [draftReady, userId, mode, prompt, references, videoRefs, audioRefs, fileKind]);
     // 选中变化就记下来；「新建」后清空。
     useEffect(() => {
         if (!restoreReady || !userId) return;
@@ -1505,6 +1588,7 @@ export default function QuickCreatePage() {
     }, [imageCommand, videoCommand]);
 
     const reset = () => {
+        clearStoredDraft();
         setActiveLogId(null);
         mediaLogIdRef.current = null;
         mediaLogLoadedRef.current = null;
@@ -1516,6 +1600,8 @@ export default function QuickCreatePage() {
         setAudios([]);
         setPrompt("");
         setReferences([]);
+        setVideoRefs([]);
+        setAudioRefs([]);
     };
 
     /** 点历史记录：结果、提示词、参考图和参数一起还原，方便直接改一版重生成。 */
