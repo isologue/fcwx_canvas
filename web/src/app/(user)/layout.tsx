@@ -15,6 +15,8 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const needAuth = pathname === "/assets" || pathname === "/create" || pathname === "/credits" || pathname === "/canvas" || pathname.startsWith("/canvas/");
     // 画布编辑页把侧栏收成只显示图标，并把空间让给画布；顶栏交给画布自己的工具栏。
     const isCanvasEditor = pathname.startsWith("/canvas/");
+    // 首页是品牌页：不显示左侧菜单栏，只保留顶栏。
+    const isHome = pathname === "/";
 
     if (isCanvasEditor) {
         return (
@@ -27,6 +29,21 @@ export default function UserLayout({ children }: { children: ReactNode }) {
                     <AgentPanel />
                 </Suspense>
                 {/* 画布编辑页没有顶栏，配置弹窗要单独挂一份，否则点配置只会改状态、没人渲染。 */}
+                <AppConfigModal />
+            </div>
+        );
+    }
+
+    if (isHome) {
+        return (
+            <div className="flex h-dvh overflow-hidden bg-background text-foreground">
+                <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                    <AppTopNav />
+                    <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
+                </div>
+                <Suspense fallback={null}>
+                    <AgentPanel />
+                </Suspense>
                 <AppConfigModal />
             </div>
         );

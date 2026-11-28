@@ -62,8 +62,8 @@ export default function IndexPage() {
     }, [message]);
 
     return (
-        <main className="relative h-full overflow-y-auto bg-background text-fg">
-            <section className="mx-auto flex min-h-[calc(100dvh-56px)] w-full max-w-7xl flex-col justify-center px-6 py-10 lg:px-10">
+        <main className="relative h-full overflow-y-auto bg-background text-fg lg:overflow-hidden">
+            <section className="mx-auto flex min-h-full w-full max-w-7xl flex-col justify-center px-6 py-8 lg:h-full lg:min-h-0 lg:px-10">
                 <div className="grid w-full items-center gap-12 lg:grid-cols-[minmax(0,1fr)_540px]">
                     {/* 左侧：品牌 + 入口 */}
                     <div>
@@ -105,6 +105,10 @@ export default function IndexPage() {
                             </div>
                         </div>
                     )}
+                </div>
+                <div className="mt-10 flex items-center justify-between text-[10px] uppercase tracking-[0.24em] text-fg-faint">
+                    <span>© 2026 FANGCUN STUDIO</span>
+                    <span>AI CREATIVE WORKSPACE</span>
                 </div>
             </section>
 
@@ -160,80 +164,88 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
     const baseWidth = 300;
     const baseHeight = 400;
     const ratio = current ? ratios[current.id] || 0.75 : 0.75;
-    const expanded = expandedId === current?.id;
     const maxWidth = 420;
-    const maxHeight = 520;
+    const maxHeight = 480;
     const expandedWidth = ratio >= maxWidth / maxHeight ? maxWidth : maxHeight * ratio;
     const expandedHeight = expandedWidth / ratio;
 
     const next = () => setActive((value) => (value + 1) % Math.max(1, visible.length));
 
     return (
-        <div className="relative h-[560px] w-full select-none" onMouseEnter={() => setHovering(true)} onMouseLeave={() => {
-            setHovering(false);
-            setExpandedId(null);
-        }}>
-            {visible.map((item, index) => {
-                let rel = index - safeActive;
-                if (rel > visible.length / 2) rel -= visible.length;
-                if (rel < -visible.length / 2) rel += visible.length;
-                const abs = Math.abs(rel);
-                if (abs > 2) return null;
-                const isActive = rel === 0;
-                const isExpanded = isActive && expandedId === item.id;
-                const width = isExpanded ? expandedWidth : baseWidth;
-                const height = isExpanded ? expandedHeight : baseHeight;
-                return (
-                    <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => (isActive ? onOpen(item) : setActive(index))}
-                        onMouseEnter={() => {
-                            if (isActive) setExpandedId(item.id);
-                        }}
-                        onMouseLeave={() => {
-                            if (isActive) setExpandedId(null);
-                        }}
-                        aria-label={isActive ? `查看作品：${item.title}` : `切换到作品：${item.title}`}
-                        className={cn(
-                            "absolute left-1/2 top-1/2 overflow-hidden rounded-2xl border bg-surface shadow-[0_18px_50px_-20px_rgba(0,0,0,0.35)] transition-[opacity,box-shadow,border-color]",
-                            isActive ? "border-line-strong" : "border-line opacity-80 hover:opacity-100",
-                        )}
-                        style={{
-                            width,
-                            height,
-                            zIndex: 20 - abs,
-                            transform: `translate(-50%, -50%) translateY(${rel * 158}px) scale(${isActive ? 1 : abs === 1 ? 0.86 : 0.72}) rotateX(${rel * -4}deg)`,
-                            transition: "width 550ms cubic-bezier(.22,.61,.36,1), height 550ms cubic-bezier(.22,.61,.36,1), transform 650ms cubic-bezier(.22,.61,.36,1), opacity 400ms",
-                        }}
-                    >
-                        {isExpanded ? (
-                            <>
-                                <img src={item.imageUrl} alt="" aria-hidden className="absolute inset-0 size-full scale-110 object-cover opacity-50 blur-2xl" />
-                                <img src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" onLoad={rememberRatio(item.id)} />
-                            </>
-                        ) : item.mediaType === "video" ? (
-                            <ShowcaseVideo src={item.imageUrl} active={isActive} className="size-full object-cover" />
-                        ) : (
-                            <img src={item.imageUrl} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={rememberRatio(item.id)} />
-                        )}
-                        {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-20 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
-                        {isActive ? (
-                            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/70 via-black/20 to-transparent px-3 pb-2.5 pt-8">
-                                <div className="line-clamp-1 text-[11px] font-medium text-white">{item.title || "未命名作品"}</div>
-                            </div>
-                        ) : null}
-                    </button>
-                );
-            })}
-            {/* 舞台底部：页码 + 下一条 */}
-            <div className="absolute inset-x-0 bottom-0 z-30 flex items-center justify-between">
+        <div className="relative w-full">
+            {/* 卡片后面的柔和光晕，避免大面积留白显得空。 */}
+            <div aria-hidden className="pointer-events-none absolute left-1/2 top-1/2 size-[520px] -translate-x-1/2 -translate-y-[55%] rounded-full bg-subtle opacity-80 blur-3xl" />
+            <div className="relative mx-auto w-full max-w-[520px]">
+            <div
+                className="relative h-[540px] w-full select-none"
+                onMouseEnter={() => setHovering(true)}
+                onMouseLeave={() => {
+                    setHovering(false);
+                    setExpandedId(null);
+                }}
+            >
+                {visible.map((item, index) => {
+                    let rel = index - safeActive;
+                    if (rel > visible.length / 2) rel -= visible.length;
+                    if (rel < -visible.length / 2) rel += visible.length;
+                    const abs = Math.abs(rel);
+                    if (abs > 1) return null;
+                    const isActive = rel === 0;
+                    const isExpanded = isActive && expandedId === item.id;
+                    const width = isExpanded ? expandedWidth : baseWidth;
+                    const height = isExpanded ? expandedHeight : baseHeight;
+                    return (
+                        <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => (isActive ? onOpen(item) : setActive(index))}
+                            onMouseEnter={() => {
+                                if (isActive) setExpandedId(item.id);
+                            }}
+                            onMouseLeave={() => {
+                                if (isActive) setExpandedId(null);
+                            }}
+                            aria-label={isActive ? `查看作品：${item.title}` : `切换到作品：${item.title}`}
+                            className={cn(
+                                "absolute left-1/2 top-1/2 overflow-hidden rounded-2xl border bg-surface shadow-[0_18px_50px_-20px_rgba(0,0,0,0.35)] transition-[opacity,box-shadow,border-color]",
+                                isActive ? "border-line-strong" : "border-line opacity-80 hover:opacity-100",
+                            )}
+                            style={{
+                                width,
+                                height,
+                                zIndex: 20 - abs,
+                                transform: `translate(-50%, -50%) translateY(${rel * 100}px) scale(${isActive ? 1 : 0.82}) rotateX(${rel * -4}deg)`,
+                                transition: "width 550ms cubic-bezier(.22,.61,.36,1), height 550ms cubic-bezier(.22,.61,.36,1), transform 650ms cubic-bezier(.22,.61,.36,1), opacity 400ms",
+                            }}
+                        >
+                            {isExpanded ? (
+                                <>
+                                    <img src={item.imageUrl} alt="" aria-hidden className="absolute inset-0 size-full scale-110 object-cover opacity-50 blur-2xl" />
+                                    <img src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" onLoad={rememberRatio(item.id)} />
+                                </>
+                            ) : item.mediaType === "video" ? (
+                                <ShowcaseVideo src={item.imageUrl} active={isActive} className="size-full object-cover" />
+                            ) : (
+                                <img src={item.imageUrl} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={rememberRatio(item.id)} />
+                            )}
+                            {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-20 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
+                            {isActive ? (
+                                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/70 via-black/20 to-transparent px-3 pb-2.5 pt-8">
+                                    <div className="line-clamp-1 text-[11px] font-medium text-white">{item.title || "未命名作品"}</div>
+                                </div>
+                            ) : null}
+                        </button>
+                    );
+                })}
+            </div>
+            <div className="mt-5 flex items-center justify-between">
                 <div className="text-[10px] uppercase tracking-[0.24em] text-fg-faint">
                     {String(safeActive + 1).padStart(2, "0")} / {String(visible.length).padStart(2, "0")}
                 </div>
-                <button type="button" onClick={next} aria-label="下一个作品" className="flex size-11 items-center justify-center rounded-full border border-line bg-surface text-fg-muted shadow-sm transition hover:bg-surface-hover hover:text-fg">
+                <button type="button" onClick={next} aria-label="下一个作品" className="flex size-10 items-center justify-center rounded-full border border-line bg-surface text-fg-muted shadow-sm transition hover:bg-surface-hover hover:text-fg">
                     <span className="text-sm">›</span>
                 </button>
+            </div>
             </div>
         </div>
     );
