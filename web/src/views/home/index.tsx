@@ -146,6 +146,7 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
     const [hovering, setHovering] = useState(false);
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [ratios, setRatios] = useState<Record<string, number>>({});
+    const stageRef = useRef<HTMLDivElement>(null);
     const safeActive = visible.length ? active % visible.length : 0;
     const current = visible[safeActive];
 
@@ -155,6 +156,22 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
         return () => window.clearInterval(timer);
     }, [visible.length, hovering]);
 
+    // 鼠标停在轮播区时，滚轮上下切换作品（阻止页面滚动，节流避免一次滚动跳好几张）。
+    useEffect(() => {
+        const element = stageRef.current;
+        if (!element) return;
+        let lastSwitch = 0;
+        const onWheel = (event: WheelEvent) => {
+            if (visible.length < 2 || Math.abs(event.deltaY) < 8) return;
+            event.preventDefault();
+            const now = Date.now();
+            if (now - lastSwitch < 320) return;
+            lastSwitch = now;
+            setActive((value) => (value + (event.deltaY > 0 ? 1 : visible.length - 1)) % visible.length);
+        };
+        element.addEventListener("wheel", onWheel, { passive: false });
+        return () => element.removeEventListener("wheel", onWheel);
+    }, [visible.length]);
     const rememberRatio = (id: string) => (event: React.SyntheticEvent<HTMLImageElement>) => {
         const image = event.currentTarget;
         if (!image.naturalWidth || !image.naturalHeight) return;
@@ -177,6 +194,7 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
             <div aria-hidden className="pointer-events-none absolute left-1/2 top-1/2 size-[520px] -translate-x-1/2 -translate-y-[55%] rounded-full bg-subtle opacity-80 blur-3xl" />
             <div className="relative mx-auto w-full max-w-[520px]">
             <div
+                ref={stageRef}
                 className="relative h-[540px] w-full select-none"
                 onMouseEnter={() => setHovering(true)}
                 onMouseLeave={() => {
@@ -239,8 +257,11 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
                 })}
             </div>
             <div className="mt-5 flex items-center justify-between">
-                <div className="text-[10px] uppercase tracking-[0.24em] text-fg-faint">
-                    {String(safeActive + 1).padStart(2, "0")} / {String(visible.length).padStart(2, "0")}
+                <div className="flex items-center gap-3 text-[10px] uppercase tracking-[0.24em] text-fg-faint">
+                    <span>
+                        {String(safeActive + 1).padStart(2, "0")} / {String(visible.length).padStart(2, "0")}
+                    </span>
+                    <span className="hidden text-fg-faint/70 sm:inline">滚轮切换</span>
                 </div>
                 <button type="button" onClick={next} aria-label="下一个作品" className="flex size-10 items-center justify-center rounded-full border border-line bg-surface text-fg-muted shadow-sm transition hover:bg-surface-hover hover:text-fg">
                     <span className="text-sm">›</span>
