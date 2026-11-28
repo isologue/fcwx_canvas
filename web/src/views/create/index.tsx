@@ -1805,8 +1805,34 @@ export default function QuickCreatePage() {
                 placeholder={isImageMode ? "描述你想要的画面…" : mode === "video" ? "描述你想要的视频画面…" : mode === "audio" ? "描述你想生成的音频内容…" : "描述你想要的 PPT / PSD 内容…"}
                 anchorX={promptAnchorX}
             />
-            <div className="flex min-w-0 flex-1 flex-col">
-                <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            <div className="relative flex min-w-0 flex-1 flex-col">
+                {/* 新建会话入口：原来只在「记录」侧栏里，改成主区域一直可见的浮动胶囊。 */}
+                <button
+                    type="button"
+                    onClick={() => {
+                        reset();
+                        scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    aria-label="新建会话"
+                    className="group absolute left-3 top-3 z-40 hidden items-center gap-2 rounded-full border border-line bg-surface/95 py-1 pl-1 pr-3 shadow-sm backdrop-blur transition hover:-translate-y-0.5 hover:border-line-strong hover:bg-surface-hover hover:shadow md:inline-flex"
+                >
+                    <span className="flex size-6 items-center justify-center rounded-full bg-accent-solid">
+                        <Plus className="size-3.5 text-accent-solid-fg" />
+                    </span>
+                    <span className="text-xs font-medium text-fg">新建会话</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => {
+                        reset();
+                        scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    aria-label="新建会话"
+                    className="absolute right-2 top-2 z-[70] flex size-8 items-center justify-center rounded-full border border-line bg-surface shadow-sm md:hidden"
+                >
+                    <Plus className={`size-4 ${TEXT_MUTED}`} />
+                </button>
+                <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-14">
                     <div className="mx-auto flex min-h-full max-w-5xl flex-col justify-end">
                         {mode === "video" ? (
                             videos.length ? (
@@ -2307,7 +2333,7 @@ function SessionPanel({
                                     </button>
                                 </Tooltip>
                             ) : null}
-                            <Tooltip title="新建">
+                            <Tooltip title="新建会话">
                                 <button type="button" onClick={onNew} className="rounded-md p-1.5 transition hover:bg-surface-hover" aria-label="新建">
                                     <Plus className={`size-4 ${TEXT_MUTED}`} />
                                 </button>
