@@ -48,6 +48,9 @@ func Migrate(db *gorm.DB) error {
 	if err := db.AutoMigrate(model.NewModels()...); err != nil {
 		return fmt.Errorf("建表失败: %w", err)
 	}
+	if err := ensureChannelCredentials(db); err != nil {
+		return err
+	}
 	if err := ensureTransactionTypeConstraint(db); err != nil {
 		return err
 	}
@@ -93,4 +96,59 @@ func ensureTimestampDefaults(db *gorm.DB) error {
 		return err
 	}
 	return db.Exec(`UPDATE credit_transactions SET created_at = NOW() WHERE created_at IS NULL`).Error
+}
+
+// ensureChannelCredentials 把「渠道自带一把密钥」的旧结构迁移成
+// 「渠道（共享 Base URL）→ 密钥（每把密钥一个协议）→ 模型」。
+//
+// 项目未上线，这里直接按新结构重建，不做旧字段兼容：每个旧渠道生成一把
+// 「默认密钥」继承原来的密钥与协议配置，模型平移到这把密钥下，随后删掉旧列。
+// 通过 information_schema 判断是否已经迁移，重复启动安全。
+func ensureChannelCredentials(db *gorm.DB) error {
+	var hasLegacy bool
+	if err := db.Raw(`SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_name = 'channels' AND column_name = 'api_format'
+	)`).Scan(&hasLegacy).Error; err != nil {
+		return fmt.Errorf("检查渠道结构失败: %w", err)
+	}
+	if hasLegacy {
+		if err := db.Exec(`
+			INSERT INTO channel_credentials
+				(id, channel_id, name, api_key_cipher, api_format, api_format_mode,
+				 image_response_format, reference_image_request_format, enabled, sort_order, created_at, updated_at)
+			SELECT 'cred-' || c.id, c.id, '默认密钥', c.api_key_cipher, c.api_format, c.api_format_mode,
+			       c.image_response_format, c.reference_image_request_format, TRUE, 0, NOW(), NOW()
+			FROM channels c
+			WHERE NOT EXISTS (SELECT 1 FROM channel_credentials cc WHERE cc.channel_id = c.id)
+		`).Error; err != nil {
+			return fmt.Errorf("迁移渠道密钥失败: %w", err)
+		}
+		if err := db.Exec(`
+			UPDATE channel_models cm
+			SET credential_id = cc.id
+			FROM channel_credentials cc
+			WHERE cc.channel_id = cm.channel_id AND cm.credential_id IS NULL
+		`).Error; err != nil {
+			return fmt.Errorf("迁移渠道模型归属失败: %w", err)
+		}
+		for _, statement := range []string{
+			`ALTER TABLE channel_models DROP COLUMN IF EXISTS channel_id`,
+			`ALTER TABLE channels DROP COLUMN IF EXISTS api_key_cipher`,
+			`ALTER TABLE channels DROP COLUMN IF EXISTS api_format`,
+			`ALTER TABLE channels DROP COLUMN IF EXISTS api_format_mode`,
+			`ALTER TABLE channels DROP COLUMN IF EXISTS image_response_format`,
+			`ALTER TABLE channels DROP COLUMN IF EXISTS reference_image_request_format`,
+		} {
+			if err := db.Exec(statement).Error; err != nil {
+				return fmt.Errorf("清理旧渠道字段失败: %w", err)
+			}
+		}
+		log.Printf("已把渠道密钥迁移到 channel_credentials")
+	}
+	// 迁移完成后模型必须归属某把密钥，这里补上非空约束。
+	if err := db.Exec(`ALTER TABLE channel_models ALTER COLUMN credential_id SET NOT NULL`).Error; err != nil {
+		return fmt.Errorf("设置模型归属约束失败: %w", err)
+	}
+	return nil
 }

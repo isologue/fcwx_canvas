@@ -56,12 +56,19 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		return
 	}
 
-	// 前端用 ?channel= 指明渠道，服务端据此取真实密钥；同时兼容 X-Canvas-Channel 头。
-	// 两者都不传说明请求不带渠道，无法托管密钥，也无法计费。
+	// 前端用 ?credential= 指明使用哪把密钥（渠道下的接入点），服务端据此取真实密钥/协议；
+	// 同时兼容 X-Canvas-Credential 头。都不传说明请求不带托管密钥，也无法计费。
 	userModelID := strings.TrimSpace(c.Query("um"))
-	channelID := strings.TrimSpace(c.Query("channel"))
-	if channelID == "" {
-		channelID = strings.TrimSpace(c.GetHeader("X-Canvas-Channel"))
+	credentialID := strings.TrimSpace(c.Query("credential"))
+	if credentialID == "" {
+		// 兼容旧前端缓存的 channel= 参数：迁移后它的值就是密钥 ID。
+		credentialID = strings.TrimSpace(c.Query("channel"))
+	}
+	if credentialID == "" {
+		credentialID = strings.TrimSpace(c.GetHeader("X-Canvas-Credential"))
+	}
+	if credentialID == "" {
+		credentialID = strings.TrimSpace(c.GetHeader("X-Canvas-Channel"))
 	}
 
 	var body io.Reader
@@ -86,7 +93,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	}
 
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
-	charge, err := h.chargeBeforeGenerate(session, channelID, modelName, userModelID, extractSeconds(rawBody))
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, extractSeconds(rawBody))
 	if err == nil && charge.Cost > 0 && !charge.Skipped {
 		h.trackPendingCharge(c.GetHeader("X-Canvas-Request-Id"), session.ID, charge.Cost)
 	}
@@ -101,7 +108,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	}
 
 	result, err := h.service.Do(service.ProxyRequest{
-		ChannelID:   channelID,
+		CredentialID: credentialID,
 		TargetURL:   targetURL,
 		Method:      c.Request.Method,
 		Header:      c.Request.Header,
@@ -116,6 +123,8 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 			response.Abort(c, 403, 403, err.Error())
 		case errors.Is(err, service.ErrChannelNotFound):
 			response.Abort(c, 400, 400, "渠道不存在或已停用")
+		case errors.Is(err, service.ErrCredentialNotFound):
+			response.Abort(c, 400, 400, "密钥不存在或已停用")
 		default:
 			response.Abort(c, 502, 502, err.Error())
 		}
@@ -247,7 +256,7 @@ func extractModelName(raw []byte) string {
 }
 
 // chargeBeforeGenerate 按模型单价扣点。管理员与免费模型不扣。
-func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, channelID, modelName, userModelID string, seconds int64) (service.ChargeResult, error) {
+func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64) (service.ChargeResult, error) {
 	/*
 	 * 只有「创建生成任务」的请求才扣点：轮询任务状态（GET，无 body）也走这个代理，
 	 * 之前按 um 分支直接扣了，导致生成一张图会被扣两次。
@@ -266,12 +275,12 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, channelID, mo
 		if session.Role == "admin" {
 			return service.ChargeResult{Cost: cost, Skipped: true}, nil
 		}
-		return h.credits.Charge(session.ID, channelID, userModelID, cost, modelName)
+		return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName)
 	}
-	if modelName == "" || channelID == "" {
+	if modelName == "" || credentialID == "" {
 		return service.ChargeResult{Skipped: true}, nil
 	}
-	cost, err := h.credits.ModelCost(channelID, modelName)
+	cost, err := h.credits.ModelCost(credentialID, modelName)
 	if err != nil {
 		// 模型不在库里（例如临时模型名）不阻断调用，也不扣点。
 		return service.ChargeResult{Skipped: true}, nil
@@ -279,7 +288,7 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, channelID, mo
 	if session.Role == "admin" {
 		return service.ChargeResult{Cost: cost, Skipped: true}, nil
 	}
-	return h.credits.Charge(session.ID, channelID, modelName, cost, modelName)
+	return h.credits.Charge(session.ID, credentialID, modelName, cost, modelName)
 }
 
 // extractSeconds 从请求体里取时长，供按秒计费用；取不到按 1 秒算。

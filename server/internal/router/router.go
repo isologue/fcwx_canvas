@@ -187,7 +187,9 @@ func Register(router *gin.Engine, deps Deps) {
 	admin.GET("/channels", channelHandler.AdminList)
 		admin.POST("/channels", channelHandler.Save)
 		admin.DELETE("/channels/:id", channelHandler.Delete)
-		admin.POST("/channels/:id/models/fetch", channelHandler.FetchModels)
+		admin.POST("/channels/credentials", channelHandler.SaveCredential)
+	admin.DELETE("/channels/credentials/:id", channelHandler.DeleteCredential)
+	admin.POST("/channels/credentials/:id/models/fetch", channelHandler.FetchModels)
 	admin.POST("/channels/models", channelHandler.SaveModel)
 		admin.DELETE("/channels/models/:id", channelHandler.DeleteModel)
 

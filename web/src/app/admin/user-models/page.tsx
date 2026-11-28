@@ -48,7 +48,8 @@ type ChannelModelRaw = {
     enabled: boolean;
 };
 
-type ChannelRaw = { id: string; name: string; enabled: boolean; models: ChannelModelRaw[] };
+type CredentialRaw = { id: string; name: string; enabled: boolean; apiFormat: string; models: ChannelModelRaw[] };
+type ChannelRaw = { id: string; name: string; enabled: boolean; credentials: CredentialRaw[] };
 
 const isDraft = (item: { id: string }) => item.id.startsWith("draft-");
 
@@ -76,14 +77,16 @@ export default function AdminUserModelsPage() {
                 const channels = (channelPayload.data?.channels || []) as ChannelRaw[];
                 setChannelModels(
                     channels.flatMap((channel) =>
-                        (channel.models || []).map((model) => ({
-                            id: model.id,
-                            channelId: channel.id,
-                            channelName: channel.name,
-                            modelName: model.modelName,
-                            capabilities: model.capabilities || [],
-                            enabled: channel.enabled && model.enabled,
-                        })),
+                        (channel.credentials || []).flatMap((credential) =>
+                            (credential.models || []).map((model) => ({
+                                id: model.id,
+                                channelId: credential.id,
+                                channelName: `${channel.name} / ${credential.name}`,
+                                modelName: model.modelName,
+                                capabilities: model.capabilities || [],
+                                enabled: channel.enabled && credential.enabled && model.enabled,
+                            })),
+                        ),
                     ),
                 );
             }

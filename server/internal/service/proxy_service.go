@@ -49,7 +49,8 @@ func NewProxyService(channels *ChannelService) *ProxyService {
 
 // ProxyRequest 描述一次转发。
 type ProxyRequest struct {
-	ChannelID string
+	// CredentialID 是渠道下的某把密钥（接入点），服务端据此注入真实密钥与协议。
+	CredentialID string
 	TargetURL string
 	Method    string
 	Header    http.Header
@@ -80,14 +81,14 @@ func (s *ProxyService) Do(req ProxyRequest) (*ProxyResponse, error) {
 		apiKey      string
 		apiFormat   string
 	)
-	if req.ChannelID != "" {
-		channel, plain, err := s.channels.ResolveKey(req.ChannelID)
+	if req.CredentialID != "" {
+		channel, credential, plain, err := s.channels.ResolveKey(req.CredentialID)
 		if err != nil {
 			return nil, err
 		}
 		channelBase = channel.BaseURL
 		apiKey = plain
-		apiFormat = channel.APIFormat
+		apiFormat = credential.APIFormat
 	}
 
 	// 普通用户只能访问渠道自身 baseUrl 之下的地址，防止把服务器当成任意请求跳板。

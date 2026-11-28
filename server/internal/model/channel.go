@@ -11,30 +11,46 @@ const (
 	CapabilityFile  = "file"
 )
 
-// Channel 是管理员配置的上游渠道，API Key 以 AES-GCM 加密存储，永不下发前端。
+// Channel 是同一上游地址下的渠道，具体密钥与协议放在 ChannelCredential。
+// 一个渠道对应一个 Base URL，下面可以挂多把密钥（每把密钥可以拉不同的模型）。
 type Channel struct {
-	ID           string    `gorm:"column:id;primaryKey;type:text" json:"id"`
-	Name         string    `gorm:"column:name;type:text;not null" json:"name"`
-	BaseURL      string    `gorm:"column:base_url;type:text;not null;default:''" json:"baseUrl"`
-	APIKeyCipher string    `gorm:"column:api_key_cipher;type:text;not null;default:''" json:"-"`
-	APIFormat    string    `gorm:"column:api_format;type:text;not null;default:'openai'" json:"apiFormat"`
-	APIFormatMode string   `gorm:"column:api_format_mode;type:text;not null;default:'auto'" json:"apiFormatMode"`
-	ImageResponseFormat string `gorm:"column:image_response_format;type:text;not null;default:'url'" json:"imageResponseFormat"`
-	ReferenceImageRequestFormat string `gorm:"column:reference_image_request_format;type:text;not null;default:'url'" json:"referenceImageRequestFormat"`
-	Enabled      bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
-	SortOrder    int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
-	CreatedAt    time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
-	UpdatedAt    time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
+	ID        string    `gorm:"column:id;primaryKey;type:text" json:"id"`
+	Name      string    `gorm:"column:name;type:text;not null" json:"name"`
+	BaseURL   string    `gorm:"column:base_url;type:text;not null;default:''" json:"baseUrl"`
+	Enabled   bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
+	SortOrder int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
+	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	UpdatedAt time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }
 
 func (Channel) TableName() string { return "channels" }
 
-// ChannelModel 是渠道下的具体模型，capacity 决定用户界面把它归到哪类能力。
+// ChannelCredential 是渠道下的一把密钥（接入点）：同一渠道共享 Base URL，
+// 每把密钥可以单独配置协议，并拉取/维护自己的模型列表。
+// API Key 以 AES-GCM 加密存储，永不下发前端。
+type ChannelCredential struct {
+	ID                          string    `gorm:"column:id;primaryKey;type:text" json:"id"`
+	ChannelID                   string    `gorm:"column:channel_id;type:text;not null;index" json:"channelId"`
+	Name                        string    `gorm:"column:name;type:text;not null" json:"name"`
+	APIKeyCipher                string    `gorm:"column:api_key_cipher;type:text;not null;default:''" json:"-"`
+	APIFormat                   string    `gorm:"column:api_format;type:text;not null;default:'openai'" json:"apiFormat"`
+	APIFormatMode               string    `gorm:"column:api_format_mode;type:text;not null;default:'auto'" json:"apiFormatMode"`
+	ImageResponseFormat         string    `gorm:"column:image_response_format;type:text;not null;default:'url'" json:"imageResponseFormat"`
+	ReferenceImageRequestFormat string    `gorm:"column:reference_image_request_format;type:text;not null;default:'url'" json:"referenceImageRequestFormat"`
+	Enabled                     bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
+	SortOrder                   int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
+	CreatedAt                   time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	UpdatedAt                   time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
+}
+
+func (ChannelCredential) TableName() string { return "channel_credentials" }
+
+// ChannelModel 是某把密钥下的具体模型，capabilities 决定用户界面把它归到哪类能力。
 type ChannelModel struct {
-	ID          string `gorm:"column:id;primaryKey;type:text" json:"id"`
-	ChannelID   string `gorm:"column:channel_id;type:text;not null;index" json:"channelId"`
-	ModelName   string `gorm:"column:model_name;type:text;not null" json:"modelName"`
-	DisplayName string `gorm:"column:display_name;type:text;not null;default:''" json:"displayName"`
+	ID           string   `gorm:"column:id;primaryKey;type:text" json:"id"`
+	CredentialID string   `gorm:"column:credential_id;type:text;index" json:"credentialId"`
+	ModelName    string   `gorm:"column:model_name;type:text;not null" json:"modelName"`
+	DisplayName  string   `gorm:"column:display_name;type:text;not null;default:''" json:"displayName"`
 	// Capabilities 是这个模型支持的能力，一个模型可以同时用于多种生成。
 	Capabilities []string `gorm:"column:capabilities;type:jsonb;not null;default:'[]';serializer:json" json:"capabilities"`
 	// CreditCost 是该模型每次调用的点数消耗，0 表示免费。

@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	ErrChannelNotFound = errors.New("渠道不存在")
-	ErrModelNotFound   = errors.New("模型不存在")
+	ErrChannelNotFound    = errors.New("渠道不存在")
+	ErrCredentialNotFound = errors.New("密钥不存在")
+	ErrModelNotFound      = errors.New("模型不存在")
 )
 
 type ChannelService struct {
@@ -27,26 +28,35 @@ func NewChannelService(db *gorm.DB, cipher *crypto.Cipher) *ChannelService {
 	return &ChannelService{db: db, cipher: cipher}
 }
 
-// ChannelView 是下发前端的渠道结构，绝不包含 apiKey。
+// ChannelView 是下发前端的渠道结构：一个渠道共享 Base URL，下面挂多把密钥。
 type ChannelView struct {
-	ID                          string       `json:"id"`
-	Name                        string       `json:"name"`
-	BaseURL                     string       `json:"baseUrl"`
-	APIFormat                   string       `json:"apiFormat"`
-	APIFormatMode               string       `json:"apiFormatMode"`
-	ImageResponseFormat         string       `json:"imageResponseFormat"`
-	ReferenceImageRequestFormat string       `json:"referenceImageRequestFormat"`
-	Enabled                     bool         `json:"enabled"`
-	SortOrder                   int          `json:"sortOrder"`
-	// HasAPIKey 只暴露"是否已配置"，前端无法据此还原密钥。
-	HasAPIKey bool           `json:"hasApiKey"`
-	Models    []ModelView    `json:"models"`
+	ID        string           `json:"id"`
+	Name      string           `json:"name"`
+	BaseURL   string           `json:"baseUrl"`
+	Enabled   bool             `json:"enabled"`
+	SortOrder int              `json:"sortOrder"`
+	Credentials []CredentialView `json:"credentials"`
+}
+
+// CredentialView 是一把密钥（接入点），协议与模型都挂在它下面，绝不下发 apiKey。
+type CredentialView struct {
+	ID                          string      `json:"id"`
+	ChannelID                   string      `json:"channelId"`
+	Name                        string      `json:"name"`
+	APIFormat                   string      `json:"apiFormat"`
+	APIFormatMode               string      `json:"apiFormatMode"`
+	ImageResponseFormat         string      `json:"imageResponseFormat"`
+	ReferenceImageRequestFormat string      `json:"referenceImageRequestFormat"`
+	Enabled                     bool        `json:"enabled"`
+	SortOrder                   int         `json:"sortOrder"`
+	HasAPIKey                   bool        `json:"hasApiKey"`
+	Models                      []ModelView `json:"models"`
 }
 
 // ModelView 是用户可选的模型，只暴露名称、能力与点数。
 type ModelView struct {
 	ID           string   `json:"id"`
-	ChannelID    string   `json:"channelId"`
+	CredentialID string   `json:"credentialId"`
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
@@ -55,13 +65,13 @@ type ModelView struct {
 	SortOrder    int      `json:"sortOrder"`
 }
 
-// ListForUser 返回用户可见的模型清单：只含启用渠道下的启用模型。
+// ListForUser 返回用户可见的模型清单：只含启用渠道、启用密钥下的启用模型。
 func (s *ChannelService) ListForUser() ([]ChannelView, error) {
 	var channels []model.Channel
 	if err := s.db.Where("enabled = ?", true).Order("sort_order ASC, created_at ASC").Find(&channels).Error; err != nil {
 		return nil, err
 	}
-	return s.attachModels(channels, true)
+	return s.attachCredentials(channels, true)
 }
 
 // ListForAdmin 返回全部渠道（含停用），供管理后台维护。
@@ -70,39 +80,72 @@ func (s *ChannelService) ListForAdmin() ([]ChannelView, error) {
 	if err := s.db.Order("sort_order ASC, created_at ASC").Find(&channels).Error; err != nil {
 		return nil, err
 	}
-	return s.attachModels(channels, false)
+	return s.attachCredentials(channels, false)
 }
 
-func (s *ChannelService) attachModels(channels []model.Channel, onlyEnabled bool) ([]ChannelView, error) {
+func (s *ChannelService) attachCredentials(channels []model.Channel, onlyEnabled bool) ([]ChannelView, error) {
 	if len(channels) == 0 {
 		return []ChannelView{}, nil
 	}
-
-	ids := make([]string, 0, len(channels))
+	channelIDs := make([]string, 0, len(channels))
 	for _, ch := range channels {
-		ids = append(ids, ch.ID)
+		channelIDs = append(channelIDs, ch.ID)
 	}
 
-	query := s.db.Where("channel_id IN ?", ids)
+	credentialQuery := s.db.Where("channel_id IN ?", channelIDs)
 	if onlyEnabled {
-		query = query.Where("enabled = ?", true)
+		credentialQuery = credentialQuery.Where("enabled = ?", true)
 	}
-	var models []model.ChannelModel
-	if err := query.Order("sort_order ASC, created_at ASC").Find(&models).Error; err != nil {
+	var credentials []model.ChannelCredential
+	if err := credentialQuery.Order("sort_order ASC, created_at ASC").Find(&credentials).Error; err != nil {
 		return nil, err
 	}
 
-	byChannel := map[string][]ModelView{}
-	for _, m := range models {
-		byChannel[m.ChannelID] = append(byChannel[m.ChannelID], ModelView{
-			ID:          m.ID,
-			ChannelID:   m.ChannelID,
-			ModelName:   m.ModelName,
-			DisplayName: m.DisplayName,
-			Capabilities: m.Capabilities,
-			CreditCost:  m.CreditCost,
-			Enabled:     m.Enabled,
-			SortOrder:   m.SortOrder,
+	credentialIDs := make([]string, 0, len(credentials))
+	for _, item := range credentials {
+		credentialIDs = append(credentialIDs, item.ID)
+	}
+	modelQuery := s.db.Where("credential_id IN ?", credentialIDs)
+	if onlyEnabled {
+		modelQuery = modelQuery.Where("enabled = ?", true)
+	}
+	var models []model.ChannelModel
+	if len(credentialIDs) > 0 {
+		if err := modelQuery.Order("sort_order ASC, created_at ASC").Find(&models).Error; err != nil {
+			return nil, err
+		}
+	}
+	byCredential := map[string][]ModelView{}
+	for _, item := range models {
+		byCredential[item.CredentialID] = append(byCredential[item.CredentialID], ModelView{
+			ID:           item.ID,
+			CredentialID: item.CredentialID,
+			ModelName:    item.ModelName,
+			DisplayName:  item.DisplayName,
+			Capabilities: item.Capabilities,
+			CreditCost:   item.CreditCost,
+			Enabled:      item.Enabled,
+			SortOrder:    item.SortOrder,
+		})
+	}
+	byChannel := map[string][]CredentialView{}
+	for _, item := range credentials {
+		items := byCredential[item.ID]
+		if items == nil {
+			items = []ModelView{}
+		}
+		byChannel[item.ChannelID] = append(byChannel[item.ChannelID], CredentialView{
+			ID:                          item.ID,
+			ChannelID:                   item.ChannelID,
+			Name:                        item.Name,
+			APIFormat:                   item.APIFormat,
+			APIFormatMode:               item.APIFormatMode,
+			ImageResponseFormat:         item.ImageResponseFormat,
+			ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(item.ReferenceImageRequestFormat),
+			Enabled:                     item.Enabled,
+			SortOrder:                   item.SortOrder,
+			HasAPIKey:                   item.APIKeyCipher != "",
+			Models:                      items,
 		})
 	}
 
@@ -110,37 +153,27 @@ func (s *ChannelService) attachModels(channels []model.Channel, onlyEnabled bool
 	for _, ch := range channels {
 		items := byChannel[ch.ID]
 		if items == nil {
-			items = []ModelView{}
+			items = []CredentialView{}
 		}
 		views = append(views, ChannelView{
-			ID:                          ch.ID,
-			Name:                        ch.Name,
-			BaseURL:                     ch.BaseURL,
-			APIFormat:                   ch.APIFormat,
-			APIFormatMode:               ch.APIFormatMode,
-			ImageResponseFormat:         ch.ImageResponseFormat,
-			ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(ch.ReferenceImageRequestFormat),
-			Enabled:                     ch.Enabled,
-			SortOrder:                   ch.SortOrder,
-			HasAPIKey:                   ch.APIKeyCipher != "",
-			Models:                      items,
+			ID:          ch.ID,
+			Name:        ch.Name,
+			BaseURL:     ch.BaseURL,
+			Enabled:     ch.Enabled,
+			SortOrder:   ch.SortOrder,
+			Credentials: items,
 		})
 	}
 	return views, nil
 }
 
-// ChannelInput 是管理后台提交的渠道结构，APIKey 为空表示保持原值不变。
+// ChannelInput 是管理后台提交的渠道结构（只含地址与分组信息）。
 type ChannelInput struct {
-	ID                          string `json:"id"`
-	Name                        string `json:"name"`
-	BaseURL                     string `json:"baseUrl"`
-	APIKey                      string `json:"apiKey"`
-	APIFormat                   string `json:"apiFormat"`
-	APIFormatMode               string `json:"apiFormatMode"`
-	ImageResponseFormat         string `json:"imageResponseFormat"`
-	ReferenceImageRequestFormat string `json:"referenceImageRequestFormat"`
-	Enabled                     *bool  `json:"enabled"`
-	SortOrder                   int    `json:"sortOrder"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	BaseURL   string `json:"baseUrl"`
+	Enabled   *bool  `json:"enabled"`
+	SortOrder int    `json:"sortOrder"`
 }
 
 func (s *ChannelService) Save(input ChannelInput) (ChannelView, error) {
@@ -148,7 +181,8 @@ func (s *ChannelService) Save(input ChannelInput) (ChannelView, error) {
 	if name == "" {
 		return ChannelView{}, errors.New("渠道名称不能为空")
 	}
-	if strings.TrimSpace(input.BaseURL) == "" {
+	baseURL := strings.TrimRight(strings.TrimSpace(input.BaseURL), "/")
+	if baseURL == "" {
 		return ChannelView{}, errors.New("Base URL 不能为空")
 	}
 
@@ -156,54 +190,19 @@ func (s *ChannelService) Save(input ChannelInput) (ChannelView, error) {
 	if id == "" {
 		id = newID()
 	}
-
-	var existing model.Channel
-	found := s.db.Where("id = ?", id).First(&existing).Error == nil
-
 	enabled := true
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
 
-	row := model.Channel{
-		ID:                          id,
-		Name:                        name,
-		BaseURL:                     strings.TrimRight(strings.TrimSpace(input.BaseURL), "/"),
-		APIFormat:                   defaultString(input.APIFormat, "openai"),
-		APIFormatMode:               defaultString(input.APIFormatMode, "auto"),
-		ImageResponseFormat:         defaultString(input.ImageResponseFormat, "url"),
-		ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(input.ReferenceImageRequestFormat),
-		Enabled:                     enabled,
-		SortOrder:                   input.SortOrder,
-	}
-
-	// 只有显式传入新密钥时才覆盖，留空表示沿用已保存的密文。
-	if strings.TrimSpace(input.APIKey) != "" {
-		cipherText, err := s.cipher.Encrypt(strings.TrimSpace(input.APIKey))
-		if err != nil {
-			return ChannelView{}, err
-		}
-		row.APIKeyCipher = cipherText
-	} else if found {
-		row.APIKeyCipher = existing.APIKeyCipher
-	}
-
-	/*
-	 * 不用 Create + OnConflict：GORM 插入时会把 bool 零值（false）当成「未设置」，
-	 * 转而套用 tag 里的 default:true，导致停用状态存不进去。
-	 * 这里按 id 判断走显式 Update / Create，所有列都由传入值决定。
-	 */
+	var existing model.Channel
+	found := s.db.Where("id = ?", id).First(&existing).Error == nil
 	updates := map[string]any{
-		"name":                           row.Name,
-		"base_url":                       row.BaseURL,
-		"api_key_cipher":                 row.APIKeyCipher,
-		"api_format":                     row.APIFormat,
-		"api_format_mode":                row.APIFormatMode,
-		"image_response_format":          row.ImageResponseFormat,
-		"reference_image_request_format": row.ReferenceImageRequestFormat,
-		"enabled":                        row.Enabled,
-		"sort_order":                     row.SortOrder,
-		"updated_at":                     time.Now(),
+		"name":       name,
+		"base_url":   baseURL,
+		"enabled":    enabled,
+		"sort_order": input.SortOrder,
+		"updated_at": time.Now(),
 	}
 	if found {
 		if err := s.db.Model(&model.Channel{}).Where("id = ?", id).Updates(updates).Error; err != nil {
@@ -216,21 +215,150 @@ func (s *ChannelService) Save(input ChannelInput) (ChannelView, error) {
 			return ChannelView{}, err
 		}
 	}
-
-	return s.viewForChannel(row.ID, false)
+	return s.viewForChannel(id, false)
 }
 
 func (s *ChannelService) Delete(id string) error {
-	if err := s.db.Where("channel_id = ?", id).Delete(&model.ChannelModel{}).Error; err != nil {
-		return err
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var credentials []model.ChannelCredential
+		if err := tx.Where("channel_id = ?", id).Find(&credentials).Error; err != nil {
+			return err
+		}
+		if len(credentials) > 0 {
+			ids := make([]string, 0, len(credentials))
+			for _, item := range credentials {
+				ids = append(ids, item.ID)
+			}
+			if err := tx.Where("credential_id IN ?", ids).Delete(&model.ChannelModel{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("channel_id = ?", id).Delete(&model.ChannelCredential{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", id).Delete(&model.Channel{}).Error
+	})
+}
+
+// CredentialInput 是管理后台提交的密钥结构，APIKey 为空表示保持原值不变。
+type CredentialInput struct {
+	ID                          string `json:"id"`
+	ChannelID                   string `json:"channelId"`
+	Name                        string `json:"name"`
+	APIKey                      string `json:"apiKey"`
+	APIFormat                   string `json:"apiFormat"`
+	APIFormatMode               string `json:"apiFormatMode"`
+	ImageResponseFormat         string `json:"imageResponseFormat"`
+	ReferenceImageRequestFormat string `json:"referenceImageRequestFormat"`
+	Enabled                     *bool  `json:"enabled"`
+	SortOrder                   int    `json:"sortOrder"`
+}
+
+func (s *ChannelService) SaveCredential(input CredentialInput) (CredentialView, error) {
+	channelID := strings.TrimSpace(input.ChannelID)
+	if channelID == "" {
+		return CredentialView{}, errors.New("必须归属某个渠道")
 	}
-	return s.db.Where("id = ?", id).Delete(&model.Channel{}).Error
+	var channel model.Channel
+	if err := s.db.Where("id = ?", channelID).First(&channel).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return CredentialView{}, ErrChannelNotFound
+		}
+		return CredentialView{}, err
+	}
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		name = "默认密钥"
+	}
+
+	id := strings.TrimSpace(input.ID)
+	if id == "" {
+		id = newID()
+	}
+	enabled := true
+	if input.Enabled != nil {
+		enabled = *input.Enabled
+	}
+	row := model.ChannelCredential{
+		ID:                          id,
+		ChannelID:                   channelID,
+		Name:                        name,
+		APIFormat:                   defaultString(input.APIFormat, "openai"),
+		APIFormatMode:               defaultString(input.APIFormatMode, "auto"),
+		ImageResponseFormat:         defaultString(input.ImageResponseFormat, "url"),
+		ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(input.ReferenceImageRequestFormat),
+		Enabled:                     enabled,
+		SortOrder:                   input.SortOrder,
+	}
+
+	var existing model.ChannelCredential
+	found := s.db.Where("id = ?", id).First(&existing).Error == nil
+	if strings.TrimSpace(input.APIKey) != "" {
+		cipherText, err := s.cipher.Encrypt(strings.TrimSpace(input.APIKey))
+		if err != nil {
+			return CredentialView{}, err
+		}
+		row.APIKeyCipher = cipherText
+	} else if found {
+		row.APIKeyCipher = existing.APIKeyCipher
+	}
+
+	updates := map[string]any{
+		"channel_id":                     row.ChannelID,
+		"name":                           row.Name,
+		"api_key_cipher":                 row.APIKeyCipher,
+		"api_format":                     row.APIFormat,
+		"api_format_mode":                row.APIFormatMode,
+		"image_response_format":          row.ImageResponseFormat,
+		"reference_image_request_format": row.ReferenceImageRequestFormat,
+		"enabled":                        row.Enabled,
+		"sort_order":                     row.SortOrder,
+		"updated_at":                     time.Now(),
+	}
+	if found {
+		if err := s.db.Model(&model.ChannelCredential{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return CredentialView{}, err
+		}
+	} else {
+		updates["id"] = id
+		updates["created_at"] = time.Now()
+		if err := s.db.Model(&model.ChannelCredential{}).Create(updates).Error; err != nil {
+			return CredentialView{}, err
+		}
+	}
+
+	modelViews, err := s.modelsForCredential(id, false)
+	if err != nil {
+		return CredentialView{}, err
+	}
+	return CredentialView{
+		ID:                          id,
+		ChannelID:                   row.ChannelID,
+		Name:                        row.Name,
+		APIFormat:                   row.APIFormat,
+		APIFormatMode:               row.APIFormatMode,
+		ImageResponseFormat:         row.ImageResponseFormat,
+		ReferenceImageRequestFormat: row.ReferenceImageRequestFormat,
+		Enabled:                     row.Enabled,
+		SortOrder:                   row.SortOrder,
+		HasAPIKey:                   row.APIKeyCipher != "",
+		Models:                      modelViews,
+	}, nil
+}
+
+func (s *ChannelService) DeleteCredential(id string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("credential_id = ?", id).Delete(&model.ChannelModel{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", id).Delete(&model.ChannelCredential{}).Error
+	})
 }
 
 // ModelInput 是管理后台提交的模型结构。
 type ModelInput struct {
 	ID           string   `json:"id"`
-	ChannelID    string   `json:"channelId"`
+	CredentialID string   `json:"credentialId"`
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
@@ -244,73 +372,72 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	if modelName == "" {
 		return errors.New("模型名称不能为空")
 	}
-	if strings.TrimSpace(input.ChannelID) == "" {
-		return errors.New("必须归属某个渠道")
+	credentialID := strings.TrimSpace(input.CredentialID)
+	if credentialID == "" {
+		return errors.New("必须归属某个密钥")
+	}
+	var credential model.ChannelCredential
+	if err := s.db.Where("id = ?", credentialID).First(&credential).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrCredentialNotFound
+		}
+		return err
 	}
 	capabilities, ok := normalizeCapabilities(input.Capabilities)
 	if !ok {
 		return errors.New("能力类型不合法，至少选择一个")
 	}
-
 	enabled := true
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
-
 	id := strings.TrimSpace(input.ID)
 	if id == "" {
 		id = newID()
 	}
-
 	row := model.ChannelModel{
-		ID:          id,
-		ChannelID:   input.ChannelID,
-		ModelName:   modelName,
-		DisplayName: defaultString(strings.TrimSpace(input.DisplayName), modelName),
+		ID:           id,
+		CredentialID: credentialID,
+		ModelName:    modelName,
+		DisplayName:  defaultString(strings.TrimSpace(input.DisplayName), modelName),
 		Capabilities: capabilities,
-		CreditCost:  input.CreditCost,
-		Enabled:     enabled,
-		SortOrder:   input.SortOrder,
+		CreditCost:   input.CreditCost,
+		Enabled:      enabled,
+		SortOrder:    input.SortOrder,
 	}
-	// 同理，enabled=false 与 credit_cost=0 都要显式写入，避免被默认值覆盖。
-	// capabilities 走的是 map，GORM 不会在这里应用 serializer:json，
-	// 必须自己序列化成字符串，否则 []string 会被驱动当成无法写入的值而丢掉。
 	capabilitiesJSON, err := json.Marshal(row.Capabilities)
 	if err != nil {
 		return err
 	}
+	// 同 SaveCredential：显式写 SQL，避免默认值覆盖 enabled/credit_cost 零值。
 	updates := map[string]any{
-		"channel_id":   row.ChannelID,
-		"model_name":   row.ModelName,
-		"display_name": row.DisplayName,
-		"capabilities": string(capabilitiesJSON),
-		"credit_cost":  row.CreditCost,
-		"enabled":      row.Enabled,
-		"sort_order":   row.SortOrder,
-		"updated_at":   time.Now(),
+		"credential_id": row.CredentialID,
+		"model_name":    row.ModelName,
+		"display_name":  row.DisplayName,
+		"capabilities":  string(capabilitiesJSON),
+		"credit_cost":   row.CreditCost,
+		"enabled":       row.Enabled,
+		"sort_order":    row.SortOrder,
+		"updated_at":    time.Now(),
 	}
 	var existing model.ChannelModel
 	if s.db.Where("id = ?", id).First(&existing).Error == nil {
 		if err := s.db.Model(&model.ChannelModel{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		// 能力可能变了，引用这个模型的用户模型要重算能力并集。
 		return SyncUserModelCapabilitiesForChannelModel(s.db, id)
 	}
 	/*
-	 * 新增走显式 INSERT：
-	 * 1) Create(map) 在 Postgres 下会带 RETURNING 把整行扫回来，jsonb 的 capabilities 被当成
-	 *    []byte 直接塞进 []string，绕过 serializer:json，报 "unsupported Scan ... into type *[]string"；
-	 * 2) Create(&struct) 虽然能带上序列化，但 enabled / credit_cost 有 default 标签，
-	 *    零值会被省略、被数据库默认值覆盖（传 false 也变成 true）。
-	 * 直接写 SQL 两个问题都没有。
+	 * 新增走显式 INSERT：Create(map) 在 Postgres 下会带 RETURNING 把整行扫回来，
+	 * jsonb 的 capabilities 会被当成 []byte 直接塞进 []string，绕过 serializer:json；
+	 * 而有 default 标签的列在 Create(&struct) 时零值会被数据库默认值覆盖。
 	 */
 	now := time.Now()
 	if err := s.db.Exec(
 		`INSERT INTO channel_models
-			(id, channel_id, model_name, display_name, capabilities, credit_cost, enabled, sort_order, created_at, updated_at)
+			(id, credential_id, model_name, display_name, capabilities, credit_cost, enabled, sort_order, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
-		row.ID, row.ChannelID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.CreditCost, row.Enabled, row.SortOrder, now, now,
+		row.ID, row.CredentialID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.CreditCost, row.Enabled, row.SortOrder, now, now,
 	).Error; err != nil {
 		return err
 	}
@@ -326,16 +453,13 @@ func (s *ChannelService) DeleteModel(id string) error {
 		return err
 	}
 	// 删掉一行后把剩下的序号重排成 0..n-1，避免排序出现空洞。
-	if err := s.renumberModels(row.ChannelID); err != nil {
-		return err
-	}
-	return nil
+	return s.renumberModels(row.CredentialID)
 }
 
 // renumberModels 按当前排序重写 sort_order，让序号始终连续。
-func (s *ChannelService) renumberModels(channelID string) error {
+func (s *ChannelService) renumberModels(credentialID string) error {
 	var models []model.ChannelModel
-	if err := s.db.Where("channel_id = ?", channelID).Order("sort_order ASC, created_at ASC").Find(&models).Error; err != nil {
+	if err := s.db.Where("credential_id = ?", credentialID).Order("sort_order ASC, created_at ASC").Find(&models).Error; err != nil {
 		return err
 	}
 	for index, item := range models {
@@ -349,20 +473,33 @@ func (s *ChannelService) renumberModels(channelID string) error {
 	return nil
 }
 
-// ResolveKey 取出渠道的明文密钥，仅供服务端代理调用上游使用。
-func (s *ChannelService) ResolveKey(channelID string) (model.Channel, string, error) {
-	var ch model.Channel
-	if err := s.db.Where("id = ?", channelID).First(&ch).Error; err != nil {
+// ResolveKey 取出某把密钥的渠道与明文，仅供服务端代理调用上游使用。
+func (s *ChannelService) ResolveKey(credentialID string) (model.Channel, model.ChannelCredential, string, error) {
+	var credential model.ChannelCredential
+	if err := s.db.Where("id = ?", credentialID).First(&credential).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ch, "", ErrChannelNotFound
+			return model.Channel{}, credential, "", ErrCredentialNotFound
 		}
-		return ch, "", err
+		return model.Channel{}, credential, "", err
 	}
-	plain, err := s.cipher.Decrypt(ch.APIKeyCipher)
+	if !credential.Enabled {
+		return model.Channel{}, credential, "", ErrCredentialNotFound
+	}
+	var channel model.Channel
+	if err := s.db.Where("id = ?", credential.ChannelID).First(&channel).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return channel, credential, "", ErrChannelNotFound
+		}
+		return channel, credential, "", err
+	}
+	if !channel.Enabled {
+		return channel, credential, "", ErrChannelNotFound
+	}
+	plain, err := s.cipher.Decrypt(credential.APIKeyCipher)
 	if err != nil {
-		return ch, "", err
+		return channel, credential, "", err
 	}
-	return ch, plain, nil
+	return channel, credential, plain, nil
 }
 
 func (s *ChannelService) viewForChannel(id string, onlyEnabled bool) (ChannelView, error) {
@@ -373,11 +510,39 @@ func (s *ChannelService) viewForChannel(id string, onlyEnabled bool) (ChannelVie
 		}
 		return ChannelView{}, err
 	}
-	views, err := s.attachModels([]model.Channel{ch}, onlyEnabled)
+	views, err := s.attachCredentials([]model.Channel{ch}, onlyEnabled)
 	if err != nil {
 		return ChannelView{}, err
 	}
+	if len(views) == 0 {
+		return ChannelView{}, ErrChannelNotFound
+	}
 	return views[0], nil
+}
+
+func (s *ChannelService) modelsForCredential(credentialID string, onlyEnabled bool) ([]ModelView, error) {
+	query := s.db.Where("credential_id = ?", credentialID)
+	if onlyEnabled {
+		query = query.Where("enabled = ?", true)
+	}
+	var models []model.ChannelModel
+	if err := query.Order("sort_order ASC, created_at ASC").Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]ModelView, 0, len(models))
+	for _, item := range models {
+		out = append(out, ModelView{
+			ID:           item.ID,
+			CredentialID: item.CredentialID,
+			ModelName:    item.ModelName,
+			DisplayName:  item.DisplayName,
+			Capabilities: item.Capabilities,
+			CreditCost:   item.CreditCost,
+			Enabled:      item.Enabled,
+			SortOrder:    item.SortOrder,
+		})
+	}
+	return out, nil
 }
 
 func validCapability(value string) bool {
@@ -443,7 +608,7 @@ type legacyModel struct {
 	Capabilities []string `json:"capabilities"`
 }
 
-// MigrateLegacy 把旧库 config_json 里的渠道搬到 channels/channel_models 并加密密钥。
+// MigrateLegacy 把旧库 config_json 里的渠道搬到 channels/channel_credentials/channel_models 并加密密钥。
 // 已存在数据时直接跳过，保证重复启动安全。
 func (s *ChannelService) MigrateLegacy() (int, error) {
 	var count int64
@@ -485,20 +650,30 @@ func (s *ChannelService) MigrateLegacy() (int, error) {
 			}
 			cipherText = encrypted
 		}
+		channelRow := model.Channel{
+			ID:        legacy.ID,
+			Name:      defaultString(legacy.Name, legacy.ID),
+			BaseURL:   strings.TrimRight(strings.TrimSpace(legacy.BaseURL), "/"),
+			Enabled:   true,
+			SortOrder: index,
+		}
+		if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&channelRow).Error; err != nil {
+			return migrated, err
+		}
 
-		row := model.Channel{
-			ID:                          legacy.ID,
-			Name:                        defaultString(legacy.Name, legacy.ID),
-			BaseURL:                     strings.TrimRight(strings.TrimSpace(legacy.BaseURL), "/"),
+		credentialRow := model.ChannelCredential{
+			ID:                          newID(),
+			ChannelID:                   legacy.ID,
+			Name:                        "默认密钥",
 			APIKeyCipher:                cipherText,
 			APIFormat:                   defaultString(legacy.APIFormat, "openai"),
 			APIFormatMode:               defaultString(legacy.APIFormatMode, "auto"),
 			ImageResponseFormat:         defaultString(legacy.ImageResponseFormat, "url"),
 			ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(legacy.ReferenceImageRequestFormat),
 			Enabled:                     true,
-			SortOrder:                   index,
+			SortOrder:                   0,
 		}
-		if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&credentialRow).Error; err != nil {
 			return migrated, err
 		}
 
@@ -514,7 +689,7 @@ func (s *ChannelService) MigrateLegacy() (int, error) {
 			}
 			item := model.ChannelModel{
 				ID:           newID(),
-				ChannelID:    legacy.ID,
+				CredentialID: credentialRow.ID,
 				ModelName:    legacyModel.Name,
 				DisplayName:  legacyModel.Name,
 				Capabilities: capabilities,

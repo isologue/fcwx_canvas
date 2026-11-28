@@ -83,6 +83,7 @@ func (AICallLog) TableName() string { return "ai_call_logs" }
 func NewModels() []any {
 	return []any{
 		&Channel{},
+		&ChannelCredential{},
 		&ChannelModel{},
 		&UserModelGroup{},
 		&UserModel{},

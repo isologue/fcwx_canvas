@@ -15,12 +15,13 @@ import (
 // 拉取上游模型列表的超时。上游偶发慢响应，给足时间但不至于卡住后台页面。
 const fetchModelsTimeout = 25 * time.Second
 
-// FetchModels 用渠道自己的密钥请求上游的模型列表，供管理后台挑选。
+// FetchModels 用某把密钥请求上游的模型列表，供管理后台挑选。
+// 不同密钥可能暴露不同模型，所以拉取是「按密钥」而不是「按渠道」。
 //
 // 只支持 OpenAI 兼容的 GET {baseUrl}/v1/models 形式；
 // Gemini 等协议没有统一的列表接口，调用时由上游返回错误再提示管理员手填。
-func (s *ChannelService) FetchModels(channelID string) ([]string, error) {
-	ch, key, err := s.ResolveKey(channelID)
+func (s *ChannelService) FetchModels(credentialID string) ([]string, error) {
+	ch, credential, key, err := s.ResolveKey(credentialID)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +41,11 @@ func (s *ChannelService) FetchModels(channelID string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("请求地址无效: %w", err)
 	}
-	request.Header.Set("Authorization", "Bearer "+key)
+	if credential.APIFormat == "gemini" {
+		request.Header.Set("x-goog-api-key", key)
+	} else {
+		request.Header.Set("Authorization", "Bearer "+key)
+	}
 	request.Header.Set("Accept", "application/json")
 
 	client := &http.Client{Timeout: fetchModelsTimeout}

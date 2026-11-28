@@ -70,7 +70,30 @@ func (h *ChannelHandler) SaveModel(c *gin.Context) {
 	response.OK(c, gin.H{"ok": true})
 }
 
-// FetchModels 用渠道自己的密钥拉取上游模型列表，供后台添加模型时挑选。
+// SaveCredential 新增/修改渠道下的一把密钥（含协议与图片格式配置）。
+func (h *ChannelHandler) SaveCredential(c *gin.Context) {
+	var input service.CredentialInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Fail(c, 400, "请求参数格式错误")
+		return
+	}
+	saved, err := h.service.SaveCredential(input)
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	response.OK(c, saved)
+}
+
+func (h *ChannelHandler) DeleteCredential(c *gin.Context) {
+	if err := h.service.DeleteCredential(c.Param("id")); err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"ok": true})
+}
+
+// FetchModels 用某把密钥拉取上游模型列表，供后台添加模型时挑选。
 func (h *ChannelHandler) FetchModels(c *gin.Context) {
 	models, err := h.service.FetchModels(c.Param("id"))
 	if err != nil {

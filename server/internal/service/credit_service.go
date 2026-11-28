@@ -42,10 +42,10 @@ func (s *CreditService) Balance(userID string) (int64, error) {
 	return user.CreditBalance, nil
 }
 
-// ModelCost 按渠道与模型名查出单次消耗点数。
-func (s *CreditService) ModelCost(channelID, modelName string) (int64, error) {
+// ModelCost 按密钥与模型名查出单次消耗点数。
+func (s *CreditService) ModelCost(credentialID, modelName string) (int64, error) {
 	var item model.ChannelModel
-	err := s.db.Where("channel_id = ? AND model_name = ?", channelID, modelName).First(&item).Error
+	err := s.db.Where("credential_id = ? AND model_name = ?", credentialID, modelName).First(&item).Error
 	if err != nil {
 		return 0, ErrUnknownModel
 	}
@@ -75,7 +75,7 @@ func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64,
 //
 // 扣减用带条件的 UPDATE 完成，把「余额足够」作为数据库层的过滤条件，
 // 因此并发请求不会出现超扣：更新行数为 0 即代表余额不足。
-func (s *CreditService) Charge(userID, channelID, modelName string, cost int64, reason string) (ChargeResult, error) {
+func (s *CreditService) Charge(userID, credentialID, modelName string, cost int64, reason string) (ChargeResult, error) {
 	if cost <= 0 {
 		return ChargeResult{Skipped: true}, nil
 	}
@@ -114,7 +114,8 @@ func (s *CreditService) Charge(userID, channelID, modelName string, cost int64, 
 			Type:         model.CreditTypeConsume,
 			Reason:       reason,
 			BalanceAfter: user.CreditBalance,
-			ModelID:      nullableID(channelID),
+			// 这里记的是密钥 ID，方便对账时定位到具体接入点。
+		ModelID:      nullableID(credentialID),
 		}).Error
 	})
 	if err != nil {

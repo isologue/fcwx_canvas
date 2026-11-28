@@ -562,7 +562,7 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
     };
 }
 
-/** 从已解析的请求配置里取代理要用的渠道标识；用户自填密钥时不带渠道。 */
+/** 从已解析的请求配置里取代理要用的密钥标识；用户自填密钥时不带托管密钥。 */
 export function proxyChannelId(config: { managedKey?: boolean; channelId?: string }) {
     return config.managedKey ? config.channelId : undefined;
 }
@@ -656,7 +656,7 @@ export function buildAiProxyUrl(targetUrl: string, channelId?: string) {
      * 而浏览器手里只有占位符，密钥注入就不会发生。
      */
     if (channelId) {
-        return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}&channel=${encodeURIComponent(channelId)}${um ? `&${um}` : ""}`;
+        return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}&credential=${encodeURIComponent(channelId)}${um ? `&${um}` : ""}`;
     }
     return `/api/ai-proxy?url=${encodeURIComponent(targetUrl)}${um ? `?${um}` : ""}`;
 }

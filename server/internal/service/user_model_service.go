@@ -115,25 +115,28 @@ func (s *UserModelService) ListAdmin() ([]AdminUserModelGroupView, error) {
 
 	// 候选要连带渠道信息一起给管理页展示。
 	type candidateRow struct {
-		ID             string
-		UserModelID    string
-		ChannelModelID string
-		SortOrder      int
-		ChannelID      string
-		ChannelName    string
-		ModelName      string
-		ChannelEnabled bool
-		ModelEnabled   bool
+		ID               string
+		UserModelID      string
+		ChannelModelID   string
+		SortOrder        int
+		ChannelID        string
+		ChannelName      string
+		CredentialName   string
+		ModelName        string
+		ChannelEnabled   bool
+		CredentialEnabled bool
+		ModelEnabled     bool
 	}
 	var rows []candidateRow
 	if len(candidates) > 0 {
 		if err := s.db.Raw(`
 			SELECT c.id, c.user_model_id, c.channel_model_id, c.sort_order,
-			       ch.id AS channel_id, ch.name AS channel_name, cm.model_name,
-			       ch.enabled AS channel_enabled, cm.enabled AS model_enabled
+			       cr.id AS channel_id, ch.name AS channel_name, cr.name AS credential_name, cm.model_name,
+			       ch.enabled AS channel_enabled, cr.enabled AS credential_enabled, cm.enabled AS model_enabled
 			FROM user_model_candidates c
 			JOIN channel_models cm ON cm.id = c.channel_model_id
-			JOIN channels ch ON ch.id = cm.channel_id
+			JOIN channel_credentials cr ON cr.id = cm.credential_id
+			JOIN channels ch ON ch.id = cr.channel_id
 			ORDER BY c.sort_order ASC, c.created_at ASC`).Scan(&rows).Error; err != nil {
 			return nil, err
 		}
@@ -144,9 +147,9 @@ func (s *UserModelService) ListAdmin() ([]AdminUserModelGroupView, error) {
 			ID:             row.ID,
 			ChannelModelID: row.ChannelModelID,
 			ChannelID:      row.ChannelID,
-			ChannelName:    row.ChannelName,
+			ChannelName:    row.ChannelName + " / " + row.CredentialName,
 			ModelName:      row.ModelName,
-			Enabled:        row.ChannelEnabled && row.ModelEnabled,
+			Enabled:        row.ChannelEnabled && row.CredentialEnabled && row.ModelEnabled,
 			SortOrder:      row.SortOrder,
 		})
 	}
@@ -260,12 +263,13 @@ func (s *UserModelService) ResolveCandidates(userModelID string) ([]ResolvedCand
 	}
 	var rows []row
 	if err := s.db.Raw(`
-		SELECT ch.id AS channel_id, cm.model_name, ch.api_format
+		SELECT cr.id AS channel_id, cm.model_name, cr.api_format
 		FROM user_model_candidates c
 		JOIN channel_models cm ON cm.id = c.channel_model_id
-		JOIN channels ch ON ch.id = cm.channel_id
-		WHERE c.user_model_id = ? AND ch.enabled = ? AND cm.enabled = ?
-		ORDER BY c.sort_order ASC, c.created_at ASC`, userModelID, true, true).Scan(&rows).Error; err != nil {
+		JOIN channel_credentials cr ON cr.id = cm.credential_id
+		JOIN channels ch ON ch.id = cr.channel_id
+		WHERE c.user_model_id = ? AND ch.enabled = ? AND cr.enabled = ? AND cm.enabled = ?
+		ORDER BY c.sort_order ASC, c.created_at ASC`, userModelID, true, true, true).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]ResolvedCandidate, 0, len(rows))
@@ -522,8 +526,8 @@ func (s *UserModelService) ensureSameAPIFormat(channelModelIDs []string) error {
 		APIFormat string
 	}
 	var rows []row
-	if err := s.db.Raw(`SELECT DISTINCT ch.api_format AS api_format
-		FROM channel_models cm JOIN channels ch ON ch.id = cm.channel_id
+	if err := s.db.Raw(`SELECT DISTINCT cr.api_format AS api_format
+		FROM channel_models cm JOIN channel_credentials cr ON cr.id = cm.credential_id
 		WHERE cm.id IN ?`, channelModelIDs).Scan(&rows).Error; err != nil {
 		return err
 	}
