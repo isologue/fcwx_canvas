@@ -247,6 +247,8 @@ async function startImagesWithAsyncFallback(input: {
     requestParams: (asyncMode: boolean) => unknown;
     parseImmediate: (payload: unknown) => GeneratedImage[] | null;
     pollPath?: OpenAiImagePollPath;
+    /** 只走同步请求：Midjourney 标准接口默认同步返回，不接受 async 扩展。 */
+    syncOnly?: boolean;
 }): Promise<ImageGenerationStart> {
     const create = async (asyncMode: boolean) => {
         const requestParams = prepareAiLogValue(input.requestParams(asyncMode));
@@ -265,6 +267,33 @@ async function startImagesWithAsyncFallback(input: {
             throw Object.assign(error instanceof Error ? error : new Error("图片接口没有返回图片"), { requestParams, responseResult });
         }
     };
+    if (input.syncOnly) {
+        const result = await create(false);
+        const images = input.parseImmediate(result.payload);
+        if (images?.length) {
+            const chargeRequestId = chargeRequestIdOf(result.payload);
+            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}) };
+        }
+        const taskId = imageTaskId(result.payload);
+        if (taskId) {
+            const pollUrl = imageTaskPollUrl(result.payload);
+            return {
+                mode: "task",
+                task: {
+                    id: taskId,
+                    provider: "openai",
+                    model: input.config.model,
+                    requestParams: result.requestParams,
+                    createResponse: prepareAiLogValue(result.payload),
+                    ...(chargeRequestIdOf(result.payload) ? { chargeRequestId: chargeRequestIdOf(result.payload) } : {}),
+                    ...(input.pollPath ? { pollPath: input.pollPath } : {}),
+                    ...(pollUrl ? { pollUrl } : {}),
+                },
+            };
+        }
+        const reason = readTaskFailure(result.payload);
+        throw attachImageRequestParams(responsePayloadError(reason || "图片接口没有返回图片", result.payload), result.requestParams);
+    }
     if (asyncUnsupported.has(input.key)) {
         const result = await create(false);
         return finishImmediate(result.payload, result.requestParams);
@@ -1177,26 +1206,39 @@ function parseGeminiImagePayload(payload: GeminiPayload) {
     return images;
 }
 
+// Midjourney 标准接口的结构化参数。版本由模型名决定，不在 mj 里重复传，
+// 避免和提示词里的 --v 冲突；其余参数鼓励直接写在提示词里（--s/--chaos/--seed/--no…）。
+function midjourneyParams(config: AiConfig): Record<string, unknown> | null {
+    const params: Record<string, unknown> = {};
+    const ratio = String(config.size || "").trim();
+    if (/^\d+:\d+$/.test(ratio)) params.aspect_ratio = ratio;
+    return Object.keys(params).length ? params : null;
+}
 async function startOpenAiGeneration(config: AiConfig, prompt: string, n: number, options?: RequestOptions) {
-    const quality = normalizeQuality(config.quality);
-    const requestSize = resolveRequestSize(config.size, config.resolution);
-    const background = normalizeBackground(config.background);
+    const isMidjourney = config.apiFormat === "midjourney";
+    const mj = isMidjourney ? midjourneyParams(config) : null;
+    const quality = isMidjourney ? "" : normalizeQuality(config.quality);
+    const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution);
+    const background = isMidjourney ? "" : normalizeBackground(config.background);
     const responseFormat = normalizeImageResponseFormat(config.imageResponseFormat);
     const body = {
         model: config.model,
         prompt: withSystemPrompt(config, prompt),
-        n,
+        // MJ 一次请求只提交 1 个作业，返回几张候选由上游决定。
+        n: isMidjourney ? 1 : n,
         ...(quality ? { quality } : {}),
         ...(requestSize ? { size: requestSize } : {}),
         ...(background ? { background } : {}),
         ...(responseFormat ? { response_format: responseFormat } : {}),
-        output_format: IMAGE_OUTPUT_FORMAT,
+        ...(isMidjourney ? {} : { output_format: IMAGE_OUTPUT_FORMAT }),
+        ...(mj ? { mj } : {}),
     };
     return startImagesWithAsyncFallback({
         key: imageTaskKey(config, "/images/generations"),
         config,
-        create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/generations"), asyncMode ? { ...body, async: true } : body, { headers: aiHeaders(config, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
-        requestParams: (asyncMode) => (asyncMode ? { ...body, async: true } : body),
+        syncOnly: isMidjourney,
+        create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/generations"), asyncMode && !isMidjourney ? { ...body, async: true } : body, { headers: aiHeaders(config, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
+        requestParams: (asyncMode) => (asyncMode && !isMidjourney ? { ...body, async: true } : body),
         parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
         pollPath: "/images/generations",
     });
@@ -1207,9 +1249,12 @@ async function requestOpenAiGeneration(config: AiConfig, prompt: string, n: numb
 }
 
 async function startOpenAiEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask: ReferenceImage | undefined, n: number, options?: RequestOptions, requestFormat = config.referenceImageRequestFormat) {
-    const quality = normalizeQuality(config.quality);
-    const requestSize = resolveRequestSize(config.size, config.resolution);
-    const background = normalizeBackground(config.background);
+    const isMidjourney = config.apiFormat === "midjourney";
+    if (isMidjourney && mask) throw new Error("Midjourney 协议不支持蒙版局部重绘");
+    const mj = isMidjourney ? midjourneyParams(config) : null;
+    const quality = isMidjourney ? "" : normalizeQuality(config.quality);
+    const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution);
+    const background = isMidjourney ? "" : normalizeBackground(config.background);
     const responseFormat = normalizeImageResponseFormat(config.imageResponseFormat);
     const requestPrompt = withSystemPrompt(config, prompt);
 
@@ -1220,20 +1265,25 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
             const body = new FormData();
             body.set("model", config.model);
             body.set("prompt", requestPrompt);
-            body.set("n", String(n));
+            body.set("n", isMidjourney ? "1" : String(n));
             if (responseFormat) body.set("response_format", responseFormat);
-            body.set("output_format", IMAGE_OUTPUT_FORMAT);
-            if (quality) body.set("quality", quality);
-            if (requestSize) body.set("size", requestSize);
-            if (background) body.set("background", background);
-            if (asyncMode) body.set("async", "true");
+            if (!isMidjourney) {
+                body.set("output_format", IMAGE_OUTPUT_FORMAT);
+                if (quality) body.set("quality", quality);
+                if (requestSize) body.set("size", requestSize);
+                if (background) body.set("background", background);
+                if (asyncMode) body.set("async", "true");
+            } else if (mj) {
+                body.set("mj", JSON.stringify(mj));
+            }
             files.forEach((file) => body.append("image[]", file, file.name));
-            if (maskFile) body.set("mask", maskFile, maskFile.name);
+            if (maskFile && !isMidjourney) body.set("mask", maskFile, maskFile.name);
             return body;
         };
         return startImagesWithAsyncFallback({
             key: imageTaskKey(config, "/images/edits:multipart"),
             config,
+            syncOnly: isMidjourney,
             create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/edits"), createBody(asyncMode), { headers: aiHeaders(config), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
             requestParams: (asyncMode) => formDataRequestParams(createBody(asyncMode)),
             parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
@@ -1256,20 +1306,22 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
     const body = {
         model: config.model,
         prompt: requestPrompt,
-        n,
+        n: isMidjourney ? 1 : n,
         ...(responseFormat ? { response_format: responseFormat } : {}),
-        output_format: IMAGE_OUTPUT_FORMAT,
+        ...(isMidjourney ? {} : { output_format: IMAGE_OUTPUT_FORMAT }),
         images: refs.map((image_url) => ({ image_url })),
-        ...(maskUrl ? { mask: { image_url: maskUrl } } : {}),
+        ...(maskUrl && !isMidjourney ? { mask: { image_url: maskUrl } } : {}),
         ...(quality ? { quality } : {}),
         ...(requestSize ? { size: requestSize } : {}),
         ...(background ? { background } : {}),
+        ...(mj ? { mj } : {}),
     };
     return startImagesWithAsyncFallback({
         key: imageTaskKey(config, "/images/edits"),
         config,
-        create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/edits"), asyncMode ? { ...body, async: true } : body, { headers: aiHeaders(config, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
-        requestParams: (asyncMode) => (asyncMode ? { ...body, async: true } : body),
+        syncOnly: isMidjourney,
+        create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/edits"), asyncMode && !isMidjourney ? { ...body, async: true } : body, { headers: aiHeaders(config, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
+        requestParams: (asyncMode) => (asyncMode && !isMidjourney ? { ...body, async: true } : body),
         parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
         pollPath: "/images/edits",
     });

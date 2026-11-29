@@ -88,6 +88,7 @@ const API_FORMAT_OPTIONS = [
     { value: "gemini", label: "Gemini" },
     { value: "minimax", label: "MiniMax" },
     { value: "sd", label: "Stable Diffusion" },
+    { value: "midjourney", label: "Midjourney" },
 ];
 
 const capabilityLabel = (value: string) => CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value;

@@ -309,6 +309,9 @@ export default function QuickCreatePage() {
      * 协议来自用户模型的候选渠道（用户模型本身没有协议信息）。
      * MiniMax 才有 768p/2K/4K 和工作流参数；OpenAI / SD 只有 480p/720p/1080p。
      */
+    // 图片链路同样按模型解析协议：Midjourney 走自己的参数与同步请求。
+    const imageProtocol = useModelProtocol(effectiveConfig.imageModel || model);
+    const isMidjourneyImage = imageProtocol.apiFormat === "midjourney";
     const videoProtocol = useModelProtocol(videoModel);
     const isMiniMaxVideo = videoProtocol.apiFormat === "minimax";
     const videoSupportsWorkflow = videoProtocol.supportsWorkflowId;
@@ -850,6 +853,25 @@ export default function QuickCreatePage() {
             persistLog(logId);
             // 转存放后台：成功就把地址换成站内存储，失败只在调用日志里标记，不影响出图。
             void importInBackground({ logId, itemId, raw, text, startedAt, config, referenceCount: refs.length, trace });
+            /*
+             * 一次请求可能返回多张候选图（Midjourney 标准接口一次作业会返回多张）。
+             * 除了第一张，其余也补成记录里的独立结果，避免只展示 data[0]。
+             */
+            const extraImages = images.slice(1);
+            if (extraImages.length) {
+                const receivedAt = Date.now();
+                const extraItems: ImageGenerationLogItem[] = extraImages.map((image) => ({
+                    id: nanoid(),
+                    status: "success" as const,
+                    image: { id: image.id, dataUrl: image.dataUrl, durationMs: receivedAt - startedAt, width: 0, height: 0, bytes: 0 },
+                    resultReceivedAt: receivedAt,
+                }));
+                patchLog(logId, (entry) => ({ ...entry, items: [...entry.items, ...extraItems] }));
+                persistLog(logId);
+                extraImages.forEach((image, index) => {
+                    void importInBackground({ logId, itemId: extraItems[index].id, raw: image, text, startedAt, config, referenceCount: refs.length, trace });
+                });
+            }
             return true;
         } catch (error) {
             if (signal.aborted) {
@@ -2085,7 +2107,9 @@ export default function QuickCreatePage() {
                                 <span className="mx-0.5 h-4 w-px bg-line" />
                                 {isImageMode ? (
                                     <>
-                                        <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
+                                        {isMidjourneyImage ? null : (
+                                            <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
+                                        )}
                                         <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                         <ModelSourcePicker
                                             config={effectiveConfig}
@@ -2099,7 +2123,10 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.image}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, image: next }))}
                                         />
-                                        <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
+                                        {isMidjourneyImage ? null : (
+                                            <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
+                                        )}
+                                        {isMidjourneyImage ? null : (
                                         <Tooltip title={transparentBackground ? "当前：透明背景 —— 返回 PNG 带 alpha 通道；仅部分模型支持（如 gpt-image 系列），不支持的模型会按白底处理。" : "默认不透明背景。开启后请求上游生成透明背景图片，仅部分模型支持。"}>
                                             <button
                                                 type="button"
@@ -2115,7 +2142,16 @@ export default function QuickCreatePage() {
                                                 <span className="text-fg-muted">{transparentBackground ? "透明背景" : "背景"}</span>
                                             </button>
                                         </Tooltip>
-                                        <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
+                                        )}
+                                        {isMidjourneyImage ? null : <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />}
+                                        {isMidjourneyImage ? (
+                                            <Tooltip title="Midjourney 标准接口：比例会映射为 --ar；--s、--chaos、--seed、--no、--iw 等参数直接写在提示词里即可（一次请求返回多张候选图）">
+                                                <span className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs">
+                                                    <span className="text-fg-muted">MJ 参数</span>
+                                                    <span className="text-fg-faint">写在提示词里</span>
+                                                </span>
+                                            </Tooltip>
+                                        ) : null}
                                     </>
                                 ) : mode === "video" ? (
                                     <>

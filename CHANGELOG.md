@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [新增] 支持 Midjourney 标准图片接口协议（文生图/参考图生图 + mj 参数）。
+
 + [修复] Gemini 协议密钥拉取模型列表失败（Invalid token）。
 
 + [优化] 快速创作主区域新增常驻的「新建会话」入口。

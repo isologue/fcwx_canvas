@@ -7,7 +7,7 @@ import i18n from "@/i18n";
 import { useUserStore } from "@/stores/use-user-store";
 import { findUserModel, isUserModelValue, useUserModelStore } from "@/stores/use-user-model-store";
 
-export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd";
+export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd" | "midjourney";
 export type ApiFormatMode = "auto" | "manual";
 export type ImageResponseFormat = "url" | "b64_json";
 /** 参考素材请求格式：form-data 直接上传文件；url 传公网地址（需要 WebDAV 公网前缀）。 */
@@ -108,6 +108,8 @@ const OPENAI_BASE_URL = "https://api.openai.com";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 const MINIMAX_BASE_URL = "https://api.minimaxi.com";
 const SD_BASE_URL = "https://api.meaicc.com";
+// Midjourney 标准图片接口（OpenAI Images 兼容 + mj 扩展字段）。
+const MIDJOURNEY_BASE_URL = "https://direct-iav.moai.wiki";
 
 /*
  * 前端初始值。渠道与默认模型一律留空：真实渠道来自 channels 表，
@@ -365,6 +367,7 @@ const GEMINI_MODEL_NAME_PATTERN = /(^|[/:._-])gemini(?:$|[/:._-])/i;
 const OPENAI_MODEL_NAME_PATTERN = /(^|[/:._-])(?:openai|gpt|dall[-_]?e|dalle|grok|o[1-9])(?:$|[/:._-])/i;
 const MINIMAX_MODEL_NAME_PATTERN = /(^|[/:._-])minimax(?:$|[/:._-])/i;
 const SD_MODEL_NAME_PATTERN = /(^|[/:._-])(?:sd-2|seedance)(?:$|[/:._-])/i;
+const MIDJOURNEY_MODEL_NAME_PATTERN = /midjourney|(^|[/:._-])mj(?:$|[/:._-])/i;
 
 export function inferModelApiFormat(modelName: string): ApiCallFormat | undefined {
     const value = modelName.trim();
@@ -372,6 +375,7 @@ export function inferModelApiFormat(modelName: string): ApiCallFormat | undefine
     if (GEMINI_MODEL_NAME_PATTERN.test(value)) return "gemini";
     if (MINIMAX_MODEL_NAME_PATTERN.test(value)) return "minimax";
     if (SD_MODEL_NAME_PATTERN.test(value)) return "sd";
+    if (MIDJOURNEY_MODEL_NAME_PATTERN.test(value)) return "midjourney";
     if (OPENAI_MODEL_NAME_PATTERN.test(value)) return "openai";
     return undefined;
 }
@@ -619,11 +623,12 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "gemini") return GEMINI_BASE_URL;
     if (apiFormat === "minimax") return MINIMAX_BASE_URL;
     if (apiFormat === "sd") return SD_BASE_URL;
+    if (apiFormat === "midjourney") return MIDJOURNEY_BASE_URL;
     return OPENAI_BASE_URL;
 }
 
 function normalizeApiFormat(apiFormat: unknown): ApiCallFormat {
-    return apiFormat === "gemini" || apiFormat === "minimax" || apiFormat === "sd" ? apiFormat : "openai";
+    return apiFormat === "gemini" || apiFormat === "minimax" || apiFormat === "sd" || apiFormat === "midjourney" ? apiFormat : "openai";
 }
 
 function uniqueModelOptions(models: string[]) {
