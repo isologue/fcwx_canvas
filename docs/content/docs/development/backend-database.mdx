@@ -105,7 +105,7 @@ WHERE id = $2 AND credit_balance >= $1
 
 「余额足够」是数据库层的过滤条件，更新行数为 0 即表示余额不足，因此并发请求不会超扣。余额不足返回 HTTP 402。
 
-管理员调用不计费；`credit_transactions.model_id` 记录触发扣费的密钥 ID。
+管理员调用同样计费（方便测试点数消耗与对账），余额不足时同样返回 402；`credit_transactions.model_id` 记录触发扣费的密钥 ID。
 
 ### 2.5 用户配置与托管渠道
 

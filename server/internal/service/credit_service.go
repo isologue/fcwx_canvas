@@ -29,7 +29,7 @@ func NewCreditService(db *gorm.DB) *CreditService {
 type ChargeResult struct {
 	Cost         int64 `json:"cost"`
 	BalanceAfter int64 `json:"balanceAfter"`
-	// Skipped 为真表示没有实际扣点（免费模型或管理员），调用方无需退款。
+	// Skipped 为真表示没有实际扣点（免费模型等），调用方无需退款。
 	Skipped bool `json:"skipped"`
 }
 

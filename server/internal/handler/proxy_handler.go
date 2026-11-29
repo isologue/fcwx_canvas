@@ -118,6 +118,8 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	if err != nil {
 		// 请求根本没发出去，已扣的点数必须退回，否则用户会白扣一次。
 		h.refundAfterFailure(session, charge, "上游请求失败")
+		// 这里已经退过款，清掉待结算登记，避免前端拿到错误后再调 Settle 重复退款。
+		h.clearPendingCharge(c.GetHeader("X-Canvas-Request-Id"))
 		switch {
 		case errors.Is(err, service.ErrUpstreamNotAllowed):
 			response.Abort(c, 403, 403, err.Error())
@@ -272,9 +274,7 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 		} else if err != nil {
 			return service.ChargeResult{Skipped: true}, nil
 		}
-		if session.Role == "admin" {
-			return service.ChargeResult{Cost: cost, Skipped: true}, nil
-		}
+		// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
 		return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName)
 	}
 	if modelName == "" || credentialID == "" {
@@ -285,9 +285,7 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 		// 模型不在库里（例如临时模型名）不阻断调用，也不扣点。
 		return service.ChargeResult{Skipped: true}, nil
 	}
-	if session.Role == "admin" {
-		return service.ChargeResult{Cost: cost, Skipped: true}, nil
-	}
+	// 管理员同样按渠道模型单价扣点。
 	return h.credits.Charge(session.ID, credentialID, modelName, cost, modelName)
 }
 
