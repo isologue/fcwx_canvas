@@ -21,6 +21,7 @@ import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, final
 import type { ItemRequestMeta } from "@/types/image-generation";
 import { buildEditableFileImages } from "@/lib/editable-file-references";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
+import { isNonRetryableGenerationError, shortGenerationError } from "@/lib/generation-retry";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
 import { buildAiErrorResponseResult, buildReferenceAssetLogParams, reportAiCall } from "@/services/ai-call-log";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
@@ -240,6 +241,8 @@ export default function QuickCreatePage() {
     const videoCommand = useWorkbenchAgentStore((state) => state.videoCommand);
     // 最近一次槽位失败原因：转存失败属于本地问题，不该触发换渠道重试。
     const lastSlotErrorRef = useRef("");
+    // 最近一次失败是否「换渠道也没用」（点数不足/内容拒绝等），是就不要继续静默切候选。
+    const lastSlotNonRetryableRef = useRef(false);
     const [promptAnchorX, setPromptAnchorX] = useState(0);
     const promptExpandRef = useRef<HTMLButtonElement>(null);
     const [running, setRunning] = useState(false);
@@ -890,6 +893,8 @@ export default function QuickCreatePage() {
             }
             const message2 = error instanceof Error ? error.message : "生成失败";
             lastSlotErrorRef.current = message2;
+            // 点数不足 / 内容拒绝这类错误换渠道也没用，标记后主循环会直接停。
+            lastSlotNonRetryableRef.current = isNonRetryableGenerationError(error);
             patchItem(logId, itemId, { status: "failed", error: message2 });
             void reportAiCall({
                 kind: "image",
@@ -1002,11 +1007,14 @@ export default function QuickCreatePage() {
             message.error("这个模型暂时没有可用渠道，请联系管理员");
             return;
         }
+        lastSlotNonRetryableRef.current = false;
         for (const attemptModel of attempts) {
             const ok = await runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model: attemptModel, count: "1" }, log.references || [], new AbortController().signal);
             if (ok) return;
+            if (lastSlotNonRetryableRef.current) break;
         }
-        message.error("所有渠道都失败了，请稍后再试或联系管理员");
+        const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
+        message.error(lastReason ? `所有渠道都失败了：${lastReason}` : "所有渠道都失败了，请稍后再试或联系管理员");
     };
 
     const generate = async (overrideText?: string) => {
@@ -1096,6 +1104,7 @@ export default function QuickCreatePage() {
             // 依次尝试候选渠道：任一成功就结束；全失败才提示。
             const attemptModels = usingUserModel ? candidates.map((item) => item.modelId) : [model];
             let succeeded = false;
+            lastSlotNonRetryableRef.current = false;
             for (const [attemptIndex, attemptModel] of attemptModels.entries()) {
                 if (controller.signal.aborted) break;
                 if (attemptIndex > 0) {
@@ -1108,11 +1117,12 @@ export default function QuickCreatePage() {
                     succeeded = true;
                     break;
                 }
-                // 本地转存失败换渠道也没用，直接停，避免白白再生成一次。
-                if (lastSlotErrorRef.current.includes("转存")) break;
+                // 本地转存失败、点数不足、内容拒绝等换渠道也没用，直接停，避免静默重试。
+                if (lastSlotErrorRef.current.includes("转存") || lastSlotNonRetryableRef.current) break;
             }
             if (!succeeded && !controller.signal.aborted) {
-                message.error("所有渠道都失败了，请稍后再试或联系管理员");
+                const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
+                message.error(lastReason ? `所有渠道都失败了：${lastReason}` : "所有渠道都失败了，请稍后再试或联系管理员");
             }
         } finally {
             setActiveUserModelId("");
@@ -1286,7 +1296,8 @@ export default function QuickCreatePage() {
                     break;
                 } catch (attemptError) {
                     lastVideoError = attemptError instanceof Error ? attemptError.message : "视频任务创建失败";
-                    if (attemptIndex === videoModels.length - 1) throw new Error(lastVideoError);
+                    // 点数不足/内容拒绝这类错误换渠道也没用，别静默继续试。
+                    if (attemptIndex === videoModels.length - 1 || isNonRetryableGenerationError(attemptError)) throw new Error(lastVideoError);
                 }
             }
             if (!task) throw new Error(lastVideoError || "视频任务创建失败");
@@ -1370,7 +1381,7 @@ export default function QuickCreatePage() {
                     break;
                 } catch (attemptError) {
                     lastFileError = attemptError instanceof Error ? attemptError.message : "文件任务创建失败";
-                    if (attemptIndex === fileModels.length - 1) throw new Error(lastFileError);
+                    if (attemptIndex === fileModels.length - 1 || isNonRetryableGenerationError(attemptError)) throw new Error(lastFileError);
                 }
             }
             if (!task) throw new Error(lastFileError || "文件任务创建失败");
