@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [优化] Midjourney 参数改成气泡面板，配置后自动追加到提示词。
+
 + [新增] 支持 Midjourney 标准图片接口协议（文生图/参考图生图 + mj 参数）。
 
 + [修复] Gemini 协议密钥拉取模型列表失败（Invalid token）。

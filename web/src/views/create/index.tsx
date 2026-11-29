@@ -47,6 +47,7 @@ import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from ".
 import { FileCarousel, PendingElapsedText, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
 import { PromptExpandOverlay } from "./components/prompt-expand";
 import { ModelSourcePicker } from "./components/model-source-picker";
+import { MidjourneyParamsButton } from "./components/midjourney-params";
 
 /*
  * 注意：项目里有一条未分层的 `input, button, select { color: inherit }` 规则，
@@ -2110,7 +2111,7 @@ export default function QuickCreatePage() {
                                         {isMidjourneyImage ? null : (
                                             <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
                                         )}
-                                        <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
+                                        {isMidjourneyImage ? null : <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />}
                                         <ModelSourcePicker
                                             config={effectiveConfig}
                                             value={effectiveConfig.imageModel || ""}
@@ -2144,14 +2145,7 @@ export default function QuickCreatePage() {
                                         </Tooltip>
                                         )}
                                         {isMidjourneyImage ? null : <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />}
-                                        {isMidjourneyImage ? (
-                                            <Tooltip title="Midjourney 标准接口：比例会映射为 --ar；--s、--chaos、--seed、--no、--iw 等参数直接写在提示词里即可（一次请求返回多张候选图）">
-                                                <span className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs">
-                                                    <span className="text-fg-muted">MJ 参数</span>
-                                                    <span className="text-fg-faint">写在提示词里</span>
-                                                </span>
-                                            </Tooltip>
-                                        ) : null}
+                                        {isMidjourneyImage ? <MidjourneyParamsButton prompt={prompt} onChange={setPrompt} /> : null}
                                     </>
                                 ) : mode === "video" ? (
                                     <>

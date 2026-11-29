@@ -1206,17 +1206,8 @@ function parseGeminiImagePayload(payload: GeminiPayload) {
     return images;
 }
 
-// Midjourney 标准接口的结构化参数。版本由模型名决定，不在 mj 里重复传，
-// 避免和提示词里的 --v 冲突；其余参数鼓励直接写在提示词里（--s/--chaos/--seed/--no…）。
-function midjourneyParams(config: AiConfig): Record<string, unknown> | null {
-    const params: Record<string, unknown> = {};
-    const ratio = String(config.size || "").trim();
-    if (/^\d+:\d+$/.test(ratio)) params.aspect_ratio = ratio;
-    return Object.keys(params).length ? params : null;
-}
 async function startOpenAiGeneration(config: AiConfig, prompt: string, n: number, options?: RequestOptions) {
     const isMidjourney = config.apiFormat === "midjourney";
-    const mj = isMidjourney ? midjourneyParams(config) : null;
     const quality = isMidjourney ? "" : normalizeQuality(config.quality);
     const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution);
     const background = isMidjourney ? "" : normalizeBackground(config.background);
@@ -1231,7 +1222,6 @@ async function startOpenAiGeneration(config: AiConfig, prompt: string, n: number
         ...(background ? { background } : {}),
         ...(responseFormat ? { response_format: responseFormat } : {}),
         ...(isMidjourney ? {} : { output_format: IMAGE_OUTPUT_FORMAT }),
-        ...(mj ? { mj } : {}),
     };
     return startImagesWithAsyncFallback({
         key: imageTaskKey(config, "/images/generations"),
@@ -1251,7 +1241,6 @@ async function requestOpenAiGeneration(config: AiConfig, prompt: string, n: numb
 async function startOpenAiEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask: ReferenceImage | undefined, n: number, options?: RequestOptions, requestFormat = config.referenceImageRequestFormat) {
     const isMidjourney = config.apiFormat === "midjourney";
     if (isMidjourney && mask) throw new Error("Midjourney 协议不支持蒙版局部重绘");
-    const mj = isMidjourney ? midjourneyParams(config) : null;
     const quality = isMidjourney ? "" : normalizeQuality(config.quality);
     const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution);
     const background = isMidjourney ? "" : normalizeBackground(config.background);
@@ -1273,8 +1262,6 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
                 if (requestSize) body.set("size", requestSize);
                 if (background) body.set("background", background);
                 if (asyncMode) body.set("async", "true");
-            } else if (mj) {
-                body.set("mj", JSON.stringify(mj));
             }
             files.forEach((file) => body.append("image[]", file, file.name));
             if (maskFile && !isMidjourney) body.set("mask", maskFile, maskFile.name);
@@ -1314,7 +1301,6 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
         ...(quality ? { quality } : {}),
         ...(requestSize ? { size: requestSize } : {}),
         ...(background ? { background } : {}),
-        ...(mj ? { mj } : {}),
     };
     return startImagesWithAsyncFallback({
         key: imageTaskKey(config, "/images/edits"),
