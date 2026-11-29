@@ -16,6 +16,7 @@ export type MjParams = {
     no?: string;
     raw?: boolean;
     tile?: boolean;
+    hd?: boolean;
 };
 
 const AR_OPTIONS = [
@@ -41,7 +42,7 @@ const QUALITY_OPTIONS = [
 
 // 只管理这些参数；提示词里的其它内容（包括手写的 --sref / --cref 等）保持原样。
 const VALUE_FLAGS = ["ar", "s", "q", "chaos", "seed", "weird", "iw"] as const;
-const BOOL_FLAGS = ["raw", "tile"] as const;
+const BOOL_FLAGS = ["raw", "tile", "hd"] as const;
 
 function numberOrNull(value: number | null | undefined): number | null {
     return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -64,6 +65,7 @@ export function parseMjParams(prompt: string): MjParams {
     }
     params.raw = /(^|\s)--raw(\s|$)/.test(prompt);
     params.tile = /(^|\s)--tile(\s|$)/.test(prompt);
+    params.hd = /(^|\s)--hd(\s|$)/.test(prompt);
     const noMatch = prompt.match(/(^|\s)--no\s+([^-]+)/);
     if (noMatch) params.no = noMatch[2].trim();
     return params;
@@ -75,7 +77,7 @@ export function stripMjParams(prompt: string): string {
     for (const flag of VALUE_FLAGS) {
         text = text.replace(new RegExp(`\\s*--${flag}\\s+\\S+`, "g"), "");
     }
-    text = text.replace(/\s*--(?:raw|tile)\b/g, "");
+    text = text.replace(new RegExp(`\\s*--(?:${BOOL_FLAGS.join("|")})\\b`, "g"), "");
     // --no 的值一直延伸到下一个 -- 参数或结尾，中间允许中文和空格。
     text = text.replace(/\s*--no\s+[^-]*/g, (match) => {
         const tail = match.match(/-{2,}\s*$/)?.[0] || "";
@@ -98,6 +100,7 @@ export function buildMjParamsSuffix(params: MjParams): string {
     if (no) parts.push(`--no ${no}`);
     if (params.raw) parts.push("--raw");
     if (params.tile) parts.push("--tile");
+    if (params.hd) parts.push("--hd");
     return parts.join(" ");
 }
 
@@ -183,6 +186,13 @@ export function MidjourneyParamsButton({ prompt, onChange }: { prompt: string; o
                 <label className="flex items-center justify-between text-xs text-fg-muted">
                     平铺 <span className="text-fg-faint">--tile</span>
                     <Switch size="small" checked={Boolean(params.tile)} onChange={(checked) => update({ ...params, tile: checked })} />
+                </label>
+                <label className="col-span-2 flex items-center justify-between text-xs text-fg-muted">
+                    <span>
+                        HD 模式 <span className="text-fg-faint">--hd</span>
+                        <span className="ml-1 text-[10px] text-fg-faint">可能提高成本/耗时，效果依版本而定</span>
+                    </span>
+                    <Switch size="small" checked={Boolean(params.hd)} onChange={(checked) => update({ ...params, hd: checked })} />
                 </label>
             </div>
             <div className="mt-3 flex justify-end">

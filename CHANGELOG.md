@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [新增] Midjourney 参数气泡支持 HD 模式（--hd）。
+
 + [优化] Midjourney 参数改成气泡面板，配置后自动追加到提示词。
 
 + [新增] 支持 Midjourney 标准图片接口协议（文生图/参考图生图 + mj 参数）。
