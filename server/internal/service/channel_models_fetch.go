@@ -15,11 +15,23 @@ import (
 // 拉取上游模型列表的超时。上游偶发慢响应，给足时间但不至于卡住后台页面。
 const fetchModelsTimeout = 25 * time.Second
 
+// minListedModel 返回模型列表里需要保留的名字。
+func appendModelName(seen map[string]bool, names *[]string, raw string) {
+	name := strings.TrimSpace(raw)
+	// Gemini 返回的名字形如 models/gemini-3-pro-image，去掉前缀只留模型名。
+	name = strings.TrimPrefix(name, "models/")
+	if name == "" || seen[name] {
+		return
+	}
+	seen[name] = true
+	*names = append(*names, name)
+}
+
 // FetchModels 用某把密钥请求上游的模型列表，供管理后台挑选。
-// 不同密钥可能暴露不同模型，所以拉取是「按密钥」而不是「按渠道」。
 //
-// 只支持 OpenAI 兼容的 GET {baseUrl}/v1/models 形式；
-// Gemini 等协议没有统一的列表接口，调用时由上游返回错误再提示管理员手填。
+// 不同密钥可能暴露不同模型，所以拉取是「按密钥」而不是「按渠道」。
+// 协议为 gemini 时走 Gemini 原生的 /v1beta/models；拉不到再回退到
+// OpenAI 兼容的 /v1/models（很多聚合网关两者都支持，用 Bearer 鉴权）。
 func (s *ChannelService) FetchModels(credentialID string) ([]string, error) {
 	ch, credential, key, err := s.ResolveKey(credentialID)
 	if err != nil {
@@ -30,37 +42,46 @@ func (s *ChannelService) FetchModels(credentialID string) ([]string, error) {
 		return nil, errors.New("渠道还没有填写接口地址")
 	}
 	if strings.TrimSpace(key) == "" {
-		return nil, errors.New("渠道还没有填写密钥")
+		return nil, errors.New("密钥还没有填写")
 	}
+
+	if credential.APIFormat == "gemini" {
+		names, geminiErr := fetchGeminiModels(baseURL, key)
+		if geminiErr == nil && len(names) > 0 {
+			return names, nil
+		}
+		// 回退：有些 Gemini 兼容网关只在 OpenAI 兼容的 /v1/models 暴露列表。
+		fallback, openAiErr := fetchOpenAiModels(baseURL, key)
+		if openAiErr == nil && len(fallback) > 0 {
+			return fallback, nil
+		}
+		if geminiErr != nil {
+			return nil, fmt.Errorf("Gemini 模型列表拉取失败：%v", geminiErr)
+		}
+		return nil, openAiErr
+	}
+	return fetchOpenAiModels(baseURL, key)
+}
+
+// fetchOpenAiModels 走 OpenAI 兼容的 GET {base}/v1/models，Bearer 鉴权。
+func fetchOpenAiModels(baseURL, key string) ([]string, error) {
 	target, err := modelsEndpoint(baseURL)
 	if err != nil {
 		return nil, err
 	}
-
 	request, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
 		return nil, fmt.Errorf("请求地址无效: %w", err)
 	}
-	if credential.APIFormat == "gemini" {
-		request.Header.Set("x-goog-api-key", key)
-	} else {
-		request.Header.Set("Authorization", "Bearer "+key)
-	}
+	request.Header.Set("Authorization", "Bearer "+key)
 	request.Header.Set("Accept", "application/json")
 
-	client := &http.Client{Timeout: fetchModelsTimeout}
-	response, err := client.Do(request)
+	body, status, err := doModelListRequest(request)
 	if err != nil {
-		return nil, fmt.Errorf("连接上游失败: %w", err)
+		return nil, err
 	}
-	defer response.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("读取上游响应失败: %w", err)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("上游返回 %d：%s", response.StatusCode, truncateRunes(strings.TrimSpace(string(body)), 120))
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("上游返回 %d：%s", status, truncateRunes(strings.TrimSpace(string(body)), 120))
 	}
 
 	var payload struct {
@@ -74,26 +95,77 @@ func (s *ChannelService) FetchModels(credentialID string) ([]string, error) {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, errors.New("上游返回的不是可识别的模型列表")
 	}
-
 	seen := make(map[string]bool)
 	names := make([]string, 0, len(payload.Data)+len(payload.Models))
 	for _, item := range payload.Data {
-		if name := strings.TrimSpace(item.ID); name != "" && !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
+		appendModelName(seen, &names, item.ID)
 	}
 	for _, item := range payload.Models {
-		if name := strings.TrimSpace(item.Name); name != "" && !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
+		appendModelName(seen, &names, item.Name)
 	}
 	if len(names) == 0 {
 		return nil, errors.New("上游没有返回任何模型")
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// fetchGeminiModels 走 Gemini 原生的 GET {base}/v1beta/models?key=...。
+// 返回结构是 { models: [{ name: "models/xxx", supportedGenerationMethods: [...] }] }。
+func fetchGeminiModels(baseURL, key string) ([]string, error) {
+	target, err := geminiModelsEndpoint(baseURL, key)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, fmt.Errorf("请求地址无效: %w", err)
+	}
+	// Google 官方同时接受 key 查询参数和 x-goog-api-key 头，两个都带上兼容网关。
+	request.Header.Set("x-goog-api-key", key)
+	request.Header.Set("Accept", "application/json")
+
+	body, status, err := doModelListRequest(request)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("上游返回 %d：%s", status, truncateRunes(strings.TrimSpace(string(body)), 120))
+	}
+
+	var payload struct {
+		Models []struct {
+			Name                       string   `json:"name"`
+			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New("上游返回的不是可识别的 Gemini 模型列表")
+	}
+	seen := make(map[string]bool)
+	names := make([]string, 0, len(payload.Models))
+	for _, item := range payload.Models {
+		appendModelName(seen, &names, item.Name)
+	}
+	if len(names) == 0 {
+		return nil, errors.New("上游没有返回任何 Gemini 模型")
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func doModelListRequest(request *http.Request) ([]byte, int, error) {
+	client := &http.Client{Timeout: fetchModelsTimeout}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, 0, fmt.Errorf("连接上游失败: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return nil, response.StatusCode, fmt.Errorf("读取上游响应失败: %w", err)
+	}
+	return body, response.StatusCode, nil
 }
 
 // modelsEndpoint 按前端的拼接规则补 /v1，保证地址以 /v1 结尾。
@@ -108,5 +180,25 @@ func modelsEndpoint(baseURL string) (string, error) {
 	}
 	parsed.Path = path + "/models"
 	parsed.RawQuery = ""
+	return parsed.String(), nil
+}
+
+// geminiModelsEndpoint 生成 Gemini 原生模型列表地址：{base}/v1beta/models?key=...
+// base 已经带 /v1beta 或 /v1 时先剥掉，避免拼成 /v1beta/v1beta/models。
+func geminiModelsEndpoint(baseURL, key string) (string, error) {
+	parsed, err := url.Parse(baseURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", errors.New("接口地址必须是完整的 http(s) 地址")
+	}
+	path := strings.TrimRight(parsed.Path, "/")
+	lower := strings.ToLower(path)
+	if strings.HasSuffix(lower, "/v1beta") || strings.HasSuffix(lower, "/v1") {
+		path = path[:strings.LastIndex(path, "/")]
+	}
+	parsed.Path = strings.TrimRight(path, "/") + "/v1beta/models"
+	query := parsed.Query()
+	query.Set("key", key)
+	query.Set("pageSize", "1000")
+	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
 }
