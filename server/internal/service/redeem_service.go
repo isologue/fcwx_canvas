@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,8 +32,50 @@ type RedeemService struct {
 	credit *CreditService
 }
 
+// redeemSettingsKey 是 shared_configs 里存兑换码购买地址的键。
+const redeemSettingsKey = "redeem"
+
+// RedeemSettings 是用户端「获取兑换码」按钮跳转的网站地址。
+type RedeemSettings struct {
+	PurchaseURL string `json:"purchaseUrl"`
+}
+
 func NewRedeemService(db *gorm.DB, credit *CreditService) *RedeemService {
 	return &RedeemService{db: db, credit: credit}
+}
+
+// ReadSettings 读取兑换码购买地址；未配置时返回空字符串。
+func (s *RedeemService) ReadSettings() (RedeemSettings, error) {
+	var raw string
+	if err := s.db.Raw(`SELECT config_json::text FROM shared_configs WHERE config_key = ? LIMIT 1`, redeemSettingsKey).Scan(&raw).Error; err != nil {
+		return RedeemSettings{}, err
+	}
+	var settings RedeemSettings
+	if strings.TrimSpace(raw) != "" && raw != "null" {
+		_ = json.Unmarshal([]byte(raw), &settings)
+	}
+	return settings, nil
+}
+
+// WriteSettings 保存兑换码购买地址，留空表示不展示「获取兑换码」入口。
+func (s *RedeemService) WriteSettings(settings RedeemSettings) (RedeemSettings, error) {
+	purchaseURL := strings.TrimSpace(settings.PurchaseURL)
+	if purchaseURL != "" && !strings.HasPrefix(purchaseURL, "http://") && !strings.HasPrefix(purchaseURL, "https://") {
+		return RedeemSettings{}, errors.New("网站地址必须以 http:// 或 https:// 开头")
+	}
+	payload, err := json.Marshal(RedeemSettings{PurchaseURL: purchaseURL})
+	if err != nil {
+		return RedeemSettings{}, err
+	}
+	if err := s.db.Exec(
+		`INSERT INTO shared_configs (config_key, config_json, webdav_json, updated_at)
+		 VALUES (?, ?::jsonb, '{}'::jsonb, NOW())
+		 ON CONFLICT (config_key) DO UPDATE SET config_json = EXCLUDED.config_json, updated_at = NOW()`,
+		redeemSettingsKey, string(payload),
+	).Error; err != nil {
+		return RedeemSettings{}, err
+	}
+	return RedeemSettings{PurchaseURL: purchaseURL}, nil
 }
 
 // GenerateInput 是批量生成兑换码的入参。

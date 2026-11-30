@@ -146,3 +146,38 @@ func (h *RedeemHandler) AdminRevoke(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"count": count})
 }
+
+// PublicSettings 返回兑换码购买地址，供钱包展示「获取兑换码」按钮。
+func (h *RedeemHandler) PublicSettings(c *gin.Context) {
+	settings, err := h.service.ReadSettings()
+	if err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}
+
+// AdminGetSettings 返回兑换码获取网站的配置。
+func (h *RedeemHandler) AdminGetSettings(c *gin.Context) {
+	settings, err := h.service.ReadSettings()
+	if err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}
+
+// AdminSaveSettings 保存兑换码获取网站，留空表示不展示入口。
+func (h *RedeemHandler) AdminSaveSettings(c *gin.Context) {
+	var input service.RedeemSettings
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Abort(c, 400, 400, "请求参数格式错误")
+		return
+	}
+	settings, err := h.service.WriteSettings(input)
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}

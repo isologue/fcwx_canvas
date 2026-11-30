@@ -69,6 +69,10 @@ export async function refreshMoaiWallet(): Promise<WalletSummary> {
     return request<WalletSummary>("/go-api/wallet/moai/refresh", { method: "POST" });
 }
 
+export async function fetchRedeemConfig(): Promise<{ purchaseUrl: string }> {
+    return request<{ purchaseUrl: string }>("/go-api/redeem-config");
+}
+
 export async function fetchRelayUsage(page = 0, size = 10): Promise<RelayUsagePage> {
     return request<RelayUsagePage>(`/go-api/wallet/moai/usage?page=${page}&size=${size}`);
 }

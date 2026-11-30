@@ -4,7 +4,11 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- 钱包补充：MOAI 用量 + 获取令牌引导 + BYOK 标记：
+- 兑换码获取网站配置 + 钱包入口：
+  - 管理后台「兑换码」页新增「兑换码获取网站」配置项，保存到 `shared_configs`（`config_key = 'redeem'`，字段 `purchaseUrl`），留空表示不展示入口。
+  - 钱包「我没有 MOAI 账号」卡片新增「获取兑换码」按钮：管理员配置后点击会在新标签页打开该地址；未配置时按钮禁用并提示「管理员还没有配置兑换码获取网站」。
+  - 新增接口：用户端只读 `GET /api/redeem-config`；管理端 `GET/PUT /api/admin/redeem-config`（只接受 http/https 地址）。
+  - 已实测：后台保存 `https://example.com/redeem-test` → 用户端接口返回一致 → 钱包按钮可点击并新开正确地址 → 清空后按钮恢复禁用。- 钱包补充：MOAI 用量 + 获取令牌引导 + BYOK 标记：
   - 钱包绑定后新增「MOAI 用量」列表：用访问令牌调 `GET /api/log/self` 分页展示模型、令牌名、消耗额度、耗时；注明包含该 MOAI 账号下其它 key 的调用。
   - 钱包右上角「如何获取令牌」打开三步引导弹窗（登录 MOAI → 个人设置/安全 → 生成并复制访问令牌），并提示不要用管理员令牌。
   - 生成记录的小字 meta 会显示「MOAI 余额」，表示这次请求走的是用户自己的 MOAI key、不扣平台点数；实现方式是 Go 代理成功转发时回 `X-Canvas-BYOK: 1`，Next 的 `/api/ai-proxy` 把它列入响应头白名单，前端写入 `requestMeta.byok`。

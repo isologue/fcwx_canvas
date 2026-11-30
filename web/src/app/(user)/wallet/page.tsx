@@ -5,7 +5,7 @@ import Link from "next/link";
 import { App, Button, Input, Modal, Tag, Tooltip } from "antd";
 import { Coins, ExternalLink, KeyRound, LogIn, RefreshCw, Settings2, Ticket, Unplug, Wallet } from "lucide-react";
 
-import { bindMoaiAccount, fetchRelayUsage, fetchWalletSummary, refreshMoaiWallet, unbindMoaiAccount, type RelayUsageLog, type WalletSummary } from "@/services/api/wallet";
+import { bindMoaiAccount, fetchRedeemConfig, fetchRelayUsage, fetchWalletSummary, refreshMoaiWallet, unbindMoaiAccount, type RelayUsageLog, type WalletSummary } from "@/services/api/wallet";
 
 type Transaction = {
     id: string;
@@ -47,6 +47,7 @@ export default function WalletPage() {
     const [usagePage, setUsagePage] = useState(0);
     const [usageLoading, setUsageLoading] = useState(false);
     const [guideOpen, setGuideOpen] = useState(false);
+    const [redeemUrl, setRedeemUrl] = useState("");
 
     const loadUsage = useCallback(async (page = 0) => {
         setUsageLoading(true);
@@ -65,13 +66,15 @@ export default function WalletPage() {
 
     const load = useCallback(async () => {
         try {
-            const [wallet, history] = await Promise.all([
+            const [wallet, history, redeem] = await Promise.all([
                 fetchWalletSummary(),
                 fetch("/go-api/credits/transactions?limit=10", { cache: "no-store" })
                     .then((res) => res.json())
                     .catch(() => null),
+                fetchRedeemConfig().catch(() => ({ purchaseUrl: "" })),
             ]);
             setSummary(wallet);
+            setRedeemUrl(redeem?.purchaseUrl || "");
             if (history?.code === 0) setTransactions((history.data?.transactions || []) as Transaction[]);
             if (wallet.binding?.bound && wallet.binding.status !== "invalid") void loadUsage(0);
         } catch (error) {
@@ -287,6 +290,18 @@ export default function WalletPage() {
                             <Button type="primary" loading={redeeming} onClick={() => void redeem()}>
                                 立即兑换
                             </Button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                                icon={<ExternalLink className="size-3.5" />}
+                                disabled={!redeemUrl}
+                                onClick={() => {
+                                    if (redeemUrl) window.open(redeemUrl, "_blank", "noopener,noreferrer");
+                                }}
+                            >
+                                获取兑换码
+                            </Button>
+                            <span className="text-xs text-fg-faint">{redeemUrl ? "前往兑换码购买页面" : "管理员还没有配置兑换码获取网站"}</span>
                         </div>
                         <p className="text-xs text-fg-faint">点数不足时可用兑换码充值，或联系管理员。扣费失败的生成会自动退回点数。</p>
                         <div className="rounded-lg border border-line bg-background px-3 py-2 text-xs text-fg-muted">

@@ -164,6 +164,8 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 兑换码：用户用码充点数
 		authorized.POST("/credits/redeem", redeemHandler.Redeem)
+		// 兑换码购买地址：钱包里「获取兑换码」按钮跳转用
+		authorized.GET("/redeem-config", redeemHandler.PublicSettings)
 
 		// 钱包：平台点数 + MOAI 绑定/余额同步/解绑
 		authorized.GET("/wallet/summary", walletHandler.Summary)
@@ -233,6 +235,8 @@ func Register(router *gin.Engine, deps Deps) {
 		admin.POST("/redeem-codes", redeemHandler.AdminGenerate)
 		admin.GET("/redeem-codes", redeemHandler.AdminList)
 		admin.DELETE("/redeem-codes", redeemHandler.AdminRevoke)
+		admin.GET("/redeem-config", redeemHandler.AdminGetSettings)
+		admin.PUT("/redeem-config", redeemHandler.AdminSaveSettings)
 
 		// 调用日志
 		admin.GET("/ai-logs", aiCallLogHandler.AdminList)

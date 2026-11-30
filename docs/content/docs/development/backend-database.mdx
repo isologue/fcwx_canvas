@@ -170,6 +170,7 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 - `relay_group` 为空 = 自动：模型 `enable_groups` ∩ 用户可用分组，按「模型价 × 分组 ratio」从低到高排序，逐个尝试，直到成功；`点数不足` / `内容拒绝` / 参数错误不重试
 - 没有 `model` 字段的轮询请求沿用 `last_group` 的 key
 - 钱包「MOAI 用量」用同一个访问令牌调 `GET /api/log/self?p=0&size=N`，只读展示；`GET /api/wallet/moai/usage` 是本站对外的分页接口
+- 兑换码获取网站存在 `shared_configs` 的另一行：`config_key='redeem'`，`config_json = {"purchaseUrl": "..."}`；用户端读 `/api/redeem-config`，管理端在「兑换码」页读写 `/api/admin/redeem-config`
 - 后台「渠道管理 → 模型行 → 中转分组」下拉的选项来自 `GET /api/admin/relay-groups`（服务端聚合公开的 `/api/pricing`）
 
 访问令牌能列出/创建/删除账号下的全部 API Key，属于高敏凭证：只加密存服务端，前端只显示是否已绑定；环境变量 `MOAI_BASE_URL` 指定绑定时使用的中转站地址（默认 `https://direct-iav.moai.wiki`），`MOAI_HOST_SUFFIX` 控制哪些渠道走 BYOK。

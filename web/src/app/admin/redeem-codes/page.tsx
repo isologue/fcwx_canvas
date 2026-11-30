@@ -65,6 +65,9 @@ export default function RedeemCodesPage() {
     const [genOpen, setGenOpen] = useState(false);
     const [generating, setGenerating] = useState(false);
     const [created, setCreated] = useState<RedeemCode[]>([]);
+    // 兑换码获取网站：钱包里「获取兑换码」按钮会跳到这里。
+    const [purchaseUrl, setPurchaseUrl] = useState("");
+    const [savingPurchase, setSavingPurchase] = useState(false);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -85,7 +88,35 @@ export default function RedeemCodesPage() {
 
     useEffect(() => {
         void load();
+        void (async () => {
+            try {
+                const payload = await readJSON<{ purchaseUrl: string }>(await fetch("/go-api/admin/redeem-config", { cache: "no-store" }));
+                if (payload.code === 0) setPurchaseUrl(payload.data?.purchaseUrl || "");
+            } catch {
+                // 配置读不到不影响兑换码列表。
+            }
+        })();
     }, [load]);
+
+    const savePurchaseUrl = async () => {
+        setSavingPurchase(true);
+        try {
+            const payload = await readJSON<{ purchaseUrl: string }>(
+                await fetch("/go-api/admin/redeem-config", {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ purchaseUrl: purchaseUrl.trim() }),
+                }),
+            );
+            if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
+            setPurchaseUrl(payload.data?.purchaseUrl || "");
+            message.success("兑换码获取网站已保存");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
+        } finally {
+            setSavingPurchase(false);
+        }
+    };
 
     const openGenerate = () => {
         form.setFieldsValue({ count: 10, credits: 100, note: "", expiresAt: null });
@@ -222,6 +253,20 @@ export default function RedeemCodesPage() {
                         </Button>
                     </div>
 
+                    <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+                        <div className="flex min-w-64 flex-1 flex-col gap-1">
+                            <span className="text-sm text-fg">兑换码获取网站</span>
+                            <Input
+                                value={purchaseUrl}
+                                onChange={(event) => setPurchaseUrl(event.target.value)}
+                                placeholder="https://example.com/buy  （留空则钱包不展示「获取兑换码」按钮）"
+                            />
+                            <span className="text-xs text-fg-faint">用户在钱包「我没有 MOAI 账号」里点「获取兑换码」会跳到这个地址。</span>
+                        </div>
+                        <Button type="primary" loading={savingPurchase} onClick={() => void savePurchaseUrl()}>
+                            保存
+                        </Button>
+                    </div>
                     <div className="grid gap-4 sm:grid-cols-3">
                         <div className="rounded-lg border border-line bg-surface px-4 py-3">
                             <div className="text-xs text-fg-muted">兑换码总数</div>
