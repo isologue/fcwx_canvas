@@ -4,7 +4,10 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- MOAI 用量只看当天：
+- MOAI 后台链接改为可配置：
+  - 「更早的记录去 MOAI 后台」原来由绑定时的 Base URL + `/console/log` 拼出，换域名后旧绑定会一直指向旧地址；现在改为服务端环境变量 `MOAI_CONSOLE_URL`（默认 `${MOAI_BASE_URL}/console/log`），所有用户共用，重启即生效。
+  - `docker-compose.local.yml` 的 server 环境新增 `MOAI_BASE_URL`、`MOAI_CONSOLE_URL`、`MOAI_HOST_SUFFIX`（均有默认值，可直接改或放 `.env`）。
+  - 刷新余额时会把绑定记录的 `base_url` 更新为当前 `MOAI_BASE_URL`；换域名时的完整步骤：改渠道管理里的渠道 Base URL → 改 `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`（顶级域变了再改 `MOAI_HOST_SUFFIX`）→ 重启 server/app → 用户钱包点「刷新余额」或重新绑定。- MOAI 用量只看当天：
   - 钱包「MOAI 用量」默认只拉当天（按浏览器本地时区计算起止时间戳），通过 MOAI `/api/log/self` 的 `start_timestamp/end_timestamp` 过滤。
   - 页面标题改为「仅展示今天的记录」，底部/空态提供「更早的记录去 MOAI 后台」链接，跳到绑定中转站的 `/console/log`（`consoleUrl` 由绑定 Base URL 拼出）。
   - 分页改为带页码的 `1 2 3 …` 分页器（每页 10 条），实测当天 357 条显示 1/2/3/4/5/36 页，切到第 2 页会请求 `page=1` 并高亮当前页。

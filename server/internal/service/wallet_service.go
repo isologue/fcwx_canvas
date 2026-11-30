@@ -25,6 +25,7 @@ type WalletService struct {
 	db         *gorm.DB
 	cipher     *crypto.Cipher
 	moai       *MoaiClient
+	consoleURL string
 	hostSuffix string
 
 	pricingMu sync.Mutex
@@ -32,8 +33,8 @@ type WalletService struct {
 	pricingAt time.Time
 }
 
-func NewWalletService(db *gorm.DB, cipher *crypto.Cipher, moai *MoaiClient, hostSuffix string) *WalletService {
-	return &WalletService{db: db, cipher: cipher, moai: moai, hostSuffix: strings.TrimPrefix(hostSuffix, ".")}
+func NewWalletService(db *gorm.DB, cipher *crypto.Cipher, moai *MoaiClient, consoleURL, hostSuffix string) *WalletService {
+	return &WalletService{db: db, cipher: cipher, moai: moai, consoleURL: strings.TrimRight(consoleURL, "/"), hostSuffix: strings.TrimPrefix(hostSuffix, ".")}
 }
 
 type WalletBindingView struct {
@@ -403,7 +404,7 @@ func (s *WalletService) bindingView(binding model.RelayBinding) WalletBindingVie
 		SyncedAt:         syncedAt,
 		Groups:           groups,
 		KeyGroups:        keyGroups,
-		ConsoleURL:       strings.TrimRight(binding.BaseURL, "/") + "/console/log",
+		ConsoleURL:       s.consoleURL,
 	}
 }
 

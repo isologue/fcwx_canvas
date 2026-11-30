@@ -81,7 +81,7 @@ func Register(router *gin.Engine, deps Deps) {
 
 	// MOAI 绑定与 BYOK：钱包绑定、余额同步、按分组创建 API Key。
 	moaiClient := service.NewMoaiClient(deps.Config.MOAIBaseURL)
-	walletService := service.NewWalletService(deps.DB, deps.Cipher, moaiClient, deps.Config.MOAIHostSuffix)
+	walletService := service.NewWalletService(deps.DB, deps.Cipher, moaiClient, deps.Config.MOAIConsoleURL, deps.Config.MOAIHostSuffix)
 	walletHandler := handler.NewWalletHandler(walletService)
 
 	// 代理层需要扣点，因此在拿到 creditService 之后再构造。

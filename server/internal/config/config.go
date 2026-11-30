@@ -20,23 +20,30 @@ type Config struct {
 	CORSOrigins []string
 	// MOAIBaseURL 是用户绑定 MOAI 账号、查询余额、创建 API Key 的中转站地址。
 	MOAIBaseURL string
+	// MOAIConsoleURL 是钱包「更早的记录去 MOAI 后台」跳转的地址。
+	MOAIConsoleURL string
 	// MOAIHostSuffix 用于判断渠道是否走同一条 MOAI 中转（BYOK 只对这一类渠道生效）。
 	MOAIHostSuffix string
 }
 
 func Load() Config {
-	return Config{
-		Port:          env("PORT", "8080"),
-		DatabaseURL:   env("DATABASE_URL", defaultDatabaseURL()),
-		JWTSecret:     env("JWT_SECRET", "infinite-canvas-dev-secret"),
-		JWTExpireHour: envInt("JWT_EXPIRE_HOURS", 168),
-		AdminUsername: env("ADMIN_USERNAME", "admin"),
-		AdminPassword: env("ADMIN_PASSWORD", "admin"),
-		EncryptionKey: env("ENCRYPTION_KEY", ""),
-		CORSOrigins:   strings.Split(env("CORS_ORIGINS", "http://127.0.0.1:3003,http://localhost:3003"), ","),
-		MOAIBaseURL:   strings.TrimRight(env("MOAI_BASE_URL", "https://direct-iav.moai.wiki"), "/"),
+	config := Config{
+		Port:           env("PORT", "8080"),
+		DatabaseURL:    env("DATABASE_URL", defaultDatabaseURL()),
+		JWTSecret:      env("JWT_SECRET", "infinite-canvas-dev-secret"),
+		JWTExpireHour:  envInt("JWT_EXPIRE_HOURS", 168),
+		AdminUsername:  env("ADMIN_USERNAME", "admin"),
+		AdminPassword:  env("ADMIN_PASSWORD", "admin"),
+		EncryptionKey:  env("ENCRYPTION_KEY", ""),
+		CORSOrigins:    strings.Split(env("CORS_ORIGINS", "http://127.0.0.1:3003,http://localhost:3003"), ","),
+		MOAIBaseURL:    strings.TrimRight(env("MOAI_BASE_URL", "https://direct-iav.moai.wiki"), "/"),
+		MOAIConsoleURL: strings.TrimRight(env("MOAI_CONSOLE_URL", ""), "/"),
 		MOAIHostSuffix: env("MOAI_HOST_SUFFIX", "moai.wiki"),
 	}
+	if config.MOAIConsoleURL == "" {
+		config.MOAIConsoleURL = config.MOAIBaseURL + "/console/log"
+	}
+	return config
 }
 
 func defaultDatabaseURL() string {
