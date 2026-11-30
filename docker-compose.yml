@@ -37,6 +37,10 @@ services:
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
       LOCKED_CHANNEL_BASE_URLS: ${LOCKED_CHANNEL_BASE_URLS:-}
       LOCKED_CHANNEL_BASE_URL: ${LOCKED_CHANNEL_BASE_URL:-https://moai.wiki}
+      # MOAI 中转站配置：如果 Go server 是独立容器，同样要在这台 server 上设置。
+      MOAI_BASE_URL: ${MOAI_BASE_URL:-https://direct-iav.moai.wiki}
+      MOAI_CONSOLE_URL: ${MOAI_CONSOLE_URL:-https://direct-iav.moai.wiki/console/log}
+      MOAI_HOST_SUFFIX: ${MOAI_HOST_SUFFIX:-moai.wiki}
     restart: unless-stopped
 
 volumes:

@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [修复] 补上 compose 里的 MOAI 环境变量（local 的 server 与 docker-compose.yml 的 app）。
+
 + [优化] MOAI 后台链接改为环境变量可配置，换域名不用改代码。
 
 + [优化] 钱包 MOAI 用量改用带页码的分页器。
