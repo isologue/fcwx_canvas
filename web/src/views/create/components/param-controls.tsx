@@ -1,11 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Dropdown, Popover, Tooltip } from "antd";
+import { Button, Dropdown, InputNumber, Popover, Tooltip } from "antd";
 import type { ReactNode } from "react";
-import { Check, ChevronDown, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, SlidersHorizontal } from "lucide-react";
 
 export type ParamOption = { value: string; label: string };
+
+export type ParamCustom = {
+    /** 自定义按钮文案，默认「自定义」。 */
+    label?: string;
+    /** 数值单位，例如 s。 */
+    unit?: string;
+    min?: number;
+    max?: number;
+};
 
 
 export type CompactParamGroup = {
@@ -13,8 +22,68 @@ export type CompactParamGroup = {
     value: string;
     options: ParamOption[];
     onChange: (value: string) => void;
+    custom?: ParamCustom;
 };
 
+function CompactParamGroupEditor({ group }: { group: CompactParamGroup }) {
+    const custom = group.custom;
+    const [editing, setEditing] = useState(false);
+    const [draft, setDraft] = useState<number | null>(Number(group.value) || custom?.min || 1);
+    const customSelected = Boolean(custom) && !group.options.some((option) => option.value === group.value);
+    const commitCustom = () => {
+        if (!custom) return;
+        const min = custom.min ?? 1;
+        const max = custom.max ?? 30;
+        const next = Math.max(min, Math.min(max, Math.round(Number(draft) || min)));
+        setDraft(next);
+        group.onChange(String(next));
+        setEditing(false);
+    };
+    return (
+        <div>
+            <div className="mb-1.5 text-xs text-fg-muted">{group.label}</div>
+            <div className="grid grid-cols-4 gap-1">
+                {group.options.map((option) => {
+                    const selected = option.value === group.value;
+                    return (
+                        <button
+                            key={option.value}
+                            type="button"
+                            onClick={() => {
+                                group.onChange(option.value);
+                                setEditing(false);
+                            }}
+                            className={`flex h-8 items-center justify-center truncate rounded-md border px-1 text-xs transition ${selected ? "border-fg bg-surface-hover font-medium text-fg" : "border-line text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
+                        >
+                            {option.label}
+                        </button>
+                    );
+                })}
+                {custom ? (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setDraft(Number(group.value) || custom.min || 1);
+                            setEditing(true);
+                        }}
+                        className={`flex h-8 items-center justify-center truncate rounded-md border px-1 text-xs transition ${customSelected ? "border-fg bg-surface-hover font-medium text-fg" : "border-line text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
+                    >
+                        {custom.label || "自定义"}
+                    </button>
+                ) : null}
+            </div>
+            {custom && editing ? (
+                <div className="mt-1.5 flex items-center gap-2">
+                    <InputNumber size="small" min={custom.min ?? 1} max={custom.max ?? 30} value={draft} onChange={setDraft} className="w-24" />
+                    <span className="text-xs text-fg-faint">{custom.unit || "s"}</span>
+                    <Button size="small" type="primary" onClick={commitCustom}>
+                        确定
+                    </Button>
+                </div>
+            ) : null}
+        </div>
+    );
+}
 /**
  * 窄窗口下的「参数」胶囊：把放不下的参数收进一个气泡里。
  * 用直接的按钮选择，不再嵌套 Popover，避免点一下参数就把外层气泡关掉。
@@ -29,21 +98,7 @@ export function CompactParamsPill({ groups, extra }: { groups: CompactParamGroup
             content={
                 <div className="flex w-[340px] flex-col gap-3">
                     {groups.map((group) => (
-                        <div key={group.label}>
-                            <div className="mb-1.5 text-xs text-fg-muted">{group.label}</div>
-                            <div className="flex flex-wrap gap-1">
-                                {group.options.map((option) => (
-                                    <button
-                                        key={option.value}
-                                        type="button"
-                                        onClick={() => group.onChange(option.value)}
-                                        className={`rounded-full border px-2.5 py-1 text-xs transition ${option.value === group.value ? "border-fg bg-surface-hover text-fg" : "border-line text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
-                                    >
-                                        {option.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
+                        <CompactParamGroupEditor key={group.label} group={group} />
                     ))}
                     {extra}
                 </div>
@@ -58,8 +113,8 @@ export function CompactParamsPill({ groups, extra }: { groups: CompactParamGroup
     );
 }
 /**
- * 分段滑块胶囊：平时只显示当前值，点击后在气泡里展开滑块。
- * 展开后可在轨道上点击或拖动切换，选完自动关闭。
+ * 参数选择：按钮显示「参数名 + 当前值」，点开后在网格里直接选择。
+ * 支持额外加一个「自定义」数值（例如视频时长）。
  */
 export function SliderPill({
     options,
@@ -67,6 +122,7 @@ export function SliderPill({
     onChange,
     ariaLabel,
     hint,
+    custom,
 }: {
     options: ParamOption[];
     value: string;
@@ -74,32 +130,78 @@ export function SliderPill({
     ariaLabel: string;
     /** 悬停提示：拿到当前值和它的显示名，返回一句说明。 */
     hint?: (value: string, label: string) => string;
+    custom?: ParamCustom;
 }) {
+    const [open, setOpen] = useState(false);
+    const [editingCustom, setEditingCustom] = useState(false);
+    const [customDraft, setCustomDraft] = useState<number | null>(null);
     const foundIndex = options.findIndex((option) => option.value === value);
+    const customSelected = Boolean(custom) && foundIndex < 0;
     // 配置里可能存着不在选项里的值（例如历史默认 720），这时按原值显示，别假装成第一项。
-    const current = foundIndex >= 0 ? options[foundIndex] : { value, label: /^\d+$/.test(value) ? `${value}p` : value };
+    const current = foundIndex >= 0 ? options[foundIndex] : { value, label: custom ? `${value}${custom.unit || ""}` : /^\d+$/.test(value) ? `${value}p` : value };
+
+    const commitCustom = () => {
+        if (!custom) return;
+        const min = custom.min ?? 1;
+        const max = custom.max ?? 30;
+        const next = Math.max(min, Math.min(max, Math.round(Number(customDraft) || min)));
+        setCustomDraft(next);
+        onChange(String(next));
+        setEditingCustom(false);
+        setOpen(false);
+    };
 
     const popover = (
         <Popover
             trigger="click"
             placement="top"
             arrow={{ pointAtCenter: true }}
+            open={open}
+            onOpenChange={(next) => {
+                setOpen(next);
+                if (!next) setEditingCustom(false);
+            }}
             content={
-                <div className="flex w-56 flex-col gap-0.5">
-                    {options.map((option) => {
-                        const selected = option.value === value;
-                        return (
+                <div className="flex w-[320px] flex-col gap-2">
+                    <div className="grid grid-cols-4 gap-1">
+                        {options.map((option) => {
+                            const selected = option.value === value;
+                            return (
+                                <button
+                                    key={option.value}
+                                    type="button"
+                                    onClick={() => {
+                                        onChange(option.value);
+                                        setOpen(false);
+                                    }}
+                                    className={`flex h-8 items-center justify-center truncate rounded-md border px-1 text-xs transition ${selected ? "border-fg bg-surface-hover font-medium text-fg" : "border-line text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
+                                >
+                                    {option.label}
+                                </button>
+                            );
+                        })}
+                        {custom ? (
                             <button
-                                key={option.value}
                                 type="button"
-                                onClick={() => onChange(option.value)}
-                                className={`flex items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition ${selected ? "bg-surface-hover font-medium text-fg" : "text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
+                                onClick={() => {
+                                    setCustomDraft(Number(value) || custom.min || 1);
+                                    setEditingCustom(true);
+                                }}
+                                className={`flex h-8 items-center justify-center truncate rounded-md border px-1 text-xs transition ${customSelected ? "border-fg bg-surface-hover font-medium text-fg" : "border-line text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
                             >
-                                <span>{option.label}</span>
-                                {selected ? <Check className="size-3.5 shrink-0 text-fg" /> : null}
+                                {custom.label || "自定义"}
                             </button>
-                        );
-                    })}
+                        ) : null}
+                    </div>
+                    {custom && editingCustom ? (
+                        <div className="flex items-center gap-2 border-t border-line pt-2">
+                            <InputNumber size="small" min={custom.min ?? 1} max={custom.max ?? 30} value={customDraft} onChange={setCustomDraft} className="w-24" />
+                            <span className="text-xs text-fg-faint">{custom.unit || "s"}</span>
+                            <Button size="small" type="primary" onClick={commitCustom}>
+                                确定
+                            </Button>
+                        </div>
+                    ) : null}
                 </div>
             }
         >
@@ -118,6 +220,7 @@ export function SliderPill({
             title={<span className="block max-w-[260px] leading-5">{hint(value, current?.label || "")}</span>}
             placement="top"
             mouseEnterDelay={0.35}
+            open={open ? false : undefined}
         >
             <span className="inline-flex">{popover}</span>
         </Tooltip>

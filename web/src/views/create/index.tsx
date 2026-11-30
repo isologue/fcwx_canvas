@@ -167,6 +167,7 @@ const VSECONDS_OPTIONS: ParamOption[] = [
     { value: "10", label: "10s" },
     { value: "12", label: "12s" },
     { value: "15", label: "15s" },
+    { value: "30", label: "30s" },
 ];
 // MiniMax 的工作流决定视频怎么生成（文生 / 首尾帧 / 多参考…），其余渠道没有这个概念。
 const VWORKFLOW_OPTIONS: ParamOption[] = [
@@ -1798,7 +1799,7 @@ export default function QuickCreatePage() {
         : mode === "video"
           ? [
                 { label: "清晰度", value: videoQualityValue, options: videoQualityOptions, onChange: (value) => updateConfig("vquality", value) },
-                { label: "时长", value: effectiveConfig.videoSeconds || "6", options: VSECONDS_OPTIONS, onChange: (value) => updateConfig("videoSeconds", value) },
+                { label: "时长", value: effectiveConfig.videoSeconds || "6", options: VSECONDS_OPTIONS, onChange: (value) => updateConfig("videoSeconds", value), custom: { label: "自定义", unit: "s", min: 1, max: 30 } },
                 ...(videoSupportsWorkflow
                     ? [
                           {
@@ -2234,7 +2235,7 @@ export default function QuickCreatePage() {
                                         />
                                         <span className="contents max-[1365px]:hidden">
                                             <SliderPill ariaLabel="清晰度" options={videoQualityOptions} value={videoQualityValue} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
-                                            <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
+                                            <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} custom={{ label: "自定义", unit: "s", min: 1, max: 30 }} />
                                             {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
                                             <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
                                         </span>
