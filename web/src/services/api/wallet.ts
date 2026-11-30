@@ -73,7 +73,7 @@ export async function refreshMoaiWallet(): Promise<WalletSummary> {
 export type RelaySettings = {
     baseUrl: string;
     consoleUrl: string;
-    hostSuffix: string;
+    hostPatterns: string;
 };
 
 export async function fetchRelaySettings(): Promise<RelaySettings> {

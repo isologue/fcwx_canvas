@@ -81,9 +81,9 @@ func Register(router *gin.Engine, deps Deps) {
 
 	// MOAI 绑定与 BYOK：钱包绑定、余额同步、按分组创建 API Key。
 	relaySettings := service.NewRelaySettingsService(deps.DB, service.RelaySettings{
-		BaseURL:    deps.Config.MOAIBaseURL,
-		ConsoleURL: deps.Config.MOAIConsoleURL,
-		HostSuffix: deps.Config.MOAIHostSuffix,
+		BaseURL:      deps.Config.MOAIBaseURL,
+		ConsoleURL:   deps.Config.MOAIConsoleURL,
+		HostPatterns: deps.Config.MOAIHostPatterns,
 	})
 	moaiClient := service.NewMoaiClient(relaySettings)
 	walletService := service.NewWalletService(deps.DB, deps.Cipher, moaiClient, relaySettings)
@@ -137,13 +137,13 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 用户端：可选模型清单，不含密钥
 		authorized.GET("/models", channelHandler.PublicList)
-	authorized.GET("/user-models", userModelHandler.PublicList)
-	authorized.GET("/user-models/:id/candidates", userModelHandler.Resolve)
+		authorized.GET("/user-models", userModelHandler.PublicList)
+		authorized.GET("/user-models/:id/candidates", userModelHandler.Resolve)
 
 		// AI 服务端代理：真实密钥只在 Go 侧注入，浏览器拿不到。
 		authorized.Any("/ai-proxy", proxyHandler.Forward)
-	// 异步任务终态结算：失败退款、成功清除登记。
-	authorized.POST("/generation/settle", proxyHandler.Settle)
+		// 异步任务终态结算：失败退款、成功清除登记。
+		authorized.POST("/generation/settle", proxyHandler.Settle)
 
 		// 点数：生成前扣点、失败退回、查余额与流水
 		authorized.GET("/credits/balance", creditHandler.Balance)
@@ -165,7 +165,7 @@ func Register(router *gin.Engine, deps Deps) {
 		authorized.POST("/storage/videos/import", importHandler.ImportVideo)
 		authorized.POST("/storage/audios/import", importHandler.ImportAudio)
 		authorized.POST("/storage/editable-files/import", fileLogHandler.StoreResources)
-	authorized.POST("/storage/editable-files/import-urls", fileLogHandler.StoreResourcesByURLs)
+		authorized.POST("/storage/editable-files/import-urls", fileLogHandler.StoreResourcesByURLs)
 
 		// 兑换码：用户用码充点数
 		authorized.POST("/credits/redeem", redeemHandler.Redeem)
@@ -201,25 +201,25 @@ func Register(router *gin.Engine, deps Deps) {
 	admin := api.Group("/admin", middleware.RequireSession(deps.Sessions), middleware.RequireAdmin())
 	{
 		admin.PUT("/site", siteHandler.Save)
-	admin.GET("/showcase", showcaseHandler.AdminList)
-	admin.POST("/showcase", showcaseHandler.Save)
-	admin.POST("/showcase/reorder", showcaseHandler.Reorder)
-	admin.DELETE("/showcase/:id", showcaseHandler.Delete)
-	admin.GET("/channels", channelHandler.AdminList)
+		admin.GET("/showcase", showcaseHandler.AdminList)
+		admin.POST("/showcase", showcaseHandler.Save)
+		admin.POST("/showcase/reorder", showcaseHandler.Reorder)
+		admin.DELETE("/showcase/:id", showcaseHandler.Delete)
+		admin.GET("/channels", channelHandler.AdminList)
 		admin.POST("/channels", channelHandler.Save)
 		admin.DELETE("/channels/:id", channelHandler.Delete)
 		admin.POST("/channels/credentials", channelHandler.SaveCredential)
-	admin.DELETE("/channels/credentials/:id", channelHandler.DeleteCredential)
-	admin.POST("/channels/credentials/:id/models/fetch", channelHandler.FetchModels)
-	admin.POST("/channels/models", channelHandler.SaveModel)
+		admin.DELETE("/channels/credentials/:id", channelHandler.DeleteCredential)
+		admin.POST("/channels/credentials/:id/models/fetch", channelHandler.FetchModels)
+		admin.POST("/channels/models", channelHandler.SaveModel)
 		admin.DELETE("/channels/models/:id", channelHandler.DeleteModel)
 
-	admin.GET("/user-model-groups", userModelHandler.AdminList)
-	admin.POST("/user-model-groups", userModelHandler.SaveGroup)
-	admin.DELETE("/user-model-groups/:id", userModelHandler.DeleteGroup)
-	admin.POST("/user-models", userModelHandler.SaveModel)
-	admin.DELETE("/user-models/:id", userModelHandler.DeleteModel)
-	admin.POST("/user-models/:id/candidates", userModelHandler.SetCandidates)
+		admin.GET("/user-model-groups", userModelHandler.AdminList)
+		admin.POST("/user-model-groups", userModelHandler.SaveGroup)
+		admin.DELETE("/user-model-groups/:id", userModelHandler.DeleteGroup)
+		admin.POST("/user-models", userModelHandler.SaveModel)
+		admin.DELETE("/user-models/:id", userModelHandler.DeleteModel)
+		admin.POST("/user-models/:id/candidates", userModelHandler.SetCandidates)
 
 		// 点数运营：给用户增减点数、查看某个用户的流水
 		admin.POST("/credits/adjust", adminCreditHandler.Adjust)
@@ -277,4 +277,3 @@ func Register(router *gin.Engine, deps Deps) {
 		admin.DELETE("/users", authHandler.AdminDeleteUser)
 	}
 }
-

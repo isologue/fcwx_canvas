@@ -27,7 +27,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
     const [testingWebdav, setTestingWebdav] = useState(false);
     const [syncingWebdav, setSyncingWebdav] = useState(false);
     // 中转站（BYOK）配置，仅管理员可见，保存后立即生效。
-    const [relaySettings, setRelaySettings] = useState<RelaySettings>({ baseUrl: "", consoleUrl: "", hostSuffix: "" });
+    const [relaySettings, setRelaySettings] = useState<RelaySettings>({ baseUrl: "", consoleUrl: "", hostPatterns: "" });
     const [savingRelay, setSavingRelay] = useState(false);
     const config = useConfigStore((state) => state.config);
     const webdav = useConfigStore((state) => state.webdav);
@@ -52,7 +52,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
     useEffect(() => {
         if (!canManagePromptSources) return;
         void fetchRelaySettings()
-            .then((settings) => setRelaySettings({ baseUrl: settings.baseUrl || "", consoleUrl: settings.consoleUrl || "", hostSuffix: settings.hostSuffix || "" }))
+            .then((settings) => setRelaySettings({ baseUrl: settings.baseUrl || "", consoleUrl: settings.consoleUrl || "", hostPatterns: settings.hostPatterns || "" }))
             .catch(() => null);
     }, [canManagePromptSources]);
     const saveConfig = (nextConfig: AiConfig) => {
@@ -146,7 +146,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
         setSavingRelay(true);
         try {
             const next = await saveRelaySettings(relaySettings);
-            setRelaySettings({ baseUrl: next.baseUrl || "", consoleUrl: next.consoleUrl || "", hostSuffix: next.hostSuffix || "" });
+            setRelaySettings({ baseUrl: next.baseUrl || "", consoleUrl: next.consoleUrl || "", hostPatterns: next.hostPatterns || "" });
             message.success("中转站配置已保存，立即生效");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存中转站配置失败");
@@ -272,11 +272,11 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
                                             <Input value={relaySettings.consoleUrl} placeholder="https://direct-iav.moai.wiki/console/log" onChange={(event) => setRelaySettings((current) => ({ ...current, consoleUrl: event.target.value }))} />
                                         </div>
                                         <div>
-                                            <div className="mb-1.5 text-xs text-fg-muted">走 BYOK 的域名后缀</div>
-                                            <Input value={relaySettings.hostSuffix} placeholder="moai.wiki" onChange={(event) => setRelaySettings((current) => ({ ...current, hostSuffix: event.target.value }))} />
+                                            <div className="mb-1.5 text-xs text-fg-muted">走 BYOK 的渠道域名匹配</div>
+                                            <Input value={relaySettings.hostPatterns} placeholder="*.moai.wiki,*.xigua.com,direct.liulian.com" onChange={(event) => setRelaySettings((current) => ({ ...current, hostPatterns: event.target.value }))} />
                                         </div>
                                         <div className="flex items-end text-xs text-fg-faint">
-                                            只有域名在该后缀下的渠道会使用用户自己的 key；其它渠道（如 xigua.com）继续扣平台点数。改 Base URL 后，已绑定的用户需要重新绑定。
+                                            逗号分隔，支持 *. 前缀（如 *.moai.wiki 会匹配 moai.wiki 及其子域）。匹配到的渠道使用用户自己的 key，其它渠道继续扣平台点数。改 Base URL 后，已绑定的用户需要重新绑定。
                                         </div>
                                     </div>
                                 </section>

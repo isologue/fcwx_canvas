@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [优化] BYOK 渠道域名匹配支持逗号分隔的多条规则（*.moai.wiki,*.xigua.com 等）。
+
 + [优化] 中转站（BYOK）地址改到管理员高级配置，保存即生效，不再依赖 compose 环境变量。
 
 + [修复] 补上 compose 里的 MOAI 环境变量（local 的 server 与 docker-compose.yml 的 app）。

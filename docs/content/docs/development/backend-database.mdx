@@ -165,7 +165,7 @@ MOAI 是 New API 站点，两套凭证不能混用：
 
 BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 
-- 只有渠道 `base_url` 与绑定中转站同属 `MOAI_HOST_SUFFIX`（默认 `moai.wiki`）时才走 BYOK，其它渠道仍走平台密钥
+- 只有渠道 `base_url` 的 host 命中管理员配置的「走 BYOK 的渠道域名匹配」时才走 BYOK（逗号分隔，支持 `*.` 前缀，按等于该域名或其子域匹配），其它渠道仍走平台密钥
 - 渠道模型 `relay_group` 非空 = 指定分组：校验用户可用分组后只使用该组，失败直接返回，**不换组**
 - `relay_group` 为空 = 自动：模型 `enable_groups` ∩ 用户可用分组，按「模型价 × 分组 ratio」从低到高排序，逐个尝试，直到成功；`点数不足` / `内容拒绝` / 参数错误不重试
 - 没有 `model` 字段的轮询请求沿用 `last_group` 的 key
@@ -173,7 +173,7 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 - 兑换码获取网站存在 `shared_configs` 的另一行：`config_key='redeem'`，`config_json = {"purchaseUrl": "..."}`；用户端读 `/api/redeem-config`，管理端在「兑换码」页读写 `/api/admin/redeem-config`
 - 后台「渠道管理 → 模型行 → 中转分组」下拉的选项来自 `GET /api/admin/relay-groups`（服务端聚合公开的 `/api/pricing`）
 
-访问令牌能列出/创建/删除账号下的全部 API Key，属于高敏凭证：只加密存服务端，前端只显示是否已绑定；中转站地址由管理后台「默认配置 → 高级设置 → 中转站」维护，存在 `shared_configs(config_key='moai')`：`baseUrl`（绑定/余额/建 key 的上游）、`consoleUrl`（钱包「更早的记录去 MOAI 后台」跳转）、`hostSuffix`（只有该后缀下的渠道走 BYOK）。保存后立即生效，无需重启；接口为 `GET/PUT /api/admin/moai-settings`。环境变量 `MOAI_BASE_URL` / `MOAI_CONSOLE_URL` / `MOAI_HOST_SUFFIX` 只作为数据库没有配置时的默认值。
+访问令牌能列出/创建/删除账号下的全部 API Key，属于高敏凭证：只加密存服务端，前端只显示是否已绑定；中转站地址由管理后台「默认配置 → 高级设置 → 中转站」维护，存在 `shared_configs(config_key='moai')`：`baseUrl`（绑定/余额/建 key 的上游）、`consoleUrl`（钱包「更早的记录去 MOAI 后台」跳转）、`hostPatterns`（走 BYOK 的渠道域名匹配，逗号分隔）。保存后立即生效，无需重启；接口为 `GET/PUT /api/admin/moai-settings`。旧数据里的 `hostSuffix` 字段会自动读取为 `hostPatterns`。环境变量 `MOAI_BASE_URL` / `MOAI_CONSOLE_URL` / `MOAI_HOST_PATTERNS` 只作为数据库没有配置时的默认值。
 ### 3. 用户业务数据
 
 - `user_canvas_projects`

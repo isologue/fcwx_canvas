@@ -298,12 +298,12 @@ func (s *WalletService) Plan(userID, credentialID, modelName string) (*BYOKRoute
 		return nil, false, err
 	}
 	settings := s.settings.Get()
-	// 渠道与「当前配置的中转站」同域才走 BYOK；后台换域名后立即按新域名判断。
-	if channelBase == "" || !sameRelayHost(settings.BaseURL, channelBase, settings.HostSuffix) {
+	// 渠道域名命中管理员配置的匹配规则才走 BYOK。
+	if channelBase == "" || !matchRelayPatterns(channelBase, settings.HostPatterns) {
 		return nil, false, nil
 	}
 	// 绑定记录还停留在旧中转站时，先让用户重新绑定，避免拿旧账号的 key 调新站。
-	if !sameRelayHost(binding.BaseURL, settings.BaseURL, settings.HostSuffix) {
+	if !sameProviderHost(binding.BaseURL, settings.BaseURL) {
 		return nil, true, errors.New("中转站配置已变更，请到钱包重新绑定 MOAI 账号")
 	}
 	if binding.Status != "active" {
@@ -569,23 +569,45 @@ func bindingGroups(binding model.RelayBinding) []MoaiGroup {
 	return groups
 }
 
-func sameRelayHost(baseURL, channelBaseURL, hostSuffix string) bool {
-	baseHost := hostOf(baseURL)
-	channelHost := hostOf(channelBaseURL)
-	if baseHost == "" || channelHost == "" {
+// matchRelayPatterns 判断渠道 host 是否命中管理员配置的逗号分隔域名规则。
+// 规则里的 *.moai.wiki 会同时匹配 moai.wiki 和它的子域。
+func matchRelayPatterns(channelBaseURL, patterns string) bool {
+	host := hostOf(channelBaseURL)
+	if host == "" {
 		return false
 	}
-	if baseHost == channelHost {
-		return true
+	for _, pattern := range strings.Split(patterns, ",") {
+		pattern = strings.ToLower(strings.TrimSpace(pattern))
+		pattern = strings.TrimPrefix(pattern, "*.")
+		if pattern == "" {
+			continue
+		}
+		if host == pattern || strings.HasSuffix(host, "."+pattern) {
+			return true
+		}
 	}
-	suffix := strings.TrimPrefix(strings.TrimSpace(hostSuffix), ".")
-	if suffix == "" {
-		return false
-	}
-	return (baseHost == suffix || strings.HasSuffix(baseHost, "."+suffix)) &&
-		(channelHost == suffix || strings.HasSuffix(channelHost, "."+suffix))
+	return false
 }
 
+// sameProviderHost 判断绑定记录和当前 Base URL 是否还是同一套中转站域名。
+func sameProviderHost(left, right string) bool {
+	leftHost, rightHost := hostOf(left), hostOf(right)
+	if leftHost == "" || rightHost == "" {
+		return false
+	}
+	if leftHost == rightHost {
+		return true
+	}
+	return registeredDomain(leftHost) == registeredDomain(rightHost)
+}
+
+func registeredDomain(host string) string {
+	parts := strings.Split(host, ".")
+	if len(parts) <= 2 {
+		return host
+	}
+	return strings.Join(parts[len(parts)-2:], ".")
+}
 func hostOf(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {

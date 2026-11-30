@@ -4,13 +4,17 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- 中转站配置移到管理员高级配置：
-  - 「高级设置」弹窗新增「中转站」标签（仅管理员可见），维护 Base URL、后台日志地址、BYOK 域名后缀；保存后余额查询/分组拉取/钱包链接立即按新配置工作，不需要重启容器。
-  - 接口：`GET/PUT /api/admin/moai-settings`；存储 `shared_configs(config_key='moai')`；env `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`/`MOAI_HOST_SUFFIX` 仅作为没有数据库配置时的默认值，compose 已不再需要写域名。保存配置时会同时清掉价格表缓存，避免换站后自动选组沿用旧站价格最多 5 分钟。
+- 「走 BYOK 的渠道域名匹配」支持多条规则：
+  - 原「走 BYOK 的域名后缀」改名为「走 BYOK 的渠道域名匹配」，值支持英文逗号分隔的多条规则，例如 `*.moai.wiki,*.xigua.com,direct.liulian.com`。
+  - 规则里的 `*.` 只影响可读性，匹配时按「等于该域名或它的子域」处理；留空的项会被忽略，非法规则保存时返回 400。
+  - 历史数据里旧字段 `hostSuffix` 会自动读取为新的 `hostPatterns`（如旧值 `moai.wiki` → 新格式 `moai.wiki`，匹配效果不变）。
+  - 已实测：保存 `*.moai.wiki,*.xigua.com,direct.liulian.com` 后星号前缀原样保留；多规则生效时 moai 渠道仍走 BYOK、平台点数未扣；非法规则被拒绝；恢复 `*.moai.wiki` 正常。- 中转站配置移到管理员高级配置：
+  - 「高级设置」弹窗新增「中转站」标签（仅管理员可见），维护 Base URL、后台日志地址、走 BYOK 的渠道域名匹配；保存后余额查询/分组拉取/钱包链接立即按新配置工作，不需要重启容器。
+  - 接口：`GET/PUT /api/admin/moai-settings`；存储 `shared_configs(config_key='moai')`；env `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`/`MOAI_HOST_PATTERNS` 仅作为没有数据库配置时的默认值，compose 已不再需要写域名。保存配置时会同时清掉价格表缓存，避免换站后自动选组沿用旧站价格最多 5 分钟。
   - 修改 Base URL 后，旧绑定用户会收到「中转站配置已变更，请到钱包重新绑定」；重新绑定或刷新后绑定记录的 base_url 会同步成新地址。
   - 已实测：高级设置弹窗标签为「提示词来源 / WebDAV / 中转站」，配置能从接口加载；保存后钱包 consoleUrl 即刻变化；还原后正常；BYOK 生成仍成功、平台点数未扣、记录仍显示「MOAI 余额」。- MOAI 后台链接改为可配置：
   - 「更早的记录去 MOAI 后台」原来由绑定时的 Base URL + `/console/log` 拼出，换域名后旧绑定会一直指向旧地址；现在改为服务端环境变量 `MOAI_CONSOLE_URL`（默认 `${MOAI_BASE_URL}/console/log`），所有用户共用，重启即生效。
-  - 这三个值已从 compose 环境变量移到「管理后台 → 默认配置 → 右上角高级设置 → 中转站」标签页：中转站 Base URL、后台日志地址、走 BYOK 的域名后缀，保存到 `shared_configs(config_key='moai')`，**保存后立即生效、无需重启**。compose 里不再需要配置域名；代码里的 env 只作为首次部署的默认值。
+  - 这三个值已从 compose 环境变量移到「管理后台 → 默认配置 → 右上角高级设置 → 中转站」标签页：中转站 Base URL、后台日志地址、走 BYOK 的渠道域名匹配，保存到 `shared_configs(config_key='moai')`，**保存后立即生效、无需重启**。compose 里不再需要配置域名；代码里的 env 只作为首次部署的默认值。
   - 刷新余额时会把绑定记录的 `base_url` 更新为当前 `MOAI_BASE_URL`；换域名时的完整步骤：改渠道管理里的渠道 Base URL → 改 `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`（顶级域变了再改 `MOAI_HOST_SUFFIX`）→ 重启 server/app → 用户钱包点「刷新余额」或重新绑定。- MOAI 用量只看当天：
   - 钱包「MOAI 用量」默认只拉当天（按浏览器本地时区计算起止时间戳），通过 MOAI `/api/log/self` 的 `start_timestamp/end_timestamp` 过滤。
   - 页面标题改为「仅展示今天的记录」，底部/空态提供「更早的记录去 MOAI 后台」链接，跳到绑定中转站的 `/console/log`（`consoleUrl` 由绑定 Base URL 拼出）。
