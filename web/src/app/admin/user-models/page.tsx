@@ -64,8 +64,9 @@ export default function AdminUserModelsPage() {
     const groupsRef = useRef(groups);
     groupsRef.current = groups;
 
-    const load = async () => {
-        setLoading(true);
+    // silent=true 用于增删改后的刷新：保持列表挂载，避免整页短暂变成「加载中」导致滚动位置跳回顶部。
+    const load = async (options?: { silent?: boolean }) => {
+        if (!options?.silent) setLoading(true);
         try {
             const [groupPayload, channelPayload] = await Promise.all([
                 fetch("/go-api/admin/user-model-groups", { cache: "no-store" }).then((res) => res.json()),
@@ -93,7 +94,7 @@ export default function AdminUserModelsPage() {
         } catch (error) {
             message.error(error instanceof Error ? error.message : "加载失败");
         } finally {
-            setLoading(false);
+            if (!options?.silent) setLoading(false);
         }
     };
 
@@ -120,7 +121,7 @@ export default function AdminUserModelsPage() {
             await post("/go-api/admin/user-model-groups", { id: next.id, name: next.name, sortOrder: next.sortOrder, enabled: next.enabled });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存失败");
-            await load();
+            await load({ silent: true });
         }
     };
 
@@ -138,7 +139,7 @@ export default function AdminUserModelsPage() {
         try {
             await post("/go-api/admin/user-model-groups", { name, sortOrder: group.sortOrder, enabled: true });
             message.success("分组已创建");
-            await load();
+            await load({ silent: true });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "创建失败");
         }
@@ -156,7 +157,7 @@ export default function AdminUserModelsPage() {
             };
             if (payload.code !== 0) throw new Error(payload.msg || "删除失败");
             message.success("分组已删除");
-            await load();
+            await load({ silent: true });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "删除失败");
         }
@@ -179,7 +180,7 @@ export default function AdminUserModelsPage() {
             enabled: next.enabled,
         }).catch(async (error) => {
             message.error(error instanceof Error ? error.message : "保存失败");
-            await load();
+            await load({ silent: true });
         });
     };
 
@@ -214,7 +215,7 @@ export default function AdminUserModelsPage() {
                 enabled: model.enabled,
             });
             message.success(`已创建 ${name}`);
-            await load();
+            await load({ silent: true });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "创建失败");
         }
@@ -232,7 +233,7 @@ export default function AdminUserModelsPage() {
             };
             if (payload.code !== 0) throw new Error(payload.msg || "删除失败");
             message.success("模型已删除");
-            await load();
+            await load({ silent: true });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "删除失败");
         }
@@ -248,7 +249,7 @@ export default function AdminUserModelsPage() {
             await post(`/go-api/admin/user-models/${encodeURIComponent(model.id)}/candidates`, { channelModelIds: ids });
             message.success("候选已保存");
             setCandidateTarget(null);
-            await load();
+            await load({ silent: true });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存失败");
         } finally {
@@ -312,7 +313,7 @@ export default function AdminUserModelsPage() {
             });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存失败");
-            await load();
+            await load({ silent: true });
         }
     };
 
