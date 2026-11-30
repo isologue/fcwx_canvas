@@ -4,7 +4,10 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- 兑换码获取网站配置 + 钱包入口：
+- MOAI 用量只看当天：
+  - 钱包「MOAI 用量」默认只拉当天（按浏览器本地时区计算起止时间戳），通过 MOAI `/api/log/self` 的 `start_timestamp/end_timestamp` 过滤。
+  - 页面标题改为「仅展示今天的记录」，底部/空态提供「更早的记录去 MOAI 后台」链接，跳到绑定中转站的 `/console/log`（`consoleUrl` 由绑定 Base URL 拼出）。
+  - 实测：全量总数 75756 条，带当天范围筛选后为 357 条；页面提示与跳转链接正常。- 兑换码获取网站配置 + 钱包入口：
   - 管理后台「兑换码」页新增「兑换码获取网站」配置项，保存到 `shared_configs`（`config_key = 'redeem'`，字段 `purchaseUrl`），留空表示不展示入口。
   - 钱包「我没有 MOAI 账号」卡片新增「获取兑换码」按钮：管理员配置后点击会在新标签页打开该地址；未配置时按钮禁用并提示「管理员还没有配置兑换码获取网站」。
   - 新增接口：用户端只读 `GET /api/redeem-config`；管理端 `GET/PUT /api/admin/redeem-config`（只接受 http/https 地址）。

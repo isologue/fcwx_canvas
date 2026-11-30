@@ -17,6 +17,7 @@ export type WalletBinding = {
     syncedAt: string;
     groups: WalletGroup[];
     keyGroups: string[];
+    consoleUrl: string;
 };
 
 export type WalletSummary = {
@@ -73,8 +74,11 @@ export async function fetchRedeemConfig(): Promise<{ purchaseUrl: string }> {
     return request<{ purchaseUrl: string }>("/go-api/redeem-config");
 }
 
-export async function fetchRelayUsage(page = 0, size = 10): Promise<RelayUsagePage> {
-    return request<RelayUsagePage>(`/go-api/wallet/moai/usage?page=${page}&size=${size}`);
+export async function fetchRelayUsage(page = 0, size = 10, start = 0, end = 0): Promise<RelayUsagePage> {
+    const params = new URLSearchParams({ page: String(page), size: String(size) });
+    if (start > 0) params.set("start", String(start));
+    if (end > 0) params.set("end", String(end));
+    return request<RelayUsagePage>(`/go-api/wallet/moai/usage?${params}`);
 }
 
 export async function unbindMoaiAccount(): Promise<void> {

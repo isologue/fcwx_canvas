@@ -169,7 +169,7 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 - 渠道模型 `relay_group` 非空 = 指定分组：校验用户可用分组后只使用该组，失败直接返回，**不换组**
 - `relay_group` 为空 = 自动：模型 `enable_groups` ∩ 用户可用分组，按「模型价 × 分组 ratio」从低到高排序，逐个尝试，直到成功；`点数不足` / `内容拒绝` / 参数错误不重试
 - 没有 `model` 字段的轮询请求沿用 `last_group` 的 key
-- 钱包「MOAI 用量」用同一个访问令牌调 `GET /api/log/self?p=0&size=N`，只读展示；`GET /api/wallet/moai/usage` 是本站对外的分页接口
+- 钱包「MOAI 用量」用同一个访问令牌调 `GET /api/log/self?p=0&size=N&start_timestamp=…&end_timestamp=…`，只读展示当天记录；`GET /api/wallet/moai/usage` 是本站对外的分页接口，前端传用户本地时区的当天起止；返回的 `consoleUrl` 由绑定 Base URL + `/console/log` 拼出，用于引导查看更早记录
 - 兑换码获取网站存在 `shared_configs` 的另一行：`config_key='redeem'`，`config_json = {"purchaseUrl": "..."}`；用户端读 `/api/redeem-config`，管理端在「兑换码」页读写 `/api/admin/redeem-config`
 - 后台「渠道管理 → 模型行 → 中转分组」下拉的选项来自 `GET /api/admin/relay-groups`（服务端聚合公开的 `/api/pricing`）
 

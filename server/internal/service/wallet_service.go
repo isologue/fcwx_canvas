@@ -49,11 +49,12 @@ type WalletBindingView struct {
 	SyncedAt         string      `json:"syncedAt"`
 	Groups           []MoaiGroup `json:"groups"`
 	KeyGroups        []string    `json:"keyGroups"`
+	ConsoleURL       string      `json:"consoleUrl"`
 }
 
 type WalletSummary struct {
-	Balance int64              `json:"balance"`
-	Binding WalletBindingView  `json:"binding"`
+	Balance int64             `json:"balance"`
+	Binding WalletBindingView `json:"binding"`
 }
 
 // Summary 返回平台点数与 MOAI 绑定状态（余额取最近一次同步的快照）。
@@ -144,18 +145,18 @@ func (s *WalletService) Refresh(userID string) (WalletSummary, error) {
 	}
 	groupsJSON, _ := json.Marshal(groups)
 	if err := s.db.Model(&model.RelayBinding{}).Where("id = ?", binding.ID).Updates(map[string]any{
-		"relay_user_id":     user.ID,
-		"relay_username":    user.Username,
+		"relay_user_id":      user.ID,
+		"relay_username":     user.Username,
 		"relay_display_name": user.DisplayName,
-		"relay_group":       user.Group,
-		"groups_json":       groupsJSON,
-		"quota":             user.Quota,
-		"used_quota":        user.UsedQuota,
-		"quota_per_unit":    status.QuotaPerUnit,
+		"relay_group":        user.Group,
+		"groups_json":        groupsJSON,
+		"quota":              user.Quota,
+		"used_quota":         user.UsedQuota,
+		"quota_per_unit":     status.QuotaPerUnit,
 		"quota_display_type": defaultString(status.QuotaDisplayType, "USD"),
-		"status":            "active",
-		"synced_at":         time.Now(),
-		"updated_at":        time.Now(),
+		"status":             "active",
+		"synced_at":          time.Now(),
+		"updated_at":         time.Now(),
 	}).Error; err != nil {
 		return WalletSummary{}, err
 	}
@@ -212,7 +213,7 @@ type RelayUsageView struct {
 }
 
 // Usage 读取用户 MOAI 账号最近的调用日志（钱包里的「MOAI 用量」）。
-func (s *WalletService) Usage(userID string, page, size int) ([]RelayUsageView, int64, error) {
+func (s *WalletService) Usage(userID string, page, size int, start, end int64) ([]RelayUsageView, int64, error) {
 	binding, err := s.loadBinding(userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -230,7 +231,13 @@ func (s *WalletService) Usage(userID string, page, size int) ([]RelayUsageView, 
 	if size <= 0 || size > 50 {
 		size = 20
 	}
-	rows, total, err := s.moai.UsageLogs(token, page, size)
+	if start <= 0 || end <= start {
+		// 没传范围时默认取「服务器当天」；正常由前端传用户本地时区的当天起止。
+		now := time.Now()
+		start = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+		end = now.Unix()
+	}
+	rows, total, err := s.moai.UsageLogs(token, page, size, start, end)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -246,12 +253,12 @@ func (s *WalletService) Usage(userID string, page, size int) ([]RelayUsageView, 
 
 // BYOKRoute 是一次生成请求的 BYOK 路由计划。
 type BYOKRoute struct {
-	BindingID  string
-	UserID     string
+	BindingID   string
+	UserID      string
 	AccessToken string
-	Designated bool
-	Groups     []string
-	LastGroup  string
+	Designated  bool
+	Groups      []string
+	LastGroup   string
 }
 
 // Plan 判断这次请求是否走用户自己的 MOAI 账号，并算好要尝试的分组顺序。
@@ -396,6 +403,7 @@ func (s *WalletService) bindingView(binding model.RelayBinding) WalletBindingVie
 		SyncedAt:         syncedAt,
 		Groups:           groups,
 		KeyGroups:        keyGroups,
+		ConsoleURL:       strings.TrimRight(binding.BaseURL, "/") + "/console/log",
 	}
 }
 
@@ -489,6 +497,7 @@ func containsGroup(items []MoaiGroup, target string) bool {
 	}
 	return false
 }
+
 // pricingCached 缓存模型价格 5 分钟，避免每次请求都打 MOAI。
 func (s *WalletService) pricingCached() ([]MoaiPricing, error) {
 	s.pricingMu.Lock()

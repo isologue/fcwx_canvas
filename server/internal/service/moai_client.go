@@ -47,14 +47,14 @@ type MoaiStatus struct {
 }
 
 type MoaiUsageLog struct {
-	ID          int64  `json:"id"`
-	CreatedAt   int64  `json:"created_at"`
-	Type        int    `json:"type"`
-	Content     string `json:"content"`
-	TokenName   string `json:"token_name"`
-	ModelName   string `json:"model_name"`
-	Quota       int64  `json:"quota"`
-	UseTime     int64  `json:"use_time"`
+	ID        int64  `json:"id"`
+	CreatedAt int64  `json:"created_at"`
+	Type      int    `json:"type"`
+	Content   string `json:"content"`
+	TokenName string `json:"token_name"`
+	ModelName string `json:"model_name"`
+	Quota     int64  `json:"quota"`
+	UseTime   int64  `json:"use_time"`
 }
 
 type MoaiPricing struct {
@@ -129,12 +129,17 @@ func (c *MoaiClient) Pricing() ([]MoaiPricing, error) {
 }
 
 // UsageLogs 读取账号自己的调用日志，用于钱包里的「MOAI 用量」。
-func (c *MoaiClient) UsageLogs(accessToken string, page, size int) ([]MoaiUsageLog, int64, error) {
+func (c *MoaiClient) UsageLogs(accessToken string, page, size int, start, end int64) ([]MoaiUsageLog, int64, error) {
 	var result struct {
 		Items []MoaiUsageLog `json:"items"`
 		Total int64          `json:"total"`
 	}
-	if err := c.getJSON(accessToken, fmt.Sprintf("/api/log/self?p=%d&size=%d", page, size), &result); err != nil {
+	path := fmt.Sprintf("/api/log/self?p=%d&size=%d", page, size)
+	if start > 0 && end > start {
+		// MOAI 日志接口支持时间范围过滤（秒级时间戳），用于只取当天记录。
+		path += fmt.Sprintf("&start_timestamp=%d&end_timestamp=%d", start, end)
+	}
+	if err := c.getJSON(accessToken, path, &result); err != nil {
 		return nil, 0, err
 	}
 	return result.Items, result.Total, nil
@@ -143,14 +148,14 @@ func (c *MoaiClient) UsageLogs(accessToken string, page, size int) ([]MoaiUsageL
 // CreateToken 在用户账号下建一把不限额度、不过期的 API Key，返回 MOAI 的 token id。
 func (c *MoaiClient) CreateToken(accessToken, name, group string) (int64, error) {
 	payload := map[string]any{
-		"name":                name,
-		"group":               group,
-		"remain_quota":        0,
-		"expired_time":        -1,
-		"unlimited_quota":     true,
+		"name":                 name,
+		"group":                group,
+		"remain_quota":         0,
+		"expired_time":         -1,
+		"unlimited_quota":      true,
 		"model_limits_enabled": false,
-		"model_limits":        "",
-		"allow_ips":           "",
+		"model_limits":         "",
+		"allow_ips":            "",
 	}
 	if err := c.postJSON(accessToken, "/api/token/", payload, nil); err != nil {
 		return 0, err

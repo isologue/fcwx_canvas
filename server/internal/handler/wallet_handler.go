@@ -79,7 +79,9 @@ func (h *WalletHandler) Usage(c *gin.Context) {
 	}
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "0"))
 	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
-	logs, total, err := h.service.Usage(session.ID, page, size)
+	start, _ := strconv.ParseInt(c.DefaultQuery("start", "0"), 10, 64)
+	end, _ := strconv.ParseInt(c.DefaultQuery("end", "0"), 10, 64)
+	logs, total, err := h.service.Usage(session.ID, page, size, start, end)
 	if err != nil {
 		response.Fail(c, 400, err.Error())
 		return

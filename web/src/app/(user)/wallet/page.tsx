@@ -52,7 +52,10 @@ export default function WalletPage() {
     const loadUsage = useCallback(async (page = 0) => {
         setUsageLoading(true);
         try {
-            const data = await fetchRelayUsage(page, 10);
+            // 只看当天（按浏览器本地时区），更早的记录引导去 MOAI 后台。
+            const startOfDay = new Date();
+            startOfDay.setHours(0, 0, 0, 0);
+            const data = await fetchRelayUsage(page, 10, Math.floor(startOfDay.getTime() / 1000), Math.floor(Date.now() / 1000));
             setUsage(data.logs || []);
             setUsageTotal(data.total || 0);
             setUsagePage(page);
@@ -316,7 +319,7 @@ export default function WalletPage() {
                             <div className="flex items-center gap-2 text-sm font-medium">
                                 <Ticket className="size-4 text-fg-muted" />
                                 MOAI 用量
-                                <span className="text-xs font-normal text-fg-faint">来自你的 MOAI 调用日志（含账号下其它 key 的调用）</span>
+                                <span className="text-xs font-normal text-fg-faint">仅展示今天的记录（含账号下其它 key 的调用）</span>
                             </div>
                             <Button size="small" icon={<RefreshCw className={usageLoading ? "size-3.5 animate-spin" : "size-3.5"} />} loading={usageLoading} onClick={() => void loadUsage(usagePage)}>
                                 刷新
@@ -359,11 +362,21 @@ export default function WalletPage() {
                                         <Button size="small" disabled={(usagePage + 1) * 10 >= usageTotal || usageLoading} onClick={() => void loadUsage(usagePage + 1)}>
                                             下一页
                                         </Button>
+                                        <a href={bindingInfo.consoleUrl || "https://image.moai.wiki/console/log"} target="_blank" rel="noreferrer" className="inline-flex h-6 items-center gap-1 rounded px-2 text-fg-muted hover:bg-surface-hover hover:text-fg">
+                                            更早的记录去 MOAI 后台
+                                            <ExternalLink className="size-3" />
+                                        </a>
                                     </div>
                                 </div>
                             </>
                         ) : (
-                            <div className="px-4 py-8 text-center text-sm text-fg-faint">还没有 MOAI 调用记录。</div>
+                            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-fg-faint">
+                                <span>今天还没有 MOAI 调用记录。</span>
+                                <a href={bindingInfo.consoleUrl || "https://image.moai.wiki/console/log"} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-fg-muted underline underline-offset-2 hover:text-fg">
+                                    查看更早的记录
+                                    <ExternalLink className="size-3" />
+                                </a>
+                            </div>
                         )}
                     </section>
                 ) : null}
