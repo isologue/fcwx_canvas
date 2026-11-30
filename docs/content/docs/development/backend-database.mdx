@@ -46,6 +46,7 @@ description: 当前项目的 Postgres 持久化结构
   - 某把密钥下的具体模型，`credential_id` 关联 `channel_credentials`
   - `capabilities`：`jsonb` 数组，取值 `text` / `image` / `video` / `audio` / `file`；一个模型可以同时支持多种能力，用户界面按数组归类和筛选
   - `credit_cost`：该模型每次调用的点数消耗，0 表示免费
+  - `relay_group`：用户绑定 MOAI 后的 BYOK 指定分组名（空 = 按价格自动选组）；名称来自 MOAI `/api/pricing` 的 `enable_groups`
   - `enabled`、`sort_order`
   - 写入时必须自己把能力数组序列化成 JSON 字符串：`Updates(map)` 不会应用字段上的 `serializer:json`，直接传 `[]string` 会被静默丢弃
 
@@ -107,6 +108,8 @@ WHERE id = $2 AND credit_balance >= $1
 
 管理员调用同样计费（方便测试点数消耗与对账），余额不足时同样返回 402；`credit_transactions.model_id` 记录触发扣费的密钥 ID。
 
+用户绑定了自己的 MOAI 账号（BYOK）时，经同一条 MOAI 中转的模型改用用户自己的 API Key，**不扣平台点数**，也不产生 `credit_transactions` 流水；其它渠道仍按平台点数计费。
+
 ### 2.5 用户配置与托管渠道
 
 托管模式下所有登录用户读到的渠道都来自 `channels` / `channel_credentials` / `channel_models`：Next 侧把每把密钥展开成一条前端渠道配置（`id` 用密钥 ID，`name` 用「渠道名 · 密钥名」），真实密钥换成占位符。`web/src/app/api/shared-config/route.ts` 的 GET 用 `withManagedChannels` 覆盖 `channels`、`models` 与各能力的默认模型；PUT 保存普通用户配置时会先经 `stripManagedChannels` 清空 `channels` 与顶层 `apiKey`，避免用占位符或过期渠道覆盖服务端状态。
@@ -146,6 +149,29 @@ WHERE id = $2 AND status = 'unused'
 
 `credit_transactions.type` 有 CHECK 约束，新增流水类型时必须同步重建该约束，逻辑在 `database.ensureTransactionTypeConstraint`，重复执行是幂等的。
 
+### 2.8 MOAI 钱包与 BYOK
+
+用户可以在「钱包」里选择两种充值方式：没有 MOAI 账号时用兑换码充平台点数；有 MOAI 账号时填入**访问令牌**，绑定后经 MOAI 中转的模型直接扣中转站余额，不再扣平台点数。
+
+MOAI 是 New API 站点，两套凭证不能混用：
+
+- 访问令牌（`/api/*` 管理接口）：`GET /api/user/self` 查余额、`/api/user/self/groups` 查可用分组、`/api/pricing` 查模型分组与价格、`POST /api/token/` 建 API Key、`POST /api/token/:id/key` 取完整 key、`DELETE /api/token/:id` 删 key
+- API Key（`sk-...`，`/v1/*` 推理接口）：真正生成时使用；访问令牌调 `/v1/*` 会 401
+
+两张新表由 Go 后端创建：
+
+- `user_relay_bindings`：`user_id` 唯一；`base_url`、`access_token_cipher`（加密）、`relay_user_id` / `relay_username` / `relay_display_name` / `relay_group`、`groups_json`（可用分组快照）、`quota` / `used_quota` / `quota_per_unit` / `quota_display_type`、`last_group`（最近一次生成用的分组，供后续轮询复用 key）、`status`、`synced_at`
+- `user_relay_keys`：`binding_id` + `group_name` 唯一；`relay_token_id`、`api_key_cipher`（加密）、`status`。一个 MOAI 分组一把 key，按需懒创建，用户解绑时尽量删除
+
+BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
+
+- 只有渠道 `base_url` 与绑定中转站同属 `MOAI_HOST_SUFFIX`（默认 `moai.wiki`）时才走 BYOK，其它渠道仍走平台密钥
+- 渠道模型 `relay_group` 非空 = 指定分组：校验用户可用分组后只使用该组，失败直接返回，**不换组**
+- `relay_group` 为空 = 自动：模型 `enable_groups` ∩ 用户可用分组，按「模型价 × 分组 ratio」从低到高排序，逐个尝试，直到成功；`点数不足` / `内容拒绝` / 参数错误不重试
+- 没有 `model` 字段的轮询请求沿用 `last_group` 的 key
+- 后台「渠道管理 → 模型行 → 中转分组」下拉的选项来自 `GET /api/admin/relay-groups`（服务端聚合公开的 `/api/pricing`）
+
+访问令牌能列出/创建/删除账号下的全部 API Key，属于高敏凭证：只加密存服务端，前端只显示是否已绑定；环境变量 `MOAI_BASE_URL` 指定绑定时使用的中转站地址（默认 `https://direct-iav.moai.wiki`），`MOAI_HOST_SUFFIX` 控制哪些渠道走 BYOK。
 ### 3. 用户业务数据
 
 - `user_canvas_projects`

@@ -92,5 +92,7 @@ func NewModels() []any {
 		&CreditTransaction{},
 		&RedeemCode{},
 		&ShowcaseItem{},
+		&RelayBinding{},
+		&RelayKey{},
 	}
 }

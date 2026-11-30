@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/infinite-canvas/server/internal/auth"
+	"github.com/infinite-canvas/server/internal/config"
 	"github.com/infinite-canvas/server/internal/crypto"
 	"github.com/infinite-canvas/server/internal/handler"
 	"github.com/infinite-canvas/server/internal/middleware"
@@ -18,6 +19,7 @@ type Deps struct {
 	DB       *gorm.DB
 	Cipher   *crypto.Cipher
 	Sessions *auth.Manager
+	Config   config.Config
 }
 
 // Register 装配全部路由。
@@ -77,9 +79,14 @@ func Register(router *gin.Engine, deps Deps) {
 	resourceAdminService := service.NewResourceAdminService(deps.DB)
 	resourceAdminHandler := handler.NewResourceAdminHandler(resourceAdminService, storageService)
 
+	// MOAI 绑定与 BYOK：钱包绑定、余额同步、按分组创建 API Key。
+	moaiClient := service.NewMoaiClient(deps.Config.MOAIBaseURL)
+	walletService := service.NewWalletService(deps.DB, deps.Cipher, moaiClient, deps.Config.MOAIHostSuffix)
+	walletHandler := handler.NewWalletHandler(walletService)
+
 	// 代理层需要扣点，因此在拿到 creditService 之后再构造。
 	proxyService := service.NewProxyService(channelService)
-	proxyHandler := handler.NewProxyHandler(proxyService, creditService)
+	proxyHandler := handler.NewProxyHandler(proxyService, creditService, walletService)
 
 	// 首次启动时把旧 config_json 里的渠道搬到新表并加密密钥。
 	if migrated, err := channelService.MigrateLegacy(); err != nil {
@@ -157,6 +164,12 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 兑换码：用户用码充点数
 		authorized.POST("/credits/redeem", redeemHandler.Redeem)
+
+		// 钱包：平台点数 + MOAI 绑定/余额同步/解绑
+		authorized.GET("/wallet/summary", walletHandler.Summary)
+		authorized.POST("/wallet/moai/bind", walletHandler.Bind)
+		authorized.POST("/wallet/moai/refresh", walletHandler.Refresh)
+		authorized.DELETE("/wallet/moai/binding", walletHandler.Unbind)
 
 		// 用户数据：素材库与文本资源
 		authorized.GET("/user/assets", userDataHandler.Assets)
@@ -244,6 +257,9 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 用户管理
 		admin.GET("/users", authHandler.AdminUsers)
+
+		// MOAI 分组名称（后台配置「中转分组」下拉）
+		admin.GET("/relay-groups", walletHandler.RelayGroups)
 		admin.POST("/users", authHandler.AdminCreateUser)
 		admin.PUT("/users", authHandler.AdminUpdateUser)
 		admin.DELETE("/users", authHandler.AdminDeleteUser)

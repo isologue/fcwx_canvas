@@ -21,6 +21,7 @@ const PAGE_TITLES: Array<{ prefix: string; title: string }> = [
     { prefix: "/video", title: "视频创作" },
     { prefix: "/prompts", title: "提示词" },
     { prefix: "/assets", title: "素材" },
+    { prefix: "/wallet", title: "钱包" },
     { prefix: "/credits", title: "点数记录" },
     { prefix: "/admin/showcase", title: "作品展示" },
     { prefix: "/admin/channels", title: "渠道管理" },

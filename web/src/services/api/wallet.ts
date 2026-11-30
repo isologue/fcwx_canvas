@@ -1,0 +1,62 @@
+export type WalletGroup = {
+    name: string;
+    ratio: number;
+    desc: string;
+};
+
+export type WalletBinding = {
+    bound: boolean;
+    status: string;
+    username: string;
+    displayName: string;
+    group: string;
+    quota: number;
+    usedQuota: number;
+    quotaPerUnit: number;
+    quotaDisplayType: string;
+    syncedAt: string;
+    groups: WalletGroup[];
+    keyGroups: string[];
+};
+
+export type WalletSummary = {
+    balance: number;
+    binding: WalletBinding;
+};
+
+type Envelope<T> = { code: number; msg?: string; data?: T };
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(url, { ...init, cache: "no-store" });
+    const payload = (await response.json().catch(() => null)) as Envelope<T> | null;
+    if (!response.ok || !payload || payload.code !== 0) {
+        throw new Error(payload?.msg || "请求失败");
+    }
+    return payload.data as T;
+}
+
+export async function fetchWalletSummary(): Promise<WalletSummary> {
+    return request<WalletSummary>("/go-api/wallet/summary");
+}
+
+export async function bindMoaiAccount(accessToken: string): Promise<WalletSummary> {
+    return request<WalletSummary>("/go-api/wallet/moai/bind", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken }),
+    });
+}
+
+export async function refreshMoaiWallet(): Promise<WalletSummary> {
+    return request<WalletSummary>("/go-api/wallet/moai/refresh", { method: "POST" });
+}
+
+export async function unbindMoaiAccount(): Promise<void> {
+    await request<{ unbound: boolean }>("/go-api/wallet/moai/binding", { method: "DELETE" });
+}
+
+/** 后台渠道模型「中转分组」下拉选项。 */
+export async function fetchRelayGroups(): Promise<string[]> {
+    const data = await request<{ groups: string[] }>("/go-api/admin/relay-groups");
+    return data.groups || [];
+}

@@ -12,7 +12,7 @@ import { AppTopNav } from "@/components/layout/app-top-nav";
 
 export default function UserLayout({ children }: { children: ReactNode }) {
     const pathname = usePathname();
-    const needAuth = pathname === "/assets" || pathname === "/create" || pathname === "/credits" || pathname === "/canvas" || pathname.startsWith("/canvas/");
+    const needAuth = pathname === "/assets" || pathname === "/create" || pathname === "/credits" || pathname === "/wallet" || pathname === "/canvas" || pathname.startsWith("/canvas/");
     // 画布编辑页把侧栏收成只显示图标，并把空间让给画布；顶栏交给画布自己的工具栏。
     const isCanvasEditor = pathname.startsWith("/canvas/");
     // 首页是品牌页：不显示左侧菜单栏，只保留顶栏。

@@ -18,6 +18,10 @@ type Config struct {
 	EncryptionKey string
 	// CORSOrigins 允许的前端来源，逗号分隔。
 	CORSOrigins []string
+	// MOAIBaseURL 是用户绑定 MOAI 账号、查询余额、创建 API Key 的中转站地址。
+	MOAIBaseURL string
+	// MOAIHostSuffix 用于判断渠道是否走同一条 MOAI 中转（BYOK 只对这一类渠道生效）。
+	MOAIHostSuffix string
 }
 
 func Load() Config {
@@ -30,6 +34,8 @@ func Load() Config {
 		AdminPassword: env("ADMIN_PASSWORD", "admin"),
 		EncryptionKey: env("ENCRYPTION_KEY", ""),
 		CORSOrigins:   strings.Split(env("CORS_ORIGINS", "http://127.0.0.1:3003,http://localhost:3003"), ","),
+		MOAIBaseURL:   strings.TrimRight(env("MOAI_BASE_URL", "https://direct-iav.moai.wiki"), "/"),
+		MOAIHostSuffix: env("MOAI_HOST_SUFFIX", "moai.wiki"),
 	}
 }
 

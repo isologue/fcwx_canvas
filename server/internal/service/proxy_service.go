@@ -57,6 +57,8 @@ type ProxyRequest struct {
 	Body      io.Reader
 	// UserIsAdmin 允许访问任意 https 地址；普通用户只能访问渠道 baseUrl 之下的地址。
 	UserIsAdmin bool
+	// OverrideKey 不为空时用它替代渠道密钥（用户绑定 MOAI 后的 BYOK 路径）。
+	OverrideKey string
 }
 
 // ProxyResponse 是转发结果，Body 由调用方负责关闭。
@@ -89,6 +91,9 @@ func (s *ProxyService) Do(req ProxyRequest) (*ProxyResponse, error) {
 		channelBase = channel.BaseURL
 		apiKey = plain
 		apiFormat = credential.APIFormat
+		if req.OverrideKey != "" {
+			apiKey = req.OverrideKey
+		}
 	}
 
 	// 普通用户只能访问渠道自身 baseUrl 之下的地址，防止把服务器当成任意请求跳板。

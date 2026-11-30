@@ -1,7 +1,7 @@
 "use client";
 
 import type { LucideIcon } from "lucide-react";
-import { Bot, Coins, Database, FileText, GalleryHorizontal, Images, Layers, Plug, ScrollText, Settings2, Sparkles, Ticket, Users, Video, Wand2 } from "lucide-react";
+import { Bot, Coins, Database, FileText, GalleryHorizontal, Images, Layers, Plug, ScrollText, Settings2, Sparkles, Ticket, Users, Video, Wallet, Wand2 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -34,6 +34,7 @@ export function AppSidebar({ collapsed = false }: { collapsed?: boolean } = {}) 
             items: [
                 { href: "/prompts", label: "提示词库", icon: FileText },
                 { href: "/assets", label: "我的资产", icon: Images },
+                { href: "/wallet", label: "钱包", icon: Wallet },
                 { href: "/credits", label: "点数记录", icon: Coins },
             ],
         },

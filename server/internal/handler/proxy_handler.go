@@ -23,6 +23,7 @@ import (
 type ProxyHandler struct {
 	service *service.ProxyService
 	credits *service.CreditService
+	wallet  *service.WalletService
 	// 生成请求的「待送达」登记：requestId -> 扣点信息，用于客户端离开时退款。
 	pendingMu sync.Mutex
 	pending   map[string]pendingCharge
@@ -34,8 +35,8 @@ type pendingCharge struct {
 	createdAt time.Time
 }
 
-func NewProxyHandler(service *service.ProxyService, credits *service.CreditService) *ProxyHandler {
-	return &ProxyHandler{service: service, credits: credits, pending: map[string]pendingCharge{}}
+func NewProxyHandler(service *service.ProxyService, credits *service.CreditService, wallet *service.WalletService) *ProxyHandler {
+	return &ProxyHandler{service: service, credits: credits, wallet: wallet, pending: map[string]pendingCharge{}}
 }
 
 // Forward 是 AI 请求的统一入口。
@@ -90,6 +91,20 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		} else {
 			body = c.Request.Body
 		}
+	}
+
+	// BYOK：用户绑定 MOAI 且渠道属于同一条中转时，用用户自己的 API Key，不扣平台点数。
+	// 指定分组失败不换组；自动模式按价格顺序尝试全部候选分组。
+	if route, applicable, byokErr := h.wallet.Plan(session.ID, credentialID, modelName); applicable {
+		if byokErr != nil {
+			response.Abort(c, 400, 400, byokErr.Error())
+			return
+		}
+		h.forwardBYOK(c, session, route, targetURL, credentialID, rawBody, modelName)
+		return
+	} else if byokErr != nil {
+		response.Abort(c, 500, 500, byokErr.Error())
+		return
 	}
 
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
@@ -240,6 +255,138 @@ func (h *ProxyHandler) clearPendingCharge(requestID string) {
 	h.pendingMu.Lock()
 	delete(h.pending, requestID)
 	h.pendingMu.Unlock()
+}
+
+// forwardBYOK 用用户自己的 MOAI API Key 转发请求：
+//   - 指定分组：只试这一组，失败直接返回，不换组；
+//   - 自动分组：按价格顺序逐个尝试（有几个组就试几个），不可重试错误立即停止。
+func (h *ProxyHandler) forwardBYOK(c *gin.Context, session *auth.Session, route *service.BYOKRoute, targetURL, credentialID string, rawBody []byte, modelName string) {
+	if len(route.Groups) == 0 {
+		response.Abort(c, 400, 400, "没有可用的 MOAI 分组")
+		return
+	}
+	groups := route.Groups
+	// multipart 等非 JSON 请求没法回放请求体，只能试第一个候选组。
+	if rawBody == nil {
+		groups = groups[:1]
+	}
+	var (
+		lastErr    error
+		lastStatus int
+		lastHeader http.Header
+		lastBody   []byte
+	)
+	for index, group := range groups {
+		key, err := h.wallet.KeyForGroup(route, group)
+		if err != nil {
+			lastErr = err
+			if route.Designated {
+				break
+			}
+			continue
+		}
+		var body io.Reader
+		if rawBody != nil {
+			body = bytes.NewReader(rawBody)
+		} else {
+			body = c.Request.Body
+		}
+		resp, err := h.service.Do(service.ProxyRequest{
+			CredentialID: credentialID,
+			TargetURL:    targetURL,
+			Method:       c.Request.Method,
+			Header:       c.Request.Header,
+			Body:         body,
+			UserIsAdmin:  session.Role == "admin",
+			OverrideKey:  key,
+		})
+		if err != nil {
+			lastErr = err
+			if route.Designated || rawBody == nil {
+				break
+			}
+			continue
+		}
+		if resp.Status >= 200 && resp.Status < 300 {
+			_ = h.wallet.MarkUsed(route.BindingID, group)
+			h.writeBYOKResponse(c, resp.Status, resp.Header, resp.Body, group)
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			break
+		}
+		lastStatus, lastHeader, lastBody = resp.Status, resp.Header, data
+		if route.Designated || rawBody == nil || index == len(groups)-1 {
+			break
+		}
+		if !shouldRetryBYOK(resp.Status, string(data)) {
+			break
+		}
+		// key 失效（401/403）时删掉本地缓存，下一组会重新创建。
+		if resp.Status == 401 || resp.Status == 403 {
+			h.wallet.InvalidateKey(route, group)
+		}
+	}
+	if lastStatus != 0 {
+		for key, values := range service.SanitizeResponseHeader(lastHeader) {
+			for _, value := range values {
+				c.Writer.Header().Add(key, value)
+			}
+		}
+		c.Writer.Header().Set("X-Canvas-BYOK", "1")
+		c.Status(lastStatus)
+		_, _ = c.Writer.Write(lastBody)
+		return
+	}
+	if lastErr != nil {
+		response.Abort(c, 502, 502, lastErr.Error())
+		return
+	}
+	response.Abort(c, 502, 502, "MOAI 上游请求失败")
+}
+
+// writeBYOKResponse 把上游成功响应原样写回，并带上本次使用的分组，方便排查/对账。
+func (h *ProxyHandler) writeBYOKResponse(c *gin.Context, status int, header http.Header, body io.ReadCloser, group string) {
+	if body != nil {
+		defer body.Close()
+	}
+	for key, values := range service.SanitizeResponseHeader(header) {
+		for _, value := range values {
+			c.Writer.Header().Add(key, value)
+		}
+	}
+	c.Writer.Header().Set("X-Canvas-BYOK", "1")
+	if group != "" {
+		c.Writer.Header().Set("X-Canvas-Relay-Group", group)
+	}
+	c.Status(status)
+	if body != nil {
+		_, _ = io.Copy(c.Writer, body)
+	}
+}
+
+// shouldRetryBYOK 判断自动模式下是否换下一个分组重试。
+// 余额不足、内容拒绝、参数错误不重试；5xx/429/分组不可用/key 失效才重试。
+func shouldRetryBYOK(status int, body string) bool {
+	switch {
+	case status == 401 || status == 403 || status == 429:
+		return true
+	case status == 402 || status == 400 || status == 404 || status == 413 || status == 422:
+		return false
+	case status >= 500:
+		return true
+	}
+	lower := strings.ToLower(body)
+	if strings.Contains(body, "内容拒绝") || strings.Contains(lower, "content_refused") || strings.Contains(lower, "refusal") {
+		return false
+	}
+	if strings.Contains(body, "无可用渠道") || strings.Contains(body, "分组不可用") || strings.Contains(lower, "no available channel") {
+		return true
+	}
+	return false
 }
 
 // 请求体上限：只用来读 model 字段，正常生成请求远小于此值。

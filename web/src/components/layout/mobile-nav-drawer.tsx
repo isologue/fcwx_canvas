@@ -1,5 +1,5 @@
 import { Drawer } from "antd";
-import { Database, FileStack, FileText, ImagePlus, Images, ScrollText, Sparkles, Users, Video } from "lucide-react";
+import { Coins, Database, FileStack, FileText, ImagePlus, Images, ScrollText, Sparkles, Users, Video, Wallet } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -15,6 +15,8 @@ const groups = [
             { href: "/video", label: "视频创作", icon: Video },
             { href: "/prompts", label: "提示词库", icon: FileText },
             { href: "/assets", label: "我的资产", icon: Images },
+            { href: "/wallet", label: "钱包", icon: Wallet },
+            { href: "/credits", label: "点数记录", icon: Coins },
         ],
     },
 ];

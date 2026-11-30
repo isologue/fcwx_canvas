@@ -2,6 +2,7 @@
 
 import type { CSSProperties } from "react";
 import { Coins, Keyboard, LogIn, LogOut, Puzzle } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { App } from "antd";
 
@@ -29,8 +30,8 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts, onOpen
     const clearSession = useUserStore((state) => state.clearSession);
     const canvasTheme = canvasThemes[theme];
     const [balance, setBalance] = useState<number | null>(null);
-    // 管理员不消耗点数，没必要展示余额。
-    const showBalance = Boolean(user) && user?.role !== "admin";
+    // 管理员也按模型扣点，余额对所有登录用户展示，点进去是钱包。
+    const showBalance = Boolean(user);
 
     useEffect(() => {
         if (!showBalance) {
@@ -79,14 +80,15 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts, onOpen
         <>
             <div className="inline-flex shrink-0 items-center gap-1">
                 {showBalance && balance !== null ? (
-                    <span
-                        className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 text-xs tabular-nums text-fg-muted"
+                    <Link
+                        href="/wallet"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 text-xs tabular-nums text-fg-muted transition hover:bg-surface-hover hover:text-fg"
                         style={iconStyle}
-                        title="剩余点数"
+                        title="钱包 / 剩余点数"
                     >
                         <Coins className="size-3.5" />
                         {balance}
-                    </span>
+                    </Link>
                 ) : null}
                 {onOpenPlugins ? (
                     <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenPlugins} aria-label="节点插件" title="节点插件">

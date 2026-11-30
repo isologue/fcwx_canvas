@@ -1,8 +1,9 @@
 "use client";
 
-import { App, Button, Input, Table, Tag } from "antd";
+import { App, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { Coins } from "lucide-react";
+import { Coins, Wallet } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 
@@ -34,8 +35,6 @@ export default function CreditsPage() {
     const [balance, setBalance] = useState(0);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
     const [loading, setLoading] = useState(true);
-    const [code, setCode] = useState("");
-    const [redeeming, setRedeeming] = useState(false);
 
     const load = useCallback(async () => {
         try {
@@ -55,31 +54,6 @@ export default function CreditsPage() {
     useEffect(() => {
         void load();
     }, [load]);
-
-    const redeem = async () => {
-        const value = code.trim();
-        if (!value) {
-            message.warning("请输入兑换码");
-            return;
-        }
-        setRedeeming(true);
-        try {
-            const response = await fetch("/go-api/credits/redeem", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ code: value }),
-            });
-            const payload = (await response.json().catch(() => null)) as { code?: number; msg?: string; data?: { credits?: number; balanceAfter?: number } } | null;
-            if (!response.ok || payload?.code !== 0) throw new Error(payload?.msg || "兑换失败");
-            message.success(`兑换成功，到账 ${payload.data?.credits ?? 0} 点`);
-            setCode("");
-            await load();
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "兑换失败");
-        } finally {
-            setRedeeming(false);
-        }
-    };
 
     const columns: ColumnsType<Transaction> = [
         {
@@ -134,31 +108,19 @@ export default function CreditsPage() {
                     <div>
                         <div className="text-xs text-fg-muted">账户</div>
                         <h1 className="mt-3 text-3xl font-semibold">点数记录</h1>
-                        <p className="mt-2 text-sm text-fg-muted">查看剩余点数与每一次消耗、退回明细。</p>
+                        <p className="mt-2 text-sm text-fg-muted">查看每一次消耗、退回明细；充值请到钱包。</p>
                     </div>
+                    <div className="flex items-center gap-3">
+                    <Link href="/wallet" className="inline-flex h-9 items-center gap-2 rounded-md border border-line px-3 text-sm text-fg-muted transition hover:bg-surface-hover hover:text-fg">
+                        <Wallet className="size-4" />
+                        <span>去钱包充值</span>
+                    </Link>
                     <div className="flex items-center gap-2 rounded-lg border border-line bg-subtle px-4 py-3">
                         <Coins className="size-4 text-fg-muted" />
                         <span className="text-sm text-fg-muted">剩余点数</span>
                         <span className="text-xl font-semibold tabular-nums text-fg">{balance}</span>
                     </div>
-                </div>
-
-                {/* 兑换码入口放在流水上方：用户来这一页通常就是为了充值或对账。 */}
-                <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-surface px-4 py-4">
-                    <div className="flex min-w-56 flex-1 flex-col gap-1">
-                        <span className="text-sm text-fg">兑换码充值</span>
-                        <Input
-                            value={code}
-                            onChange={(event) => setCode(event.target.value.toUpperCase())}
-                            onPressEnter={() => void redeem()}
-                            placeholder="输入兑换码，例如 ABCD-EFGH-JKMN"
-                            className="font-mono"
-                            allowClear
-                        />
                     </div>
-                    <Button type="primary" loading={redeeming} onClick={() => void redeem()}>
-                        立即兑换
-                    </Button>
                 </div>
 
                 <Table
@@ -170,7 +132,7 @@ export default function CreditsPage() {
                     locale={{ emptyText: "还没有点数记录，生成内容后这里会显示扣费明细。" }}
                 />
 
-                <div className="text-xs text-fg-muted">点数不足时可用兑换码充值，或联系管理员。扣费失败的生成会自动退回点数。</div>
+                <div className="text-xs text-fg-muted">点数不足请去钱包充值。扣费失败的生成会自动退回点数。</div>
             </div>
         </main>
     );

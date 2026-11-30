@@ -8,6 +8,7 @@ import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS, CapabilityPicker } from "@/app/admin/components/capability-picker";
 import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
 import { FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
+import { fetchRelayGroups } from "@/services/api/wallet";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
 type ChannelModel = {
@@ -16,6 +17,7 @@ type ChannelModel = {
     modelName: string;
     capabilities: string[];
     creditCost: number;
+    relayGroup: string;
     enabled: boolean;
     sortOrder: number;
 };
@@ -70,6 +72,7 @@ type ModelForm = {
     modelName: string;
     capabilities: string[];
     creditCost: number;
+    relayGroup: string;
     enabled: boolean;
     sortOrder: number;
 };
@@ -115,6 +118,8 @@ export default function AdminChannelsPage() {
     const [fetchModal, setFetchModal] = useState<{ credential: Credential; models: string[] } | null>(null);
     // 全站默认模型（新用户/访客继承），和「默认配置」页是同一份数据。
     const [globalDefaults, setGlobalDefaults] = useState<Partial<AiConfig>>({});
+    // 后台配置「中转分组」用的 MOAI 分组名（公开 pricing 接口聚合）。
+    const [relayGroups, setRelayGroups] = useState<string[]>([]);
 
     const config = useConfigStore((state) => state.config);
 
@@ -147,6 +152,7 @@ export default function AdminChannelsPage() {
     useEffect(() => {
         void load();
         void loadDefaults();
+        void fetchRelayGroups().then(setRelayGroups).catch(() => setRelayGroups([]));
     }, []);
 
     const openChannel = (channel?: Channel) => {
@@ -346,8 +352,8 @@ export default function AdminChannelsPage() {
         setEditingModel({ model: model || null, credential });
         modelForm.setFieldsValue(
             model
-                ? { id: model.id, credentialId: credential.id, modelName: model.modelName, capabilities: model.capabilities, creditCost: model.creditCost, enabled: model.enabled, sortOrder: model.sortOrder }
-                : { credentialId: credential.id, modelName: "", capabilities: ["image"], creditCost: 0, enabled: true, sortOrder: credential.models.length },
+                ? { id: model.id, credentialId: credential.id, modelName: model.modelName, capabilities: model.capabilities, creditCost: model.creditCost, relayGroup: model.relayGroup, enabled: model.enabled, sortOrder: model.sortOrder }
+                : { credentialId: credential.id, modelName: "", capabilities: ["image"], creditCost: 0, relayGroup: "", enabled: true, sortOrder: credential.models.length },
         );
         setModelOpen(true);
     };
@@ -407,6 +413,7 @@ export default function AdminChannelsPage() {
                     displayName: "",
                     capabilities: next.capabilities,
                     creditCost: next.creditCost,
+                    relayGroup: next.relayGroup || "",
                     enabled: next.enabled,
                     sortOrder: next.sortOrder,
                 }),
@@ -460,7 +467,7 @@ export default function AdminChannelsPage() {
                         <div>
                             <h1 className="text-lg font-semibold text-fg">渠道管理</h1>
                             <p className="mt-1 max-w-3xl text-sm text-fg-muted">
-                                一个渠道是一个上游地址，下面可以加多把密钥；每把密钥单独配协议，并各自拉取/维护模型。用户模型按密钥里的模型顺序做失败切换；模型行的「默认」写入全站默认（新用户/访客继承）。
+                                一个渠道是一个上游地址，下面可以加多把密钥；每把密钥单独配协议，并各自拉取/维护模型。用户模型按密钥里的模型顺序做失败切换；模型行的「默认」写入全站默认（新用户/访客继承）。「中转分组」用于用户绑定 MOAI 后的 BYOK 路由。
                             </p>
                         </div>
                         <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openChannel()}>
@@ -530,6 +537,7 @@ export default function AdminChannelsPage() {
                                                     <div className="flex items-center gap-2 bg-subtle/60 px-3 py-1 text-[11px] text-fg-faint">
                                                         <span className="min-w-0 flex-1">模型名</span>
                                                         <span className="w-[238px] shrink-0">能力</span>
+                                                        <span className="w-[148px] shrink-0">中转分组</span>
                                                         <span className="w-[92px] shrink-0 text-right">点数</span>
                                                         <span className="w-[64px] shrink-0 text-center">启用</span>
                                                         <span className="w-[72px] shrink-0 text-center">默认</span>
@@ -563,6 +571,17 @@ export default function AdminChannelsPage() {
                                                                             }
                                                                             void updateModel(credential, model, { capabilities: next });
                                                                         }}
+                                                                    />
+                                                                </div>
+                                                                <div className="w-[148px] shrink-0">
+                                                                    <Select
+                                                                        size="small"
+                                                                        className="w-full"
+                                                                        allowClear
+                                                                        placeholder="自动选组"
+                                                                        value={model.relayGroup || undefined}
+                                                                        options={relayGroups.map((group) => ({ value: group, label: group }))}
+                                                                        onChange={(value) => void updateModel(credential, model, { relayGroup: value || "" })}
                                                                     />
                                                                 </div>
                                                                 <div className="flex w-[92px] shrink-0 items-center justify-end gap-1">
@@ -707,6 +726,9 @@ export default function AdminChannelsPage() {
                         </Form.Item>
                         <Form.Item name="capabilities" label="能力" rules={[{ required: true, message: "至少选择一个能力" }]}>
                             <Select mode="multiple" options={CAPABILITY_OPTIONS.map((item) => ({ value: item.value, label: item.label }))} />
+                        </Form.Item>
+                        <Form.Item name="relayGroup" label="中转分组（MOAI）" extra="留空 = 用户绑定了 MOAI 时按价格自动选组；指定后失败不换组">
+                            <Select allowClear showSearch placeholder="自动选组" options={relayGroups.map((group) => ({ value: group, label: group }))} />
                         </Form.Item>
                         <div className="grid grid-cols-2 gap-3">
                             <Form.Item name="creditCost" label="每次消耗点数">

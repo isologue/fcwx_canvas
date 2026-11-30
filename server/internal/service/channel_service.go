@@ -61,6 +61,7 @@ type ModelView struct {
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
 	CreditCost   int64    `json:"creditCost"`
+	RelayGroup   string   `json:"relayGroup"`
 	Enabled      bool     `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
 }
@@ -124,6 +125,7 @@ func (s *ChannelService) attachCredentials(channels []model.Channel, onlyEnabled
 			DisplayName:  item.DisplayName,
 			Capabilities: item.Capabilities,
 			CreditCost:   item.CreditCost,
+			RelayGroup:   item.RelayGroup,
 			Enabled:      item.Enabled,
 			SortOrder:    item.SortOrder,
 		})
@@ -363,6 +365,7 @@ type ModelInput struct {
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
 	CreditCost   int64    `json:"creditCost"`
+	RelayGroup   string   `json:"relayGroup"`
 	Enabled      *bool    `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
 }
@@ -402,6 +405,7 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 		DisplayName:  defaultString(strings.TrimSpace(input.DisplayName), modelName),
 		Capabilities: capabilities,
 		CreditCost:   input.CreditCost,
+		RelayGroup:   strings.TrimSpace(input.RelayGroup),
 		Enabled:      enabled,
 		SortOrder:    input.SortOrder,
 	}
@@ -416,6 +420,7 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 		"display_name":  row.DisplayName,
 		"capabilities":  string(capabilitiesJSON),
 		"credit_cost":   row.CreditCost,
+		"relay_group":   row.RelayGroup,
 		"enabled":       row.Enabled,
 		"sort_order":    row.SortOrder,
 		"updated_at":    time.Now(),
@@ -435,9 +440,9 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	now := time.Now()
 	if err := s.db.Exec(
 		`INSERT INTO channel_models
-			(id, credential_id, model_name, display_name, capabilities, credit_cost, enabled, sort_order, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
-		row.ID, row.CredentialID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.CreditCost, row.Enabled, row.SortOrder, now, now,
+			(id, credential_id, model_name, display_name, capabilities, credit_cost, relay_group, enabled, sort_order, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)`,
+		row.ID, row.CredentialID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.CreditCost, row.RelayGroup, row.Enabled, row.SortOrder, now, now,
 	).Error; err != nil {
 		return err
 	}
@@ -538,6 +543,7 @@ func (s *ChannelService) modelsForCredential(credentialID string, onlyEnabled bo
 			DisplayName:  item.DisplayName,
 			Capabilities: item.Capabilities,
 			CreditCost:   item.CreditCost,
+			RelayGroup:   item.RelayGroup,
 			Enabled:      item.Enabled,
 			SortOrder:    item.SortOrder,
 		})

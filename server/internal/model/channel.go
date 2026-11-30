@@ -55,6 +55,8 @@ type ChannelModel struct {
 	Capabilities []string `gorm:"column:capabilities;type:jsonb;not null;default:'[]';serializer:json" json:"capabilities"`
 	// CreditCost 是该模型每次调用的点数消耗，0 表示免费。
 	CreditCost  int64     `gorm:"column:credit_cost;type:bigint;not null;default:0" json:"creditCost"`
+	// RelayGroup 是 BYOK 时指定的 MOAI 中转分组名称；空表示自动按价格选组。
+	RelayGroup  string    `gorm:"column:relay_group;type:text;not null;default:'" json:"relayGroup"`
 	Enabled     bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
 	SortOrder   int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
 	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
