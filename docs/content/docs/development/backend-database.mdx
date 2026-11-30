@@ -173,7 +173,7 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 - 兑换码获取网站存在 `shared_configs` 的另一行：`config_key='redeem'`，`config_json = {"purchaseUrl": "..."}`；用户端读 `/api/redeem-config`，管理端在「兑换码」页读写 `/api/admin/redeem-config`
 - 后台「渠道管理 → 模型行 → 中转分组」下拉的选项来自 `GET /api/admin/relay-groups`（服务端聚合公开的 `/api/pricing`）
 
-访问令牌能列出/创建/删除账号下的全部 API Key，属于高敏凭证：只加密存服务端，前端只显示是否已绑定；中转站地址由管理后台「默认配置 → 高级配置 · 中转站（BYOK）」维护，存在 `shared_configs(config_key='moai')`：`baseUrl`（绑定/余额/建 key 的上游）、`consoleUrl`（钱包「更早的记录去 MOAI 后台」跳转）、`hostSuffix`（只有该后缀下的渠道走 BYOK）。保存后立即生效，无需重启；接口为 `GET/PUT /api/admin/moai-settings`。环境变量 `MOAI_BASE_URL` / `MOAI_CONSOLE_URL` / `MOAI_HOST_SUFFIX` 只作为数据库没有配置时的默认值。
+访问令牌能列出/创建/删除账号下的全部 API Key，属于高敏凭证：只加密存服务端，前端只显示是否已绑定；中转站地址由管理后台「默认配置 → 高级设置 → 中转站」维护，存在 `shared_configs(config_key='moai')`：`baseUrl`（绑定/余额/建 key 的上游）、`consoleUrl`（钱包「更早的记录去 MOAI 后台」跳转）、`hostSuffix`（只有该后缀下的渠道走 BYOK）。保存后立即生效，无需重启；接口为 `GET/PUT /api/admin/moai-settings`。环境变量 `MOAI_BASE_URL` / `MOAI_CONSOLE_URL` / `MOAI_HOST_SUFFIX` 只作为数据库没有配置时的默认值。
 ### 3. 用户业务数据
 
 - `user_canvas_projects`

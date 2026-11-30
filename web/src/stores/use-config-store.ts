@@ -95,7 +95,7 @@ export type WebdavSyncConfig = {
     passwordConfigured?: boolean;
     lastSyncedAt: string;
 };
-export type ConfigTabKey = "prompt-sources" | "webdav";
+export type ConfigTabKey = "prompt-sources" | "webdav" | "relay";
 
 export type ChannelCredentialsImportResult = {
     status: "created" | "updated" | "missing-base-url" | "invalid-base-url";

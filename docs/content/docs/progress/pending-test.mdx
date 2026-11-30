@@ -5,12 +5,12 @@ description: 当前版本已实现但仍需人工验证的变更项
 
 # 待测试
 - 中转站配置移到管理员高级配置：
-  - 默认配置页新增「高级配置 · 中转站（BYOK）」卡片（仅管理员可见），维护 Base URL、后台日志地址、BYOK 域名后缀；保存后余额查询/分组拉取/钱包链接立即按新配置工作，不需要重启容器。
+  - 「高级设置」弹窗新增「中转站」标签（仅管理员可见），维护 Base URL、后台日志地址、BYOK 域名后缀；保存后余额查询/分组拉取/钱包链接立即按新配置工作，不需要重启容器。
   - 接口：`GET/PUT /api/admin/moai-settings`；存储 `shared_configs(config_key='moai')`；env `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`/`MOAI_HOST_SUFFIX` 仅作为没有数据库配置时的默认值，compose 已不再需要写域名。
   - 修改 Base URL 后，旧绑定用户会收到「中转站配置已变更，请到钱包重新绑定」；重新绑定或刷新后绑定记录的 base_url 会同步成新地址。
-  - 已实测：后台保存配置后钱包 consoleUrl 即刻变化；还原后正常；非法地址被 400 拒绝；BYOK 生成仍成功、平台点数未扣、记录仍显示「MOAI 余额」。- MOAI 后台链接改为可配置：
+  - 已实测：高级设置弹窗标签为「提示词来源 / WebDAV / 中转站」，配置能从接口加载；保存后钱包 consoleUrl 即刻变化；还原后正常；BYOK 生成仍成功、平台点数未扣、记录仍显示「MOAI 余额」。- MOAI 后台链接改为可配置：
   - 「更早的记录去 MOAI 后台」原来由绑定时的 Base URL + `/console/log` 拼出，换域名后旧绑定会一直指向旧地址；现在改为服务端环境变量 `MOAI_CONSOLE_URL`（默认 `${MOAI_BASE_URL}/console/log`），所有用户共用，重启即生效。
-  - 这三个值已从 compose 环境变量移到「管理后台 → 默认配置 → 高级配置 · 中转站（BYOK）」：中转站 Base URL、后台日志地址、走 BYOK 的域名后缀，保存到 `shared_configs(config_key='moai')`，**保存后立即生效、无需重启**。compose 里不再需要配置域名；代码里的 env 只作为首次部署的默认值。
+  - 这三个值已从 compose 环境变量移到「管理后台 → 默认配置 → 右上角高级设置 → 中转站」标签页：中转站 Base URL、后台日志地址、走 BYOK 的域名后缀，保存到 `shared_configs(config_key='moai')`，**保存后立即生效、无需重启**。compose 里不再需要配置域名；代码里的 env 只作为首次部署的默认值。
   - 刷新余额时会把绑定记录的 `base_url` 更新为当前 `MOAI_BASE_URL`；换域名时的完整步骤：改渠道管理里的渠道 Base URL → 改 `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`（顶级域变了再改 `MOAI_HOST_SUFFIX`）→ 重启 server/app → 用户钱包点「刷新余额」或重新绑定。- MOAI 用量只看当天：
   - 钱包「MOAI 用量」默认只拉当天（按浏览器本地时区计算起止时间戳），通过 MOAI `/api/log/self` 的 `start_timestamp/end_timestamp` 过滤。
   - 页面标题改为「仅展示今天的记录」，底部/空态提供「更早的记录去 MOAI 后台」链接，跳到绑定中转站的 `/console/log`（`consoleUrl` 由绑定 Base URL 拼出）。

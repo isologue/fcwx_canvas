@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { ModelPicker } from "@/components/model-picker";
 import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
+import { fetchRelaySettings, saveRelaySettings, type RelaySettings } from "@/services/api/wallet";
 import { normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaScaleOptions, parseVideoResolution } from "@/lib/media-size";
 import { useConfigStore, type AiConfig, type ConfigTabKey, type ModelCapability } from "@/stores/use-config-store";
@@ -25,6 +26,9 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
     const [testingWebdav, setTestingWebdav] = useState(false);
     const [syncingWebdav, setSyncingWebdav] = useState(false);
+    // 中转站（BYOK）配置，仅管理员可见，保存后立即生效。
+    const [relaySettings, setRelaySettings] = useState<RelaySettings>({ baseUrl: "", consoleUrl: "", hostSuffix: "" });
+    const [savingRelay, setSavingRelay] = useState(false);
     const config = useConfigStore((state) => state.config);
     const webdav = useConfigStore((state) => state.webdav);
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -44,7 +48,13 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const webdavReady = Boolean(webdav.url.trim() && webdav.username.trim() && webdav.publicUrlPrefix.trim() && (webdav.password.trim() || webdav.passwordConfigured));
-    useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav") && !canManagePromptSources ? "webdav" : initialTab), [canManagePromptSources, initialTab]);
+    useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav" || initialTab === "relay") && !canManagePromptSources ? "webdav" : initialTab), [canManagePromptSources, initialTab]);
+    useEffect(() => {
+        if (!canManagePromptSources) return;
+        void fetchRelaySettings()
+            .then((settings) => setRelaySettings({ baseUrl: settings.baseUrl || "", consoleUrl: settings.consoleUrl || "", hostSuffix: settings.hostSuffix || "" }))
+            .catch(() => null);
+    }, [canManagePromptSources]);
     const saveConfig = (nextConfig: AiConfig) => {
         (Object.keys(nextConfig) as Array<keyof AiConfig>).forEach((key) => updateConfig(key, nextConfig[key]));
     };
@@ -129,6 +139,19 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
             message.error(error instanceof Error ? error.message : "WebDAV 全量同步失败");
         } finally {
             setSyncingWebdav(false);
+        }
+    };
+
+    const saveRelay = async () => {
+        setSavingRelay(true);
+        try {
+            const next = await saveRelaySettings(relaySettings);
+            setRelaySettings({ baseUrl: next.baseUrl || "", consoleUrl: next.consoleUrl || "", hostSuffix: next.hostSuffix || "" });
+            message.success("中转站配置已保存，立即生效");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存中转站配置失败");
+        } finally {
+            setSavingRelay(false);
         }
     };
 
@@ -219,6 +242,47 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
                             ),
                         }]
                         : []),
+                    ...(canManagePromptSources
+                        ? [{
+                            key: "relay",
+                            label: "中转站",
+                            children: (
+                                <section className="rounded-lg border border-line p-3">
+                                    <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                                        <div>
+                                            <div className="flex items-center gap-2 text-sm font-semibold">
+                                                <Cloud className="size-4" />
+                                                中转站（BYOK）
+                                            </div>
+                                            <div className="mt-1 text-xs text-fg-muted">
+                                                用户绑定自己的中转站账号后，这些地址用于校验令牌、查询余额和跳转后台；保存后立即生效，不需要重启。
+                                            </div>
+                                        </div>
+                                        <Button type="primary" loading={savingRelay} onClick={() => void saveRelay()}>
+                                            保存
+                                        </Button>
+                                    </div>
+                                    <div className="grid gap-4 md:grid-cols-2">
+                                        <div>
+                                            <div className="mb-1.5 text-xs text-fg-muted">中转站 Base URL</div>
+                                            <Input value={relaySettings.baseUrl} placeholder="https://direct-iav.moai.wiki" onChange={(event) => setRelaySettings((current) => ({ ...current, baseUrl: event.target.value }))} />
+                                        </div>
+                                        <div>
+                                            <div className="mb-1.5 text-xs text-fg-muted">后台日志地址（留空自动用 Base URL + /console/log）</div>
+                                            <Input value={relaySettings.consoleUrl} placeholder="https://direct-iav.moai.wiki/console/log" onChange={(event) => setRelaySettings((current) => ({ ...current, consoleUrl: event.target.value }))} />
+                                        </div>
+                                        <div>
+                                            <div className="mb-1.5 text-xs text-fg-muted">走 BYOK 的域名后缀</div>
+                                            <Input value={relaySettings.hostSuffix} placeholder="moai.wiki" onChange={(event) => setRelaySettings((current) => ({ ...current, hostSuffix: event.target.value }))} />
+                                        </div>
+                                        <div className="flex items-end text-xs text-fg-faint">
+                                            只有域名在该后缀下的渠道会使用用户自己的 key；其它渠道（如 xigua.com）继续扣平台点数。改 Base URL 后，已绑定的用户需要重新绑定。
+                                        </div>
+                                    </div>
+                                </section>
+                            ),
+                        }]
+                        : []),
                 ]}
             />
             {showDoneButton ? (
@@ -244,7 +308,7 @@ export function AppConfigModal() {
             title={
                 <div>
                     <div className="text-lg font-semibold">高级设置</div>
-                    <div className="mt-1 text-xs font-normal text-fg-muted">提示词来源、WebDAV 与配置导入导出</div>
+                    <div className="mt-1 text-xs font-normal text-fg-muted">提示词来源、WebDAV、中转站与配置导入导出</div>
                 </div>
             }
             open={isConfigOpen}
