@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { App, Button, Input, Modal, Tag, Tooltip } from "antd";
+import { App, Button, Input, Modal, Pagination, Tag, Tooltip } from "antd";
 import { Coins, ExternalLink, KeyRound, LogIn, RefreshCw, Settings2, Ticket, Unplug, Wallet } from "lucide-react";
 
 import { bindMoaiAccount, fetchRedeemConfig, fetchRelayUsage, fetchWalletSummary, refreshMoaiWallet, unbindMoaiAccount, type RelayUsageLog, type WalletSummary } from "@/services/api/wallet";
@@ -351,17 +351,17 @@ export default function WalletPage() {
                                         </div>
                                     ))}
                                 </div>
-                                <div className="flex items-center justify-between gap-2 border-t border-line px-4 py-2.5 text-xs text-fg-muted">
-                                    <span>
-                                        共 {usageTotal} 条 · 第 {usagePage + 1} 页
-                                    </span>
-                                    <div className="flex gap-2">
-                                        <Button size="small" disabled={usagePage <= 0 || usageLoading} onClick={() => void loadUsage(usagePage - 1)}>
-                                            上一页
-                                        </Button>
-                                        <Button size="small" disabled={(usagePage + 1) * 10 >= usageTotal || usageLoading} onClick={() => void loadUsage(usagePage + 1)}>
-                                            下一页
-                                        </Button>
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2.5 text-xs text-fg-muted">
+                                    <span>共 {usageTotal} 条</span>
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <Pagination
+                                            size="small"
+                                            current={usagePage + 1}
+                                            pageSize={10}
+                                            total={usageTotal}
+                                            showSizeChanger={false}
+                                            onChange={(nextPage) => void loadUsage(nextPage - 1)}
+                                        />
                                         <a href={bindingInfo.consoleUrl || "https://image.moai.wiki/console/log"} target="_blank" rel="noreferrer" className="inline-flex h-6 items-center gap-1 rounded px-2 text-fg-muted hover:bg-surface-hover hover:text-fg">
                                             更早的记录去 MOAI 后台
                                             <ExternalLink className="size-3" />
