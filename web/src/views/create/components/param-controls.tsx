@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Dropdown, Popover, Tooltip } from "antd";
-import { ChevronDown } from "lucide-react";
+import type { ReactNode } from "react";
+import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { motion } from "motion/react";
 
 export type ParamOption = { value: string; label: string };
@@ -11,6 +12,55 @@ const SEGMENT_WIDTH = 24;
 const THUMB_SIZE = 18;
 const COLLAPSE_DELAY_MS = 450;
 
+export type CompactParamGroup = {
+    label: string;
+    value: string;
+    options: ParamOption[];
+    onChange: (value: string) => void;
+};
+
+/**
+ * 窄窗口下的「参数」胶囊：把放不下的参数收进一个气泡里。
+ * 用直接的按钮选择，不再嵌套 Popover，避免点一下参数就把外层气泡关掉。
+ */
+export function CompactParamsPill({ groups, extra }: { groups: CompactParamGroup[]; extra?: ReactNode }) {
+    if (!groups.length && !extra) return null;
+    return (
+        <Popover
+            trigger="click"
+            placement="topLeft"
+            arrow={{ pointAtCenter: true }}
+            content={
+                <div className="flex w-[340px] flex-col gap-3">
+                    {groups.map((group) => (
+                        <div key={group.label}>
+                            <div className="mb-1.5 text-xs text-fg-muted">{group.label}</div>
+                            <div className="flex flex-wrap gap-1">
+                                {group.options.map((option) => (
+                                    <button
+                                        key={option.value}
+                                        type="button"
+                                        onClick={() => group.onChange(option.value)}
+                                        className={`rounded-full border px-2.5 py-1 text-xs transition ${option.value === group.value ? "border-fg bg-surface-hover text-fg" : "border-line text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
+                                    >
+                                        {option.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    ))}
+                    {extra}
+                </div>
+            }
+        >
+            <button type="button" aria-label="更多参数" className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
+                <SlidersHorizontal className="size-3.5 text-fg-muted" />
+                <span className="text-fg-muted">参数</span>
+                <ChevronDown className="size-3 shrink-0 text-fg-muted opacity-60" />
+            </button>
+        </Popover>
+    );
+}
 /**
  * 分段滑块胶囊：平时只显示当前值，点击后在气泡里展开滑块。
  * 展开后可在轨道上点击或拖动切换，选完自动关闭。

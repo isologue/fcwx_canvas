@@ -44,7 +44,7 @@ import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem, LogMediaResult } from "@/types/image-generation";
 
-import { AspectPill, CountPill, ModePill, SliderPill, type ParamOption } from "./components/param-controls";
+import { AspectPill, CompactParamsPill, CountPill, ModePill, SliderPill, type CompactParamGroup, type ParamOption } from "./components/param-controls";
 import { FileCarousel, PendingElapsedText, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
 import { PromptExpandOverlay } from "./components/prompt-expand";
 import { ModelSourcePicker } from "./components/model-source-picker";
@@ -1774,6 +1774,57 @@ export default function QuickCreatePage() {
 
     const isImageMode = mode === "image";
     const transparentBackground = effectiveConfig.background === "transparent";
+    // 窄窗口下收进「参数」气泡里的次要参数（直接按钮选择，避免嵌套 Popover）。
+    const compactParamGroups: CompactParamGroup[] = isImageMode
+        ? isMidjourneyImage
+            ? []
+            : [
+                  { label: "画质", value: resolution, options: RESOLUTION_OPTIONS, onChange: (value) => updateConfig("resolution", value) },
+                  { label: "比例", value: size, options: imageAspectOptions, onChange: (value) => updateConfig("size", value) },
+                  { label: "质量", value: quality, options: QUALITY_OPTIONS, onChange: (value) => updateConfig("quality", value) },
+                  {
+                      label: "背景",
+                      value: transparentBackground ? "transparent" : "",
+                      options: [
+                          { value: "", label: "不透明" },
+                          { value: "transparent", label: "透明" },
+                      ],
+                      onChange: (value) => {
+                          updateConfig("background", value);
+                          if (value) message.info("已开启透明背景，仅部分模型支持，生成结果请确认是 PNG");
+                      },
+                  },
+              ]
+        : mode === "video"
+          ? [
+                { label: "清晰度", value: videoQualityValue, options: videoQualityOptions, onChange: (value) => updateConfig("vquality", value) },
+                { label: "时长", value: effectiveConfig.videoSeconds || "6", options: VSECONDS_OPTIONS, onChange: (value) => updateConfig("videoSeconds", value) },
+                ...(videoSupportsWorkflow
+                    ? [
+                          {
+                              label: "工作流",
+                              value: effectiveConfig.videoWorkflowId || "none",
+                              options: VWORKFLOW_OPTIONS,
+                              onChange: (value: string) => updateConfig("videoWorkflowId", value),
+                          },
+                      ]
+                    : []),
+                { label: "比例", value: size, options: imageAspectOptions, onChange: (value) => updateConfig("size", value) },
+            ]
+          : mode === "file"
+            ? [{ label: "类型", value: fileKind, options: FILE_KIND_OPTIONS, onChange: (value) => setFileKind(value as EditableFileKind) }]
+            : [
+                  { label: "声音", value: effectiveConfig.audioVoice || "alloy", options: audioVoiceOptions, onChange: (value) => updateConfig("audioVoice", value) },
+                  { label: "格式", value: effectiveConfig.audioFormat || "mp3", options: audioFormatOptions, onChange: (value) => updateConfig("audioFormat", value) },
+                  { label: "语速", value: effectiveConfig.audioSpeed || "1", options: AUDIO_SPEED_OPTIONS, onChange: (value) => updateConfig("audioSpeed", value) },
+              ];
+    const compactParamsExtra =
+        isImageMode && !isMidjourneyImage ? (
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-fg-muted">张数</span>
+                <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
+            </div>
+        ) : null;
 
     return (
         <div className="relative flex h-full min-h-0 bg-background text-foreground">
@@ -2124,10 +2175,12 @@ export default function QuickCreatePage() {
                                 <span className="mx-0.5 h-4 w-px bg-line" />
                                 {isImageMode ? (
                                     <>
-                                        {isMidjourneyImage ? null : (
-                                            <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
-                                        )}
-                                        {isMidjourneyImage ? null : <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />}
+                                        <span className="contents max-[1279px]:hidden">
+                                            {isMidjourneyImage ? null : (
+                                                <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
+                                            )}
+                                            {isMidjourneyImage ? null : <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />}
+                                        </span>
                                         <ModelSourcePicker
                                             config={effectiveConfig}
                                             value={effectiveConfig.imageModel || ""}
@@ -2140,11 +2193,12 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.image}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, image: next }))}
                                         />
-                                        {isMidjourneyImage ? null : (
-                                            <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
-                                        )}
-                                        {isMidjourneyImage ? null : (
-                                        <Tooltip title={transparentBackground ? "当前：透明背景 —— 返回 PNG 带 alpha 通道；仅部分模型支持（如 gpt-image 系列），不支持的模型会按白底处理。" : "默认不透明背景。开启后请求上游生成透明背景图片，仅部分模型支持。"}>
+                                        <span className="contents max-[1279px]:hidden">
+                                            {isMidjourneyImage ? null : (
+                                                <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
+                                            )}
+                                            {isMidjourneyImage ? null : (
+                                            <Tooltip title={transparentBackground ? "当前：透明背景 —— 返回 PNG 带 alpha 通道；仅部分模型支持（如 gpt-image 系列），不支持的模型会按白底处理。" : "默认不透明背景。开启后请求上游生成透明背景图片，仅部分模型支持。"}>
                                             <button
                                                 type="button"
                                                 aria-label="透明背景"
@@ -2158,9 +2212,10 @@ export default function QuickCreatePage() {
                                             >
                                                 <span className="text-fg-muted">{transparentBackground ? "透明背景" : "背景"}</span>
                                             </button>
-                                        </Tooltip>
-                                        )}
-                                        {isMidjourneyImage ? null : <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />}
+                                            </Tooltip>
+                                            )}
+                                            {isMidjourneyImage ? null : <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />}
+                                        </span>
                                         {isMidjourneyImage ? <MidjourneyParamsButton prompt={prompt} onChange={setPrompt} /> : null}
                                     </>
                                 ) : mode === "video" ? (
@@ -2177,10 +2232,12 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.video}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, video: next }))}
                                         />
-                                        <SliderPill ariaLabel="清晰度" options={videoQualityOptions} value={videoQualityValue} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
-                                        <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
-                                        {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
-                                        <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
+                                        <span className="contents max-[1279px]:hidden">
+                                            <SliderPill ariaLabel="清晰度" options={videoQualityOptions} value={videoQualityValue} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
+                                            <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
+                                            {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
+                                            <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />
+                                        </span>
                                     </>
                                 ) : mode === "file" ? (
                                     <>
@@ -2196,7 +2253,9 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.file}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, file: next }))}
                                         />
-                                        <SliderPill ariaLabel="类型" options={FILE_KIND_OPTIONS} value={fileKind} onChange={(value) => setFileKind(value as EditableFileKind)} />
+                                        <span className="contents max-[1279px]:hidden">
+                                            <SliderPill ariaLabel="类型" options={FILE_KIND_OPTIONS} value={fileKind} onChange={(value) => setFileKind(value as EditableFileKind)} />
+                                        </span>
                                     </>
                                 ) : (
                                     <>
@@ -2212,16 +2271,21 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.audio}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, audio: next }))}
                                         />
-                                        <SliderPill ariaLabel="声音" options={audioVoiceOptions} value={effectiveConfig.audioVoice || "alloy"} onChange={(value) => updateConfig("audioVoice", value)} />
-                                        <SliderPill ariaLabel="格式" options={audioFormatOptions} value={effectiveConfig.audioFormat || "mp3"} onChange={(value) => updateConfig("audioFormat", value)} />
-                                        <SliderPill
-                                            ariaLabel="语速"
-                                            options={AUDIO_SPEED_OPTIONS}
-                                            value={effectiveConfig.audioSpeed || "1"}
-                                            onChange={(value) => updateConfig("audioSpeed", value)}
-                                        />
+                                        <span className="contents max-[1279px]:hidden">
+                                            <SliderPill ariaLabel="声音" options={audioVoiceOptions} value={effectiveConfig.audioVoice || "alloy"} onChange={(value) => updateConfig("audioVoice", value)} />
+                                            <SliderPill ariaLabel="格式" options={audioFormatOptions} value={effectiveConfig.audioFormat || "mp3"} onChange={(value) => updateConfig("audioFormat", value)} />
+                                            <SliderPill
+                                                ariaLabel="语速"
+                                                options={AUDIO_SPEED_OPTIONS}
+                                                value={effectiveConfig.audioSpeed || "1"}
+                                                onChange={(value) => updateConfig("audioSpeed", value)}
+                                            />
+                                        </span>
                                     </>
                                 )}
+                                <span className="hidden max-[1279px]:inline-flex">
+                                    <CompactParamsPill groups={compactParamGroups} extra={compactParamsExtra} />
+                                </span>
                                 <div className="ml-auto flex items-center gap-1">
                                     <Tooltip title="添加参考图">
                                         <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-full p-1.5 transition hover:bg-surface-hover" aria-label="添加参考图">
