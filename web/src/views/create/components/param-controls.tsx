@@ -1,16 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Dropdown, Popover, Tooltip } from "antd";
 import type { ReactNode } from "react";
-import { ChevronDown, SlidersHorizontal } from "lucide-react";
-import { motion } from "motion/react";
+import { Check, ChevronDown, SlidersHorizontal } from "lucide-react";
 
 export type ParamOption = { value: string; label: string };
 
-const SEGMENT_WIDTH = 24;
-const THUMB_SIZE = 18;
-const COLLAPSE_DELAY_MS = 450;
 
 export type CompactParamGroup = {
     label: string;
@@ -79,104 +75,37 @@ export function SliderPill({
     /** 悬停提示：拿到当前值和它的显示名，返回一句说明。 */
     hint?: (value: string, label: string) => string;
 }) {
-    const trackRef = useRef<HTMLDivElement>(null);
-    const closeTimer = useRef<number | null>(null);
-    const [open, setOpen] = useState(false);
-    // 拖动时关闭过渡动画，并固定左侧数值宽度，避免轨道随文字宽度移动而抖动。
-    const [dragging, setDragging] = useState(false);
     const foundIndex = options.findIndex((option) => option.value === value);
-    const index = Math.max(0, foundIndex);
     // 配置里可能存着不在选项里的值（例如历史默认 720），这时按原值显示，别假装成第一项。
-    const current = foundIndex >= 0 ? options[index] : { value, label: /^\d+$/.test(value) ? `${value}p` : value };
-    const trackWidth = options.length * SEGMENT_WIDTH;
-    // 用最长的选项做隐藏占位，保证胶囊按钮本身宽度不随当前值变化（否则气泡锚点会跟着左右跳）。
-    const widestLabel = options.reduce((longest, option) => (option.label.length > longest.length ? option.label : longest), "");
-
-    const closeSoon = () => {
-        if (closeTimer.current) window.clearTimeout(closeTimer.current);
-        closeTimer.current = window.setTimeout(() => setOpen(false), COLLAPSE_DELAY_MS);
-    };
-
-    useEffect(() => () => {
-        if (closeTimer.current) window.clearTimeout(closeTimer.current);
-    }, []);
-
-    const commitFromClientX = (clientX: number) => {
-        const rect = trackRef.current?.getBoundingClientRect();
-        if (!rect || !rect.width) return;
-        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-        const next = options[Math.round(ratio * (options.length - 1))];
-        if (next && next.value !== value) onChange(next.value);
-    };
+    const current = foundIndex >= 0 ? options[foundIndex] : { value, label: /^\d+$/.test(value) ? `${value}p` : value };
 
     const popover = (
         <Popover
             trigger="click"
             placement="top"
             arrow={{ pointAtCenter: true }}
-            open={open}
-            onOpenChange={setOpen}
             content={
-                <div className="flex select-none items-center gap-2 px-0.5 py-0.5">
-                    <span className="w-16 shrink-0 truncate text-right text-xs text-fg-muted" title={current?.label}>
-                        {current?.label}
-                    </span>
-                    <div
-                        ref={trackRef}
-                        role="slider"
-                        aria-label={ariaLabel}
-                        aria-valuemin={0}
-                        aria-valuemax={options.length - 1}
-                        aria-valuenow={index}
-                        aria-valuetext={current?.label}
-                        draggable={false}
-                        tabIndex={0}
-                        className="relative flex h-5 shrink-0 cursor-pointer touch-none select-none items-center rounded-full bg-subtle outline-none"
-                        style={{ width: trackWidth }}
-                        onDragStart={(event) => event.preventDefault()}
-                        onPointerDown={(event) => {
-                            // 防止拖滑块时触发文本选中或页面级拖拽（会误触发参考图的拖入状态）。
-                            event.preventDefault();
-                            setDragging(true);
-                            event.currentTarget.setPointerCapture(event.pointerId);
-                            commitFromClientX(event.clientX);
-                        }}
-                        onPointerMove={(event) => {
-                            if (event.buttons === 1) commitFromClientX(event.clientX);
-                        }}
-                        onPointerUp={() => {
-                            setDragging(false);
-                            closeSoon();
-                        }}
-                        onPointerCancel={() => setDragging(false)}
-                        onKeyDown={(event) => {
-                            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                            event.preventDefault();
-                            const next = index + (event.key === "ArrowRight" ? 1 : -1);
-                            if (options[next]) onChange(options[next].value);
-                        }}
-                    >
-                        <span className={`absolute inset-y-0 left-0 rounded-full bg-accent-solid ${dragging ? "transition-none" : "transition-[width] duration-300"}`} style={{ width: index * SEGMENT_WIDTH + SEGMENT_WIDTH / 2 }} />
-                        {options.map((option, i) => (
-                            <span key={option.value} className={`absolute size-1 rounded-full ${i <= index ? "bg-accent-solid-fg/50" : "bg-line-strong"}`} style={{ left: i * SEGMENT_WIDTH + SEGMENT_WIDTH / 2 - 2 }} />
-                        ))}
-                        <motion.span
-                            className="pointer-events-none absolute rounded-full border border-line bg-white shadow-sm"
-                            style={{ width: THUMB_SIZE, height: THUMB_SIZE }}
-                            animate={{ left: index * SEGMENT_WIDTH + SEGMENT_WIDTH / 2 - THUMB_SIZE / 2 }}
-                            transition={dragging ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 38 }}
-                        />
-                    </div>
+                <div className="flex w-56 flex-col gap-0.5">
+                    {options.map((option) => {
+                        const selected = option.value === value;
+                        return (
+                            <button
+                                key={option.value}
+                                type="button"
+                                onClick={() => onChange(option.value)}
+                                className={`flex items-center justify-between rounded-md px-2 py-1.5 text-left text-xs transition ${selected ? "bg-surface-hover font-medium text-fg" : "text-fg-muted hover:bg-surface-hover hover:text-fg"}`}
+                            >
+                                <span>{option.label}</span>
+                                {selected ? <Check className="size-3.5 shrink-0 text-fg" /> : null}
+                            </button>
+                        );
+                    })}
                 </div>
             }
         >
             <button type="button" aria-label={ariaLabel} title={current?.label} className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
-                <span className="grid min-w-0">
-                    <span className="invisible col-start-1 row-start-1 truncate text-xs" aria-hidden>
-                        {widestLabel}
-                    </span>
-                    <span className="col-start-1 row-start-1 truncate text-xs text-fg-muted">{current?.label}</span>
-                </span>
+                <span className="text-fg-faint">{ariaLabel}</span>
+                <span className="max-w-[7rem] truncate text-fg-muted">{current?.label}</span>
                 <ChevronDown className="size-3 shrink-0 text-fg-muted opacity-60" />
             </button>
         </Popover>
@@ -189,13 +118,11 @@ export function SliderPill({
             title={<span className="block max-w-[260px] leading-5">{hint(value, current?.label || "")}</span>}
             placement="top"
             mouseEnterDelay={0.35}
-            open={open ? false : undefined}
         >
             <span className="inline-flex">{popover}</span>
         </Tooltip>
     );
 }
-
 /** 比例选择：弹出网格，每个选项用线框示意实际宽高。 */
 export function AspectPill({ options, value, onChange }: { options: ParamOption[]; value: string; onChange: (value: string) => void }) {
     const current = options.find((option) => option.value === value)?.label ?? value;
@@ -222,7 +149,8 @@ export function AspectPill({ options, value, onChange }: { options: ParamOption[
                 </div>
             }
         >
-            <button type="button" className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
+            <button type="button" aria-label="比例" className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
+                <span className="text-fg-faint">比例</span>
                 <span className="flex size-3.5 shrink-0 items-center justify-center">
                     <AspectGlyph ratio={value} max={13} />
                 </span>
@@ -262,6 +190,7 @@ export function CountPill({ value, onChange }: { value: number; onChange: (value
 
     return (
         <div className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5">
+            <span className="text-xs text-fg-faint">张数</span>
             <input
                 type="text"
                 inputMode="numeric"
@@ -278,7 +207,6 @@ export function CountPill({ value, onChange }: { value: number; onChange: (value
                 }}
                 className="w-7 bg-transparent text-center text-xs text-fg outline-none"
             />
-            <span className="text-xs text-fg-muted">张</span>
         </div>
     );
 }

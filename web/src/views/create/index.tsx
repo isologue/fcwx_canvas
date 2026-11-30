@@ -1820,8 +1820,7 @@ export default function QuickCreatePage() {
               ];
     const compactParamsExtra =
         isImageMode && !isMidjourneyImage ? (
-            <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-fg-muted">张数</span>
+            <div className="flex justify-end">
                 <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />
             </div>
         ) : null;
@@ -2175,7 +2174,7 @@ export default function QuickCreatePage() {
                                 <span className="mx-0.5 h-4 w-px bg-line" />
                                 {isImageMode ? (
                                     <>
-                                        <span className="contents max-[1279px]:hidden">
+                                        <span className="contents max-[1365px]:hidden">
                                             {isMidjourneyImage ? null : (
                                                 <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
                                             )}
@@ -2193,7 +2192,7 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.image}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, image: next }))}
                                         />
-                                        <span className="contents max-[1279px]:hidden">
+                                        <span className="contents max-[1365px]:hidden">
                                             {isMidjourneyImage ? null : (
                                                 <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
                                             )}
@@ -2210,7 +2209,8 @@ export default function QuickCreatePage() {
                                                 }}
                                                 className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${transparentBackground ? "border-fg bg-surface-hover" : "border-line hover:bg-surface-hover"}`}
                                             >
-                                                <span className="text-fg-muted">{transparentBackground ? "透明背景" : "背景"}</span>
+                                                <span className="text-fg-faint">背景</span>
+                                                <span className="text-fg-muted">{transparentBackground ? "透明" : "不透明"}</span>
                                             </button>
                                             </Tooltip>
                                             )}
@@ -2232,7 +2232,7 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.video}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, video: next }))}
                                         />
-                                        <span className="contents max-[1279px]:hidden">
+                                        <span className="contents max-[1365px]:hidden">
                                             <SliderPill ariaLabel="清晰度" options={videoQualityOptions} value={videoQualityValue} onChange={(value) => updateConfig("vquality", value)} hint={VQUALITY_HINT} />
                                             <SliderPill ariaLabel="时长" options={VSECONDS_OPTIONS} value={effectiveConfig.videoSeconds || "6"} onChange={(value) => updateConfig("videoSeconds", value)} />
                                             {videoSupportsWorkflow ? <SliderPill ariaLabel="工作流" options={VWORKFLOW_OPTIONS} value={effectiveConfig.videoWorkflowId || "none"} onChange={(value) => updateConfig("videoWorkflowId", value)} /> : null}
@@ -2253,7 +2253,7 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.file}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, file: next }))}
                                         />
-                                        <span className="contents max-[1279px]:hidden">
+                                        <span className="contents max-[1365px]:hidden">
                                             <SliderPill ariaLabel="类型" options={FILE_KIND_OPTIONS} value={fileKind} onChange={(value) => setFileKind(value as EditableFileKind)} />
                                         </span>
                                     </>
@@ -2271,7 +2271,7 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.audio}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, audio: next }))}
                                         />
-                                        <span className="contents max-[1279px]:hidden">
+                                        <span className="contents max-[1365px]:hidden">
                                             <SliderPill ariaLabel="声音" options={audioVoiceOptions} value={effectiveConfig.audioVoice || "alloy"} onChange={(value) => updateConfig("audioVoice", value)} />
                                             <SliderPill ariaLabel="格式" options={audioFormatOptions} value={effectiveConfig.audioFormat || "mp3"} onChange={(value) => updateConfig("audioFormat", value)} />
                                             <SliderPill
@@ -2283,7 +2283,7 @@ export default function QuickCreatePage() {
                                         </span>
                                     </>
                                 )}
-                                <span className="hidden max-[1279px]:inline-flex">
+                                <span className="hidden max-[1365px]:inline-flex">
                                     <CompactParamsPill groups={compactParamGroups} extra={compactParamsExtra} />
                                 </span>
                                 <div className="ml-auto flex items-center gap-1">
@@ -2304,7 +2304,7 @@ export default function QuickCreatePage() {
                                     </Tooltip>
                                     {estimatedCost > 0 ? (
                                         <Tooltip title={`预计消耗 ${estimatedCost} 点（${estimatedCostDetail}）`}>
-                                            <span data-testid="estimated-cost" className="shrink-0 rounded-full bg-subtle px-2 py-1 text-xs text-fg-muted">
+                                            <span data-testid="estimated-cost" className="hidden shrink-0 rounded-full bg-subtle px-2 py-1 text-xs text-fg-muted min-[1024px]:inline">
                                                 ≈ {estimatedCost} 点
                                             </span>
                                         </Tooltip>
