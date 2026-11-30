@@ -80,8 +80,13 @@ func Register(router *gin.Engine, deps Deps) {
 	resourceAdminHandler := handler.NewResourceAdminHandler(resourceAdminService, storageService)
 
 	// MOAI 绑定与 BYOK：钱包绑定、余额同步、按分组创建 API Key。
-	moaiClient := service.NewMoaiClient(deps.Config.MOAIBaseURL)
-	walletService := service.NewWalletService(deps.DB, deps.Cipher, moaiClient, deps.Config.MOAIConsoleURL, deps.Config.MOAIHostSuffix)
+	relaySettings := service.NewRelaySettingsService(deps.DB, service.RelaySettings{
+		BaseURL:    deps.Config.MOAIBaseURL,
+		ConsoleURL: deps.Config.MOAIConsoleURL,
+		HostSuffix: deps.Config.MOAIHostSuffix,
+	})
+	moaiClient := service.NewMoaiClient(relaySettings)
+	walletService := service.NewWalletService(deps.DB, deps.Cipher, moaiClient, relaySettings)
 	walletHandler := handler.NewWalletHandler(walletService)
 
 	// 代理层需要扣点，因此在拿到 creditService 之后再构造。
@@ -265,6 +270,8 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// MOAI 分组名称（后台配置「中转分组」下拉）
 		admin.GET("/relay-groups", walletHandler.RelayGroups)
+		admin.GET("/moai-settings", walletHandler.RelaySettings)
+		admin.PUT("/moai-settings", walletHandler.SaveRelaySettings)
 		admin.POST("/users", authHandler.AdminCreateUser)
 		admin.PUT("/users", authHandler.AdminUpdateUser)
 		admin.DELETE("/users", authHandler.AdminDeleteUser)

@@ -9,6 +9,7 @@ import { imageAspectOptions, imageQualityOptions, imageResolutionOptions } from 
 import { ModelPicker } from "@/components/model-picker";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { fetchRelaySettings, saveRelaySettings, type RelaySettings } from "@/services/api/wallet";
 
 /** 管理员可配置的全站默认偏好；新用户和访客拿到就是这套值。 */
 const MODEL_FIELDS: Array<{ key: (typeof DEFAULT_FIELDS)[number]; label: string; capability: "image" | "video" | "text" | "audio" | "file" }> = [
@@ -32,8 +33,14 @@ export default function AdminDefaultsPage() {
     const [defaults, setDefaults] = useState<DefaultsState>(EMPTY);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
+    // 高级配置：中转站（BYOK）地址，保存到服务端设置表，立即生效。
+    const [relay, setRelay] = useState<RelaySettings>({ baseUrl: "", consoleUrl: "", hostSuffix: "" });
+    const [savingRelay, setSavingRelay] = useState(false);
 
     useEffect(() => {
+        void fetchRelaySettings()
+            .then((settings) => setRelay({ baseUrl: settings.baseUrl || "", consoleUrl: settings.consoleUrl || "", hostSuffix: settings.hostSuffix || "" }))
+            .catch(() => null);
         void fetch("/api/admin/defaults", { cache: "no-store" })
             .then((response) => response.json())
             .then((payload: { code?: number; msg?: string; data?: { config?: DefaultsState } }) => {
@@ -45,6 +52,19 @@ export default function AdminDefaultsPage() {
     }, [message]);
 
     const patch = (key: keyof DefaultsState, value: unknown) => setDefaults((current) => ({ ...current, [key]: value }));
+
+    const saveRelay = async () => {
+        setSavingRelay(true);
+        try {
+            const next = await saveRelaySettings(relay);
+            setRelay({ baseUrl: next.baseUrl || "", consoleUrl: next.consoleUrl || "", hostSuffix: next.hostSuffix || "" });
+            message.success("中转站配置已保存，立即生效");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存中转站配置失败");
+        } finally {
+            setSavingRelay(false);
+        }
+    };
 
     const save = async () => {
         setSaving(true);
@@ -193,6 +213,32 @@ export default function AdminDefaultsPage() {
                                 <h2 className="mb-3 text-sm font-semibold text-fg">系统提示词</h2>
                                 <Input.TextArea rows={4} value={(defaults.systemPrompt as string) || ""} placeholder="留空则不注入" onChange={(event) => patch("systemPrompt", event.target.value)} />
                             </section>
+                            <section className="rounded-xl border border-line bg-surface p-4">
+                                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h2 className="text-sm font-semibold text-fg">高级配置 · 中转站（BYOK）</h2>
+                                        <p className="mt-1 text-xs text-fg-muted">用户绑定自己的中转站账号后，这些地址用于校验令牌、查询余额和跳转后台。修改后立即生效，不需要重启。</p>
+                                    </div>
+                                    <Button loading={savingRelay} onClick={() => void saveRelay()}>
+                                        保存高级配置
+                                    </Button>
+                                </div>
+                                <div className="grid gap-4 md:grid-cols-2">
+                                    <Labeled label="中转站 Base URL">
+                                        <Input value={relay.baseUrl} placeholder="https://direct-iav.moai.wiki" onChange={(event) => setRelay((current) => ({ ...current, baseUrl: event.target.value }))} />
+                                    </Labeled>
+                                    <Labeled label="后台日志地址（留空自动用 Base URL + /console/log）">
+                                        <Input value={relay.consoleUrl} placeholder="https://direct-iav.moai.wiki/console/log" onChange={(event) => setRelay((current) => ({ ...current, consoleUrl: event.target.value }))} />
+                                    </Labeled>
+                                    <Labeled label="走 BYOK 的域名后缀">
+                                        <Input value={relay.hostSuffix} placeholder="moai.wiki" onChange={(event) => setRelay((current) => ({ ...current, hostSuffix: event.target.value }))} />
+                                    </Labeled>
+                                    <div className="flex items-end text-xs text-fg-faint">
+                                        只有域名在该后缀下的渠道会使用用户自己的 key；其它渠道（如 xigua.com）继续扣平台点数。改地址后，已绑定的用户需要重新绑定。
+                                    </div>
+                                </div>
+                            </section>
+
                         </>
                     )}
                 </div>

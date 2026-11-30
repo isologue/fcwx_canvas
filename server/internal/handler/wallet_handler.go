@@ -103,6 +103,26 @@ func (h *WalletHandler) Unbind(c *gin.Context) {
 	response.OK(c, gin.H{"unbound": true})
 }
 
+// RelaySettings 返回当前中转站配置（管理员配置用）。
+func (h *WalletHandler) RelaySettings(c *gin.Context) {
+	response.OK(c, h.service.RelaySettings())
+}
+
+// SaveRelaySettings 保存中转站配置，保存后立即生效。
+func (h *WalletHandler) SaveRelaySettings(c *gin.Context) {
+	var input service.RelaySettings
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Abort(c, 400, 400, "请求参数格式错误")
+		return
+	}
+	settings, err := h.service.SaveRelaySettings(input)
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}
+
 // RelayGroups 给后台下拉提供 MOAI 分组名称（来源是公开的 pricing 接口）。
 func (h *WalletHandler) RelayGroups(c *gin.Context) {
 	groups, err := h.service.RelayGroups()

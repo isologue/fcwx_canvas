@@ -15,15 +15,20 @@ import (
 // MoaiClient 访问 MOAI（New API）管理接口：余额、分组、模型价格、API Key 管理。
 // 只由服务端调用，访问令牌不会下发前端。
 type MoaiClient struct {
-	baseURL string
-	client  *http.Client
+	settings *RelaySettingsService
+	client   *http.Client
 }
 
-func NewMoaiClient(baseURL string) *MoaiClient {
+func NewMoaiClient(settings *RelaySettingsService) *MoaiClient {
 	return &MoaiClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		client:  &http.Client{Timeout: 20 * time.Second},
+		settings: settings,
+		client:   &http.Client{Timeout: 20 * time.Second},
 	}
+}
+
+// BaseURL 每次读取管理员配置，后台改地址后无需重启。
+func (c *MoaiClient) BaseURL() string {
+	return c.settings.Get().BaseURL
 }
 
 type MoaiUser struct {
@@ -226,7 +231,7 @@ func (c *MoaiClient) postJSON(token, path string, payload any, out any) error {
 }
 
 func (c *MoaiClient) request(token, method, path string, body io.Reader, out any) error {
-	req, err := http.NewRequestWithContext(context.Background(), method, c.baseURL+path, body)
+	req, err := http.NewRequestWithContext(context.Background(), method, c.BaseURL()+path, body)
 	if err != nil {
 		return err
 	}

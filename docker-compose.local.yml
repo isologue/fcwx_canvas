@@ -41,11 +41,6 @@ services:
       # 否则轮换密钥后已保存的密文将无法解密。
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-infinite-canvas-local-encryption-key}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:3003,http://localhost:3003}
-      # MOAI 中转站地址（BYOK 绑定/调用）与钱包「更早的记录去 MOAI 后台」跳转地址；换域名改这里。
-      MOAI_BASE_URL: ${MOAI_BASE_URL:-https://direct-iav.moai.wiki}
-      MOAI_CONSOLE_URL: ${MOAI_CONSOLE_URL:-https://direct-iav.moai.wiki/console/log}
-      # 只有该后缀的渠道才走用户自己的 MOAI key，其它渠道（如 xigua.com）照常扣平台点数。
-      MOAI_HOST_SUFFIX: ${MOAI_HOST_SUFFIX:-moai.wiki}
       # 提示词同步要读站内的 /prompts/*.json 与配图，直接挂载 Next 的 public 目录。
       PUBLIC_DIR: /app/public
     volumes:

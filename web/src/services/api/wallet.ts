@@ -70,6 +70,24 @@ export async function refreshMoaiWallet(): Promise<WalletSummary> {
     return request<WalletSummary>("/go-api/wallet/moai/refresh", { method: "POST" });
 }
 
+export type RelaySettings = {
+    baseUrl: string;
+    consoleUrl: string;
+    hostSuffix: string;
+};
+
+export async function fetchRelaySettings(): Promise<RelaySettings> {
+    return request<RelaySettings>("/go-api/admin/moai-settings");
+}
+
+export async function saveRelaySettings(settings: RelaySettings): Promise<RelaySettings> {
+    return request<RelaySettings>("/go-api/admin/moai-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+    });
+}
+
 export async function fetchRedeemConfig(): Promise<{ purchaseUrl: string }> {
     return request<{ purchaseUrl: string }>("/go-api/redeem-config");
 }

@@ -22,19 +22,28 @@ var ErrRelayNotBound = errors.New("还没有绑定 MOAI 账号")
 
 // WalletService 负责 MOAI 账号绑定、余额同步，以及 BYOK 请求的分组/key 解析。
 type WalletService struct {
-	db         *gorm.DB
-	cipher     *crypto.Cipher
-	moai       *MoaiClient
-	consoleURL string
-	hostSuffix string
+	db       *gorm.DB
+	cipher   *crypto.Cipher
+	moai     *MoaiClient
+	settings *RelaySettingsService
 
 	pricingMu sync.Mutex
 	pricing   []MoaiPricing
 	pricingAt time.Time
 }
 
-func NewWalletService(db *gorm.DB, cipher *crypto.Cipher, moai *MoaiClient, consoleURL, hostSuffix string) *WalletService {
-	return &WalletService{db: db, cipher: cipher, moai: moai, consoleURL: strings.TrimRight(consoleURL, "/"), hostSuffix: strings.TrimPrefix(hostSuffix, ".")}
+func NewWalletService(db *gorm.DB, cipher *crypto.Cipher, moai *MoaiClient, settings *RelaySettingsService) *WalletService {
+	return &WalletService{db: db, cipher: cipher, moai: moai, settings: settings}
+}
+
+// RelaySettings 返回当前生效的中转站配置（管理员后台可改）。
+func (s *WalletService) RelaySettings() RelaySettings {
+	return s.settings.Get()
+}
+
+// SaveRelaySettings 保存中转站配置；保存后立即生效，不需要重启。
+func (s *WalletService) SaveRelaySettings(input RelaySettings) (RelaySettings, error) {
+	return s.settings.Save(input)
 }
 
 type WalletBindingView struct {
@@ -104,7 +113,7 @@ func (s *WalletService) Bind(userID, accessToken string) (WalletSummary, error) 
 	binding := model.RelayBinding{
 		ID:                newID(),
 		UserID:            userID,
-		BaseURL:           s.moai.baseURL,
+		BaseURL:           s.moai.BaseURL(),
 		AccessTokenCipher: cipherText,
 		RelayUserID:       user.ID,
 		RelayUsername:     user.Username,
@@ -279,8 +288,14 @@ func (s *WalletService) Plan(userID, credentialID, modelName string) (*BYOKRoute
 	if err != nil {
 		return nil, false, err
 	}
-	if channelBase == "" || !sameRelayHost(binding.BaseURL, channelBase, s.hostSuffix) {
+	settings := s.settings.Get()
+	// 渠道与「当前配置的中转站」同域才走 BYOK；后台换域名后立即按新域名判断。
+	if channelBase == "" || !sameRelayHost(settings.BaseURL, channelBase, settings.HostSuffix) {
 		return nil, false, nil
+	}
+	// 绑定记录还停留在旧中转站时，先让用户重新绑定，避免拿旧账号的 key 调新站。
+	if !sameRelayHost(binding.BaseURL, settings.BaseURL, settings.HostSuffix) {
+		return nil, true, errors.New("中转站配置已变更，请到钱包重新绑定 MOAI 账号")
 	}
 	if binding.Status != "active" {
 		return nil, true, errors.New("MOAI 绑定已失效，请到钱包重新绑定")
@@ -404,7 +419,7 @@ func (s *WalletService) bindingView(binding model.RelayBinding) WalletBindingVie
 		SyncedAt:         syncedAt,
 		Groups:           groups,
 		KeyGroups:        keyGroups,
-		ConsoleURL:       s.consoleURL,
+		ConsoleURL:       s.settings.Get().ConsoleURL,
 	}
 }
 

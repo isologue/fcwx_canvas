@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [优化] 中转站（BYOK）地址改到管理员高级配置，保存即生效，不再依赖 compose 环境变量。
+
 + [修复] 补上 compose 里的 MOAI 环境变量（local 的 server 与 docker-compose.yml 的 app）。
 
 + [优化] MOAI 后台链接改为环境变量可配置，换域名不用改代码。
