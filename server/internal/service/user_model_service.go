@@ -115,17 +115,17 @@ func (s *UserModelService) ListAdmin() ([]AdminUserModelGroupView, error) {
 
 	// 候选要连带渠道信息一起给管理页展示。
 	type candidateRow struct {
-		ID               string
-		UserModelID      string
-		ChannelModelID   string
-		SortOrder        int
-		ChannelID        string
-		ChannelName      string
-		CredentialName   string
-		ModelName        string
-		ChannelEnabled   bool
+		ID                string
+		UserModelID       string
+		ChannelModelID    string
+		SortOrder         int
+		ChannelID         string
+		ChannelName       string
+		CredentialName    string
+		ModelName         string
+		ChannelEnabled    bool
 		CredentialEnabled bool
-		ModelEnabled     bool
+		ModelEnabled      bool
 	}
 	var rows []candidateRow
 	if len(candidates) > 0 {
@@ -324,6 +324,64 @@ func (s *UserModelService) DeleteGroup(id string) error {
 	})
 }
 
+// UserModelBatchItem 是批量添加里的一条：用户模型名 + 按顺序的候选渠道模型。
+type UserModelBatchItem struct {
+	Name            string   `json:"name"`
+	ChannelModelIDs []string `json:"channelModelIds"`
+}
+
+// UserModelBatchInput 是批量添加用户模型的入参。
+type UserModelBatchInput struct {
+	GroupID     string               `json:"groupId"`
+	CreditCost  int64                `json:"creditCost"`
+	BillingMode string               `json:"billingMode"`
+	Items       []UserModelBatchItem `json:"items"`
+}
+
+// SaveBatch 批量创建用户模型并写入候选。
+// 同名渠道模型由前端合并成一条，候选顺序就是失败重试顺序。
+func (s *UserModelService) SaveBatch(input UserModelBatchInput) (int, error) {
+	if strings.TrimSpace(input.GroupID) == "" {
+		return 0, errors.New("请选择所属分组")
+	}
+	if len(input.Items) == 0 {
+		return 0, errors.New("请选择要添加的渠道模型")
+	}
+	var base int64
+	if err := s.db.Model(&model.UserModel{}).Where("group_id = ?", input.GroupID).Count(&base).Error; err != nil {
+		return 0, err
+	}
+	seen := map[string]bool{}
+	created := 0
+	for index, item := range input.Items {
+		name := strings.TrimSpace(item.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		// 先校验候选协议一致，避免模型建了一半才发现候选不合法。
+		if err := s.ensureSameAPIFormat(item.ChannelModelIDs); err != nil {
+			return created, fmt.Errorf("%s：%w", name, err)
+		}
+		id, err := s.SaveModel(UserModelInput{
+			GroupID:     input.GroupID,
+			Name:        name,
+			CreditCost:  input.CreditCost,
+			BillingMode: input.BillingMode,
+			SortOrder:   int(base) + index,
+			Enabled:     nil,
+		})
+		if err != nil {
+			return created, err
+		}
+		if err := s.SetCandidates(id, item.ChannelModelIDs); err != nil {
+			_ = s.DeleteModel(id)
+			return created, fmt.Errorf("%s：%w", name, err)
+		}
+		created++
+	}
+	return created, nil
+}
 func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 	name := strings.TrimSpace(input.Name)
 	if name == "" {

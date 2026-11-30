@@ -9,6 +9,7 @@ import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS } from "@/app/admin/components/capability-picker";
 import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
 import { CandidateModal, type ChannelModelOption } from "./components/candidate-modal";
+import { BatchAddModelsModal, type BatchModelItem } from "./components/batch-add-models-modal";
 
 type Candidate = {
     id: string;
@@ -60,6 +61,8 @@ export default function AdminUserModelsPage() {
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [candidateTarget, setCandidateTarget] = useState<UserModel | null>(null);
+    const [batchTarget, setBatchTarget] = useState<Group | null>(null);
+    const [batchSaving, setBatchSaving] = useState(false);
     const [draggingId, setDraggingId] = useState("");
     const groupsRef = useRef(groups);
     groupsRef.current = groups;
@@ -184,21 +187,6 @@ export default function AdminUserModelsPage() {
         });
     };
 
-    const addModelDraft = (group: Group) => {
-        const draft: UserModel = {
-            id: `draft-${Date.now().toString(36)}`,
-            groupId: group.id,
-            name: "",
-            capabilities: ["image"],
-            creditCost: 0,
-            billingMode: "per_call",
-            sortOrder: group.models.length,
-            enabled: true,
-            candidates: [],
-        };
-        setGroups((prev) => prev.map((item) => (item.id === group.id ? { ...item, models: [...item.models, draft] } : item)));
-    };
-
     const createModel = async (group: Group, model: UserModel) => {
         const name = model.name.trim();
         if (!name) {
@@ -221,6 +209,25 @@ export default function AdminUserModelsPage() {
         }
     };
 
+    const saveBatchModels = async (items: BatchModelItem[], creditCost: number) => {
+        if (!batchTarget || !items.length) return;
+        setBatchSaving(true);
+        try {
+            const payload = (await fetch("/go-api/admin/user-models/batch", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ groupId: batchTarget.id, creditCost, billingMode: "per_call", items }),
+            }).then((res) => res.json())) as { code: number; msg?: string; data?: { created?: number } };
+            if (payload.code !== 0) throw new Error(payload.msg || "批量创建失败");
+            message.success(`已创建 ${payload.data?.created ?? items.length} 个模型`);
+            setBatchTarget(null);
+            await load({ silent: true });
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "批量创建失败");
+        } finally {
+            setBatchSaving(false);
+        }
+    };
     const removeModel = async (group: Group, model: UserModel) => {
         if (isDraft(model)) {
             setGroups((prev) => prev.map((item) => (item.id === group.id ? { ...item, models: item.models.filter((row) => row.id !== model.id) } : item)));
@@ -499,8 +506,8 @@ export default function AdminUserModelsPage() {
                                         <InlineNumber value={group.sortOrder} min={0} onCommit={(next) => void saveGroup(group, { sortOrder: next })} />
                                     </div>
                                     <Switch size="small" checked={group.enabled} onChange={(next) => void saveGroup(group, { enabled: next })} />
-                                    <Button size="small" onClick={() => addModelDraft(group)}>
-                                        加模型
+                                    <Button size="small" onClick={() => setBatchTarget(group)}>
+                                        批量加模型
                                     </Button>
                                     <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => void removeGroup(group)} />
                                 </div>
@@ -528,6 +535,15 @@ export default function AdminUserModelsPage() {
                     )}
                 </div>
 
+                <BatchAddModelsModal
+                    open={Boolean(batchTarget)}
+                    groupName={batchTarget?.name || ""}
+                    options={channelModels}
+                    existingNames={(batchTarget?.models || []).map((item) => item.name)}
+                    saving={batchSaving}
+                    onClose={() => setBatchTarget(null)}
+                    onConfirm={(items, creditCost) => void saveBatchModels(items, creditCost)}
+                />
                 <CandidateModal
                     open={Boolean(candidateTarget)}
                     userModelName={candidateTarget?.name || ""}

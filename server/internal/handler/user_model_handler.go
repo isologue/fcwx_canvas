@@ -81,6 +81,20 @@ func (h *UserModelHandler) SaveModel(c *gin.Context) {
 	response.OK(c, gin.H{"id": id})
 }
 
+// SaveBatch 批量创建用户模型：每条模型自动带上候选渠道模型。
+func (h *UserModelHandler) SaveBatch(c *gin.Context) {
+	var input service.UserModelBatchInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Fail(c, 400, "请求参数格式错误")
+		return
+	}
+	created, err := h.service.SaveBatch(input)
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"created": created})
+}
 func (h *UserModelHandler) DeleteModel(c *gin.Context) {
 	if err := h.service.DeleteModel(c.Param("id")); err != nil {
 		response.Fail(c, 500, err.Error())

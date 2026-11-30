@@ -218,6 +218,7 @@ func Register(router *gin.Engine, deps Deps) {
 		admin.POST("/user-model-groups", userModelHandler.SaveGroup)
 		admin.DELETE("/user-model-groups/:id", userModelHandler.DeleteGroup)
 		admin.POST("/user-models", userModelHandler.SaveModel)
+	admin.POST("/user-models/batch", userModelHandler.SaveBatch)
 		admin.DELETE("/user-models/:id", userModelHandler.DeleteModel)
 		admin.POST("/user-models/:id/candidates", userModelHandler.SetCandidates)
 
