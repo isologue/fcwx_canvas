@@ -1872,7 +1872,7 @@ export default function QuickCreatePage() {
                     <Plus className={`size-4 ${TEXT_MUTED}`} />
                 </button>
                 <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-14">
-                    <div className="mx-auto flex min-h-full max-w-5xl flex-col justify-end">
+                    <div className="mx-auto flex min-h-full max-w-6xl flex-col justify-end">
                         {mode === "video" ? (
                             videos.length ? (
                                 <VideoCarousel
@@ -2014,7 +2014,7 @@ export default function QuickCreatePage() {
                         if (files.length) void addReferenceFiles(files);
                     }}
                 >
-                    <div className="mx-auto max-w-4xl">
+                    <div className="mx-auto max-w-6xl">
                         {references.length || videoRefs.length || audioRefs.length ? (
                             <div className="mb-2 flex flex-wrap gap-2">
                                 {references.map((reference, index) => (
