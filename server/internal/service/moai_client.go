@@ -46,6 +46,17 @@ type MoaiStatus struct {
 	QuotaDisplayType string `json:"quota_display_type"`
 }
 
+type MoaiUsageLog struct {
+	ID          int64  `json:"id"`
+	CreatedAt   int64  `json:"created_at"`
+	Type        int    `json:"type"`
+	Content     string `json:"content"`
+	TokenName   string `json:"token_name"`
+	ModelName   string `json:"model_name"`
+	Quota       int64  `json:"quota"`
+	UseTime     int64  `json:"use_time"`
+}
+
 type MoaiPricing struct {
 	ModelName string   `json:"model_name"`
 	Price     float64  `json:"model_price"`
@@ -115,6 +126,18 @@ func (c *MoaiClient) Pricing() ([]MoaiPricing, error) {
 		return nil, err
 	}
 	return rows, nil
+}
+
+// UsageLogs 读取账号自己的调用日志，用于钱包里的「MOAI 用量」。
+func (c *MoaiClient) UsageLogs(accessToken string, page, size int) ([]MoaiUsageLog, int64, error) {
+	var result struct {
+		Items []MoaiUsageLog `json:"items"`
+		Total int64          `json:"total"`
+	}
+	if err := c.getJSON(accessToken, fmt.Sprintf("/api/log/self?p=%d&size=%d", page, size), &result); err != nil {
+		return nil, 0, err
+	}
+	return result.Items, result.Total, nil
 }
 
 // CreateToken 在用户账号下建一把不限额度、不过期的 API Key，返回 MOAI 的 token id。

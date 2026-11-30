@@ -24,6 +24,24 @@ export type WalletSummary = {
     binding: WalletBinding;
 };
 
+export type RelayUsageLog = {
+    id: number;
+    createdAt: number;
+    type: number;
+    content: string;
+    tokenName: string;
+    modelName: string;
+    quota: number;
+    useTime: number;
+};
+
+export type RelayUsagePage = {
+    logs: RelayUsageLog[];
+    total: number;
+    page: number;
+    size: number;
+};
+
 type Envelope<T> = { code: number; msg?: string; data?: T };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -49,6 +67,10 @@ export async function bindMoaiAccount(accessToken: string): Promise<WalletSummar
 
 export async function refreshMoaiWallet(): Promise<WalletSummary> {
     return request<WalletSummary>("/go-api/wallet/moai/refresh", { method: "POST" });
+}
+
+export async function fetchRelayUsage(page = 0, size = 10): Promise<RelayUsagePage> {
+    return request<RelayUsagePage>(`/go-api/wallet/moai/usage?page=${page}&size=${size}`);
 }
 
 export async function unbindMoaiAccount(): Promise<void> {

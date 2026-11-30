@@ -43,7 +43,7 @@ async function forward(request: NextRequest) {
 
     const outHeaders = new Headers();
     // 只透传业务相关的响应头，避免把 hop-by-hop 头再抛给浏览器。
-    for (const key of ["content-type", "cache-control", "x-request-id", "content-length"]) {
+    for (const key of ["content-type", "cache-control", "x-request-id", "content-length", "x-canvas-byok", "x-canvas-relay-group"]) {
         const value = response.headers.get(key);
         if (value) outHeaders.set(key, value);
     }

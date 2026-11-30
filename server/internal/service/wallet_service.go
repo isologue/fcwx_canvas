@@ -200,6 +200,50 @@ func (s *WalletService) RelayGroups() ([]string, error) {
 	return out, nil
 }
 
+type RelayUsageView struct {
+	ID        int64  `json:"id"`
+	CreatedAt int64  `json:"createdAt"`
+	Type      int    `json:"type"`
+	Content   string `json:"content"`
+	TokenName string `json:"tokenName"`
+	ModelName string `json:"modelName"`
+	Quota     int64  `json:"quota"`
+	UseTime   int64  `json:"useTime"`
+}
+
+// Usage 读取用户 MOAI 账号最近的调用日志（钱包里的「MOAI 用量」）。
+func (s *WalletService) Usage(userID string, page, size int) ([]RelayUsageView, int64, error) {
+	binding, err := s.loadBinding(userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, 0, ErrRelayNotBound
+		}
+		return nil, 0, err
+	}
+	token, err := s.cipher.Decrypt(binding.AccessTokenCipher)
+	if err != nil {
+		return nil, 0, errors.New("绑定信息损坏，请重新绑定")
+	}
+	if page < 0 {
+		page = 0
+	}
+	if size <= 0 || size > 50 {
+		size = 20
+	}
+	rows, total, err := s.moai.UsageLogs(token, page, size)
+	if err != nil {
+		return nil, 0, err
+	}
+	views := make([]RelayUsageView, 0, len(rows))
+	for _, row := range rows {
+		views = append(views, RelayUsageView{
+			ID: row.ID, CreatedAt: row.CreatedAt, Type: row.Type, Content: row.Content,
+			TokenName: row.TokenName, ModelName: row.ModelName, Quota: row.Quota, UseTime: row.UseTime,
+		})
+	}
+	return views, total, nil
+}
+
 // BYOKRoute 是一次生成请求的 BYOK 路由计划。
 type BYOKRoute struct {
 	BindingID  string

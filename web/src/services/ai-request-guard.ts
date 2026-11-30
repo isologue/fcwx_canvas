@@ -43,6 +43,15 @@ export function installAiRequestGuard() {
                     // ignore
                 }
             }
+            // BYOK 标记：后端用用户自己的 MOAI key 转发时会带这个响应头。
+            const byokHeader = typeof response.headers?.get === "function" ? response.headers.get("x-canvas-byok") : response.headers?.["x-canvas-byok"];
+            if (response.data && typeof response.data === "object" && String(byokHeader || "") === "1") {
+                try {
+                    (response.data as Record<string, unknown>).__canvasByok = true;
+                } catch {
+                    // ignore
+                }
+            }
             release(requestId);
             return response;
         },

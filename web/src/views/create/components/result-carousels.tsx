@@ -26,6 +26,7 @@ function MetaLine({ meta }: { meta?: ItemRequestMeta }) {
         resolution,
         meta.seconds ? `${meta.seconds}s` : "",
         meta.size ? (meta.size === "auto" ? "自动" : meta.size) : "",
+        meta.byok ? "MOAI 余额" : "",
     ].filter(Boolean);
     if (!parts.length) return null;
     const text = parts.join(" · ");

@@ -821,6 +821,11 @@ export default function QuickCreatePage() {
         patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
             const start = await createImageGenerationTask(config, text, refs, mask, { signal });
+            // 后端按 BYOK 转发时会标记这次请求，写进记录里让用户知道扣的是 MOAI 余额。
+            if ((start.mode === "immediate" && start.byok) || (start.mode === "task" && start.task?.byok)) {
+                const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+                patchItem(logId, itemId, { requestMeta: { ...(current?.requestMeta || {}), byok: true } });
+            }
             let images: Array<{ id: string; dataUrl: string }>;
             if (start.mode === "immediate") {
                 images = start.images;

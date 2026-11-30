@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"strconv"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/infinite-canvas/server/internal/middleware"
@@ -66,6 +68,23 @@ func (h *WalletHandler) Refresh(c *gin.Context) {
 		return
 	}
 	response.OK(c, summary)
+}
+
+// Usage 返回 MOAI 账号最近的调用日志，供钱包展示 BYOK 用量。
+func (h *WalletHandler) Usage(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Fail(c, 401, "请先登录")
+		return
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "0"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+	logs, total, err := h.service.Usage(session.ID, page, size)
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"logs": logs, "total": total, "page": page, "size": size})
 }
 
 // Unbind 解绑 MOAI 账号，并删除我们创建过的 API Key。

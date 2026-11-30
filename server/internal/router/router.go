@@ -169,6 +169,7 @@ func Register(router *gin.Engine, deps Deps) {
 		authorized.GET("/wallet/summary", walletHandler.Summary)
 		authorized.POST("/wallet/moai/bind", walletHandler.Bind)
 		authorized.POST("/wallet/moai/refresh", walletHandler.Refresh)
+		authorized.GET("/wallet/moai/usage", walletHandler.Usage)
 		authorized.DELETE("/wallet/moai/binding", walletHandler.Unbind)
 
 		// 用户数据：素材库与文本资源

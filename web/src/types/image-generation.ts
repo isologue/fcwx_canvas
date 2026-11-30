@@ -37,6 +37,8 @@ export type ItemRequestMeta = {
     size?: string;
     seconds?: string;
     kind?: string;
+    /** 这次生成是否走了用户自己的 MOAI 余额（BYOK）。 */
+    byok?: boolean;
 };
 
 export type ImageGenerationLogItem = {

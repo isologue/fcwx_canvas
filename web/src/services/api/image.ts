@@ -71,9 +71,9 @@ type ResponseApiPayload = {
 type ResponseStreamState = { buffer: string; text: string; payload?: ResponseApiPayload; error?: string };
 
 export type GeneratedImage = { id: string; dataUrl: string };
-export type ImageGenerationTask = { id: string; provider: "openai" | "gemini"; model: string; requestParams: unknown; createResponse?: unknown; pollPath?: "/images/edits" | "/images/generations"; pollUrl?: string; chargeRequestId?: string };
+export type ImageGenerationTask = { id: string; provider: "openai" | "gemini"; model: string; requestParams: unknown; createResponse?: unknown; pollPath?: "/images/edits" | "/images/generations"; pollUrl?: string; chargeRequestId?: string; byok?: boolean };
 export type ImageGenerationStart =
-    | { mode: "immediate"; images: GeneratedImage[]; requestParams: unknown; responseResult: unknown; chargeRequestId?: string }
+    | { mode: "immediate"; images: GeneratedImage[]; requestParams: unknown; responseResult: unknown; chargeRequestId?: string; byok?: boolean }
     | { mode: "task"; task: ImageGenerationTask };
 export type ImageGenerationTaskState =
     | { status: "pending"; progress?: number }
@@ -262,7 +262,7 @@ async function startImagesWithAsyncFallback(input: {
         const responseResult = prepareAiLogValue(payload);
         const chargeRequestId = chargeRequestIdOf(payload);
         try {
-            return { mode: "immediate", images: parseRequiredImages(payload, input.parseImmediate), requestParams, responseResult, ...(chargeRequestId ? { chargeRequestId } : {}) };
+            return { mode: "immediate", images: parseRequiredImages(payload, input.parseImmediate), requestParams, responseResult, ...(chargeRequestId ? { chargeRequestId } : {}), ...(byokOf(payload) ? { byok: true } : {}) };
         } catch (error) {
             throw Object.assign(error instanceof Error ? error : new Error("图片接口没有返回图片"), { requestParams, responseResult });
         }
@@ -272,7 +272,7 @@ async function startImagesWithAsyncFallback(input: {
         const images = input.parseImmediate(result.payload);
         if (images?.length) {
             const chargeRequestId = chargeRequestIdOf(result.payload);
-            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}) };
+            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}), ...(byokOf(result.payload) ? { byok: true } : {}) };
         }
         const taskId = imageTaskId(result.payload);
         if (taskId) {
@@ -288,6 +288,7 @@ async function startImagesWithAsyncFallback(input: {
                     ...(chargeRequestIdOf(result.payload) ? { chargeRequestId: chargeRequestIdOf(result.payload) } : {}),
                     ...(input.pollPath ? { pollPath: input.pollPath } : {}),
                     ...(pollUrl ? { pollUrl } : {}),
+                    ...(byokOf(result.payload) ? { byok: true } : {}),
                 },
             };
         }
@@ -311,7 +312,7 @@ async function startImagesWithAsyncFallback(input: {
         const images = input.parseImmediate(result.payload);
         if (images?.length) {
             const chargeRequestId = chargeRequestIdOf(result.payload);
-            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}) };
+            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}), ...(byokOf(result.payload) ? { byok: true } : {}) };
         }
     } catch (error) {
         if (!shouldFallbackWithoutAsync(error)) {
@@ -335,6 +336,7 @@ async function startImagesWithAsyncFallback(input: {
                 ...(chargeRequestIdOf(result.payload) ? { chargeRequestId: chargeRequestIdOf(result.payload) } : {}),
                 ...(input.pollPath ? { pollPath: input.pollPath } : {}),
                 ...(pollUrl ? { pollUrl } : {}),
+                    ...(byokOf(result.payload) ? { byok: true } : {}),
             },
         };
     }
@@ -728,6 +730,10 @@ function readAxiosError(error: unknown, fallback: string) {
 
 function requestError(error: unknown, fallback: string) {
     return new Error(readAxiosError(error, fallback), { cause: error });
+}
+
+function byokOf(payload: unknown): boolean {
+    return Boolean(payload && typeof payload === "object" && (payload as Record<string, unknown>).__canvasByok);
 }
 
 function responsePayloadError(message: string, responseResult: unknown) {
