@@ -76,9 +76,13 @@ export function userModelsByCapability(groups: UserModelGroup[], capability?: st
 }
 
 /** 点数展示文案：按次显示「N 点/次」，按秒显示「N 点/秒」。 */
+function formatCreditValue(value: number) {
+    return value.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+}
+
 export function formatUserModelCost(model?: Pick<UserModelItem, "creditCost" | "billingMode">) {
     if (!model || model.creditCost <= 0) return "免费";
-    return model.billingMode === "per_second" ? `${model.creditCost} 点/秒` : `${model.creditCost} 点/次`;
+    return model.billingMode === "per_second" ? `${formatCreditValue(model.creditCost)} 点/秒` : `${formatCreditValue(model.creditCost)} 点/次`;
 }
 
 /**
@@ -90,7 +94,7 @@ export function formatUserModelCost(model?: Pick<UserModelItem, "creditCost" | "
 export function estimateUserModelCost(model?: UserModelItem, options?: { count?: number; seconds?: number }) {
     if (!model || model.creditCost <= 0) return 0;
     const units = model.billingMode === "per_second" ? Math.max(1, Math.round(options?.seconds || 1)) : Math.max(1, Math.round(options?.count || 1));
-    return model.creditCost * units;
+    return Math.round(model.creditCost * units * 100) / 100;
 }
 
 export function findUserModel(groups: UserModelGroup[], value?: string | null) {

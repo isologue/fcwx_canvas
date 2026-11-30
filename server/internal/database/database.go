@@ -48,6 +48,9 @@ func Migrate(db *gorm.DB) error {
 	if err := db.AutoMigrate(model.NewModels()...); err != nil {
 		return fmt.Errorf("建表失败: %w", err)
 	}
+	if err := ensureCreditCents(db); err != nil {
+		return err
+	}
 	if err := ensureChannelCredentials(db); err != nil {
 		return err
 	}
@@ -59,6 +62,44 @@ func Migrate(db *gorm.DB) error {
 	}
 	log.Printf("数据库结构就绪")
 	return nil
+}
+
+// ensureCreditCents 把点数的旧整数语义迁移成「内部整数 = 0.01 点」。
+// 现有余额、流水、模型单价、兑换码面额统一乘以 100；用 shared_configs 标记避免重复放大。
+func ensureCreditCents(db *gorm.DB) error {
+	var hasOldTables bool
+	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'app_users')
+		AND EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'credit_transactions')`).Scan(&hasOldTables).Error; err != nil {
+		return err
+	}
+	if !hasOldTables {
+		return nil
+	}
+	var done bool
+	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM shared_configs WHERE config_key = 'migration_credit_cents')`).Scan(&done).Error; err != nil {
+		return err
+	}
+	if done {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		statements := []string{
+			`UPDATE app_users SET credit_balance = credit_balance * 100`,
+			`UPDATE credit_transactions SET amount = amount * 100, balance_after = balance_after * 100`,
+			`UPDATE channel_models SET credit_cost = credit_cost * 100`,
+			`UPDATE user_models SET credit_cost = credit_cost * 100`,
+			`UPDATE redeem_codes SET credits = credits * 100`,
+			`INSERT INTO shared_configs (config_key, config_json, webdav_json, updated_at)
+			 VALUES ('migration_credit_cents', '{"done":true}'::jsonb, '{}'::jsonb, NOW())
+			 ON CONFLICT (config_key) DO NOTHING`,
+		}
+		for _, statement := range statements {
+			if err := tx.Exec(statement).Error; err != nil {
+				return fmt.Errorf("迁移点数小数精度失败: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // ensureTransactionTypeConstraint 让流水表的 type 约束包含兑换码类型。

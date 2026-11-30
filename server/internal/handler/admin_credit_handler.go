@@ -19,9 +19,9 @@ func NewAdminCreditHandler(service *service.CreditService) *AdminCreditHandler {
 }
 
 type adjustInput struct {
-	UserID string `json:"userId"`
-	Amount int64  `json:"amount"`
-	Reason string `json:"reason"`
+	UserID string  `json:"userId"`
+	Amount float64 `json:"amount"`
+	Reason string  `json:"reason"`
 }
 
 // Adjust 由管理员给用户增减点数，流水记为 admin_adjust。
@@ -41,7 +41,12 @@ func (h *AdminCreditHandler) Adjust(c *gin.Context) {
 		return
 	}
 
-	balance, err := h.service.Adjust(input.UserID, input.Amount, defaultReason(input.Reason), session.ID)
+	cents, err := service.CreditsToCents(input.Amount)
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	balance, err := h.service.Adjust(input.UserID, cents, defaultReason(input.Reason), session.ID)
 	if err != nil {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			response.Fail(c, 400, "调整后余额不能为负")
@@ -50,7 +55,7 @@ func (h *AdminCreditHandler) Adjust(c *gin.Context) {
 		response.Fail(c, 500, err.Error())
 		return
 	}
-	response.OK(c, gin.H{"balance": balance})
+	response.OK(c, gin.H{"balance": service.CentsToCredits(balance)})
 }
 
 // History 查看指定用户的点数流水。

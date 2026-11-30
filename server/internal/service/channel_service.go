@@ -30,11 +30,11 @@ func NewChannelService(db *gorm.DB, cipher *crypto.Cipher) *ChannelService {
 
 // ChannelView 是下发前端的渠道结构：一个渠道共享 Base URL，下面挂多把密钥。
 type ChannelView struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	BaseURL   string           `json:"baseUrl"`
-	Enabled   bool             `json:"enabled"`
-	SortOrder int              `json:"sortOrder"`
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	BaseURL     string           `json:"baseUrl"`
+	Enabled     bool             `json:"enabled"`
+	SortOrder   int              `json:"sortOrder"`
 	Credentials []CredentialView `json:"credentials"`
 }
 
@@ -60,7 +60,7 @@ type ModelView struct {
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   int64    `json:"creditCost"`
+	CreditCost   float64  `json:"creditCost"`
 	RelayGroup   string   `json:"relayGroup"`
 	Enabled      bool     `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
@@ -124,7 +124,7 @@ func (s *ChannelService) attachCredentials(channels []model.Channel, onlyEnabled
 			ModelName:    item.ModelName,
 			DisplayName:  item.DisplayName,
 			Capabilities: item.Capabilities,
-			CreditCost:   item.CreditCost,
+			CreditCost:   CentsToCredits(item.CreditCost),
 			RelayGroup:   item.RelayGroup,
 			Enabled:      item.Enabled,
 			SortOrder:    item.SortOrder,
@@ -364,7 +364,7 @@ type ModelInput struct {
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   int64    `json:"creditCost"`
+	CreditCost   float64  `json:"creditCost"`
 	RelayGroup   string   `json:"relayGroup"`
 	Enabled      *bool    `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
@@ -398,13 +398,17 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	if id == "" {
 		id = newID()
 	}
+	creditCost, err := CreditsToCents(input.CreditCost)
+	if err != nil {
+		return err
+	}
 	row := model.ChannelModel{
 		ID:           id,
 		CredentialID: credentialID,
 		ModelName:    modelName,
 		DisplayName:  defaultString(strings.TrimSpace(input.DisplayName), modelName),
 		Capabilities: capabilities,
-		CreditCost:   input.CreditCost,
+		CreditCost:   creditCost,
 		RelayGroup:   strings.TrimSpace(input.RelayGroup),
 		Enabled:      enabled,
 		SortOrder:    input.SortOrder,
@@ -542,7 +546,7 @@ func (s *ChannelService) modelsForCredential(credentialID string, onlyEnabled bo
 			ModelName:    item.ModelName,
 			DisplayName:  item.DisplayName,
 			Capabilities: item.Capabilities,
-			CreditCost:   item.CreditCost,
+			CreditCost:   CentsToCredits(item.CreditCost),
 			RelayGroup:   item.RelayGroup,
 			Enabled:      item.Enabled,
 			SortOrder:    item.SortOrder,

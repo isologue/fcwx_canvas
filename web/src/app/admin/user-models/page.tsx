@@ -394,7 +394,7 @@ export default function AdminUserModelsPage() {
             width: 80,
             render: (value: number, row) => {
                 const group = groups.find((item) => item.id === row.groupId);
-                return <InlineNumber value={value} min={0} onCommit={(next) => group && updateGroupModel(group, row, { creditCost: next })} />;
+                return <InlineNumber value={value} min={0} step={0.01} precision={2} onCommit={(next) => group && updateGroupModel(group, row, { creditCost: next })} />;
             },
         },
         {

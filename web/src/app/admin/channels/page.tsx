@@ -586,7 +586,7 @@ export default function AdminChannelsPage() {
                                                                 </div>
                                                                 <div className="flex w-[92px] shrink-0 items-center justify-end gap-1">
                                                                     <div className="w-16">
-                                                                        <InlineNumber value={model.creditCost} onCommit={(next) => void updateModel(credential, model, { creditCost: next })} />
+                                                                        <InlineNumber value={model.creditCost} min={0} step={0.01} precision={2} onCommit={(next) => void updateModel(credential, model, { creditCost: next })} />
                                                                     </div>
                                                                     <span className="text-[11px] text-fg-faint">点</span>
                                                                 </div>
@@ -732,7 +732,7 @@ export default function AdminChannelsPage() {
                         </Form.Item>
                         <div className="grid grid-cols-2 gap-3">
                             <Form.Item name="creditCost" label="每次消耗点数">
-                                <InputNumber min={0} className="w-full" />
+                                <InputNumber min={0} step={0.01} precision={2} className="w-full" />
                             </Form.Item>
                             <Form.Item name="sortOrder" label="排序">
                                 <InputNumber min={0} max={9999} className="w-full" />

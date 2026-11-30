@@ -106,6 +106,8 @@ WHERE id = $2 AND credit_balance >= $1
 
 「余额足够」是数据库层的过滤条件，更新行数为 0 即表示余额不足，因此并发请求不会超扣。余额不足返回 HTTP 402。
 
+点数支持 2 位小数：所有金额列仍是 `bigint`，但内部语义为「0.01 点」，接口层统一换算成小数（`service.CentsToCredits` / `CreditsToCents`）。历史整数数据在启动时由 `database.ensureCreditCents` 统一 ×100，并用 `shared_configs(config_key='migration_credit_cents')` 标记，重复启动不会重复放大。涉及列：`app_users.credit_balance`、`credit_transactions.amount/balance_after`、`channel_models.credit_cost`、`user_models.credit_cost`、`redeem_codes.credits`。
+
 管理员调用同样计费（方便测试点数消耗与对账），余额不足时同样返回 402；`credit_transactions.model_id` 记录触发扣费的密钥 ID。
 
 用户绑定了自己的 MOAI 账号（BYOK）时，经同一条 MOAI 中转的模型改用用户自己的 API Key，**不扣平台点数**，也不产生 `credit_transactions` 流水；其它渠道仍按平台点数计费。

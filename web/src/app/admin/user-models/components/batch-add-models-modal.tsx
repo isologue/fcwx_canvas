@@ -113,7 +113,7 @@ export function BatchAddModelsModal({
                     </Button>
                     <div className="ml-auto flex items-center gap-2 text-xs text-fg-muted">
                         默认点数
-                        <InputNumber size="small" min={0} value={creditCost} onChange={(value) => setCreditCost(value || 0)} className="w-24" />
+                        <InputNumber size="small" min={0} step={0.01} precision={2} value={creditCost} onChange={(value) => setCreditCost(value || 0)} className="w-24" />
                     </div>
                 </div>
 

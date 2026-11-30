@@ -115,7 +115,7 @@ func (s *CreditService) Charge(userID, credentialID, modelName string, cost int6
 			Reason:       reason,
 			BalanceAfter: user.CreditBalance,
 			// 这里记的是密钥 ID，方便对账时定位到具体接入点。
-		ModelID:      nullableID(credentialID),
+			ModelID: nullableID(credentialID),
 		}).Error
 	})
 	if err != nil {
@@ -194,13 +194,13 @@ func (s *CreditService) Adjust(userID string, amount int64, reason string, opera
 
 // TransactionView 是下发给用户的流水记录。
 type TransactionView struct {
-	ID           string `json:"id"`
-	Amount       int64  `json:"amount"`
-	Type         string `json:"type"`
-	Reason       string `json:"reason"`
-	BalanceAfter int64  `json:"balanceAfter"`
-	ModelID      string `json:"modelId,omitempty"`
-	CreatedAt    string `json:"createdAt"`
+	ID           string  `json:"id"`
+	Amount       float64 `json:"amount"`
+	Type         string  `json:"type"`
+	Reason       string  `json:"reason"`
+	BalanceAfter float64 `json:"balanceAfter"`
+	ModelID      string  `json:"modelId,omitempty"`
+	CreatedAt    string  `json:"createdAt"`
 }
 
 // History 返回用户的点数流水，最新的在前。
@@ -216,10 +216,10 @@ func (s *CreditService) History(userID string, limit int) ([]TransactionView, er
 	for _, row := range rows {
 		view := TransactionView{
 			ID:           row.ID,
-			Amount:       row.Amount,
+			Amount:       CentsToCredits(row.Amount),
 			Type:         row.Type,
 			Reason:       row.Reason,
-			BalanceAfter: row.BalanceAfter,
+			BalanceAfter: CentsToCredits(row.BalanceAfter),
 			CreatedAt:    formatTime(row.CreatedAt),
 		}
 		if row.ModelID != nil {

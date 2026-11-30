@@ -55,12 +55,16 @@ export function InlineNumber({
     onCommit,
     min = 0,
     max,
+    step,
+    precision,
     suffix,
 }: {
     value: number;
     onCommit: (value: number) => void;
     min?: number;
     max?: number;
+    step?: number;
+    precision?: number;
     suffix?: string;
 }) {
     const [draft, setDraft] = useState<number | null>(value);
@@ -78,6 +82,8 @@ export function InlineNumber({
             value={draft}
             min={min}
             max={max}
+            step={step}
+            precision={precision}
             suffix={suffix}
             onChange={setDraft}
             onBlur={commit}

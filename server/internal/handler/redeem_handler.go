@@ -68,10 +68,10 @@ func (h *RedeemHandler) AdminGenerate(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Count     int    `json:"count"`
-		Credits   int64  `json:"credits"`
-		Note      string `json:"note"`
-		ExpiresAt string `json:"expiresAt"`
+		Count     int     `json:"count"`
+		Credits   float64 `json:"credits"`
+		Note      string  `json:"note"`
+		ExpiresAt string  `json:"expiresAt"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		response.Abort(c, 400, 400, "请求格式错误")

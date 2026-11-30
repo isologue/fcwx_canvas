@@ -106,13 +106,13 @@ func (h *AuthHandler) writeSession(c *gin.Context, session auth.Session) {
 
 // userDTO 是下发前端的用户字段，不包含密码哈希。
 type userDTO struct {
-	ID            string `json:"id"`
-	Username      string `json:"username"`
-	DisplayName   string `json:"displayName"`
-	AvatarURL     string `json:"avatarUrl"`
-	Role          string `json:"role"`
-	CreditBalance int64  `json:"creditBalance"`
-	CreatedAt     string `json:"createdAt"`
+	ID            string  `json:"id"`
+	Username      string  `json:"username"`
+	DisplayName   string  `json:"displayName"`
+	AvatarURL     string  `json:"avatarUrl"`
+	Role          string  `json:"role"`
+	CreditBalance float64 `json:"creditBalance"`
+	CreatedAt     string  `json:"createdAt"`
 }
 
 func presentUser(user model.User) userDTO {
@@ -122,7 +122,7 @@ func presentUser(user model.User) userDTO {
 		DisplayName:   user.DisplayName,
 		AvatarURL:     user.AvatarURL,
 		Role:          user.Role,
-		CreditBalance: user.CreditBalance,
+		CreditBalance: service.CentsToCredits(user.CreditBalance),
 		CreatedAt:     user.CreatedAt.Format(time.RFC3339),
 	}
 }

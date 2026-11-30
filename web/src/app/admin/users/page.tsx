@@ -258,6 +258,8 @@ export default function AdminUsersPage() {
                                 value={adjustAmount}
                                 onChange={(value) => setAdjustAmount(Number(value) || 0)}
                                 placeholder="正数增加，负数扣减"
+                                step={0.01}
+                                precision={2}
                             />
                         </div>
                         <div>

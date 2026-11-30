@@ -81,7 +81,7 @@ func (s *RedeemService) WriteSettings(settings RedeemSettings) (RedeemSettings, 
 // GenerateInput 是批量生成兑换码的入参。
 type GenerateInput struct {
 	Count     int
-	Credits   int64
+	Credits   float64
 	Note      string
 	ExpiresAt *time.Time
 	CreatedBy string
@@ -92,13 +92,17 @@ func (s *RedeemService) Generate(input GenerateInput) ([]model.RedeemCode, error
 	if input.Count < 1 || input.Count > 500 {
 		return nil, errors.New("单次生成数量需在 1 到 500 之间")
 	}
-	if input.Credits <= 0 {
+	creditsCents, err := CreditsToCents(input.Credits)
+	if err != nil {
+		return nil, err
+	}
+	if creditsCents <= 0 {
 		return nil, errors.New("每张兑换码的点数必须大于 0")
 	}
 	batchID := newID()
 	codes := make([]model.RedeemCode, 0, input.Count)
 	for i := 0; i < input.Count; i++ {
-		code, err := s.createOne(batchID, input)
+		code, err := s.createOne(batchID, input, creditsCents)
 		if err != nil {
 			return nil, err
 		}
@@ -108,7 +112,7 @@ func (s *RedeemService) Generate(input GenerateInput) ([]model.RedeemCode, error
 }
 
 // createOne 生成一张码并写入；极小概率碰撞时重试几次。
-func (s *RedeemService) createOne(batchID string, input GenerateInput) (model.RedeemCode, error) {
+func (s *RedeemService) createOne(batchID string, input GenerateInput, creditsCents int64) (model.RedeemCode, error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		code, err := randomRedeemCode()
 		if err != nil {
@@ -118,7 +122,7 @@ func (s *RedeemService) createOne(batchID string, input GenerateInput) (model.Re
 		item := model.RedeemCode{
 			ID:        newID(),
 			Code:      code,
-			Credits:   input.Credits,
+			Credits:   creditsCents,
 			Status:    model.RedeemStatusUnused,
 			BatchID:   batchID,
 			Note:      strings.TrimSpace(input.Note),
@@ -139,8 +143,8 @@ func (s *RedeemService) createOne(batchID string, input GenerateInput) (model.Re
 
 // RedeemResult 是兑换成功的返回，含本次到账与兑换后余额。
 type RedeemResult struct {
-	Credits      int64 `json:"credits"`
-	BalanceAfter int64 `json:"balanceAfter"`
+	Credits      float64 `json:"credits"`
+	BalanceAfter float64 `json:"balanceAfter"`
 }
 
 // Redeem 把兑换码兑换成点数。
@@ -225,7 +229,7 @@ func (s *RedeemService) Redeem(userID, rawCode string) (*RedeemResult, error) {
 			return err
 		}
 
-		result = RedeemResult{Credits: item.Credits, BalanceAfter: balance}
+		result = RedeemResult{Credits: CentsToCredits(item.Credits), BalanceAfter: CentsToCredits(balance)}
 		return nil
 	})
 	if err != nil {
@@ -243,12 +247,28 @@ type RedeemListInput struct {
 	PageSize int
 }
 
+// RedeemCodeView 是下发给管理端的兑换码，点数已换算成小数。
+type RedeemCodeView struct {
+	ID        string     `json:"id"`
+	Code      string     `json:"code"`
+	Credits   float64    `json:"credits"`
+	Status    string     `json:"status"`
+	BatchID   string     `json:"batchId"`
+	Note      string     `json:"note"`
+	CreatedBy *string    `json:"createdBy"`
+	UsedBy    *string    `json:"usedBy"`
+	UsedAt    *time.Time `json:"usedAt"`
+	ExpiresAt *time.Time `json:"expiresAt"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
+}
+
 // RedeemListResult 附带统计，方便管理员一眼看到还剩多少可用额度。
 type RedeemListResult struct {
-	Items       []model.RedeemCode `json:"items"`
-	Total       int64              `json:"total"`
-	UnusedCount int64              `json:"unusedCount"`
-	UnusedTotal int64              `json:"unusedTotal"`
+	Items       []RedeemCodeView `json:"items"`
+	Total       int64            `json:"total"`
+	UnusedCount int64            `json:"unusedCount"`
+	UnusedTotal float64          `json:"unusedTotal"`
 }
 
 func (s *RedeemService) List(input RedeemListInput) (*RedeemListResult, error) {
@@ -300,7 +320,15 @@ func (s *RedeemService) List(input RedeemListInput) (*RedeemListResult, error) {
 		return nil, err
 	}
 
-	return &RedeemListResult{Items: items, Total: total, UnusedCount: summary.Count, UnusedTotal: summary.Total}, nil
+	views := make([]RedeemCodeView, 0, len(items))
+	for _, item := range items {
+		views = append(views, RedeemCodeView{
+			ID: item.ID, Code: item.Code, Credits: CentsToCredits(item.Credits), Status: item.Status,
+			BatchID: item.BatchID, Note: item.Note, CreatedBy: item.CreatedBy, UsedBy: item.UsedBy,
+			UsedAt: item.UsedAt, ExpiresAt: item.ExpiresAt, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt,
+		})
+	}
+	return &RedeemListResult{Items: views, Total: total, UnusedCount: summary.Count, UnusedTotal: CentsToCredits(summary.Total)}, nil
 }
 
 // Revoke 作废兑换码。已用掉的码不需要作废，直接返回 0 表示没改动。

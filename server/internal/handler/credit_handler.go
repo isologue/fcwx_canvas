@@ -30,7 +30,7 @@ func (h *CreditHandler) Balance(c *gin.Context) {
 		response.Fail(c, 500, err.Error())
 		return
 	}
-	response.OK(c, gin.H{"balance": balance})
+	response.OK(c, gin.H{"balance": service.CentsToCredits(balance)})
 }
 
 // History 返回点数流水。

@@ -31,7 +31,7 @@ type AdminUserModelView struct {
 	GroupID      string                   `json:"groupId"`
 	Name         string                   `json:"name"`
 	Capabilities []string                 `json:"capabilities"`
-	CreditCost   int64                    `json:"creditCost"`
+	CreditCost   float64                  `json:"creditCost"`
 	BillingMode  string                   `json:"billingMode"`
 	SortOrder    int                      `json:"sortOrder"`
 	Enabled      bool                     `json:"enabled"`
@@ -50,7 +50,7 @@ type PublicUserModelView struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   int64    `json:"creditCost"`
+	CreditCost   float64  `json:"creditCost"`
 	BillingMode  string   `json:"billingMode"`
 	GroupID      string   `json:"groupId"`
 	GroupName    string   `json:"groupName"`
@@ -83,7 +83,7 @@ type UserModelInput struct {
 	GroupID      string   `json:"groupId"`
 	Name         string   `json:"name"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   int64    `json:"creditCost"`
+	CreditCost   float64  `json:"creditCost"`
 	BillingMode  string   `json:"billingMode"`
 	SortOrder    int      `json:"sortOrder"`
 	Enabled      *bool    `json:"enabled"`
@@ -174,7 +174,7 @@ func (s *UserModelService) ListAdmin() ([]AdminUserModelGroupView, error) {
 			GroupID:      item.GroupID,
 			Name:         item.Name,
 			Capabilities: modelCapabilities,
-			CreditCost:   item.CreditCost,
+			CreditCost:   CentsToCredits(item.CreditCost),
 			BillingMode:  item.BillingMode,
 			SortOrder:    item.SortOrder,
 			Enabled:      item.Enabled,
@@ -231,7 +231,7 @@ func (s *UserModelService) ListPublic() ([]PublicUserModelGroupView, error) {
 				ID:           item.ID,
 				Name:         item.Name,
 				Capabilities: modelCapabilities,
-				CreditCost:   item.CreditCost,
+				CreditCost:   CentsToCredits(item.CreditCost),
 				BillingMode:  item.BillingMode,
 				GroupID:      group.ID,
 				GroupName:    group.Name,
@@ -333,7 +333,7 @@ type UserModelBatchItem struct {
 // UserModelBatchInput 是批量添加用户模型的入参。
 type UserModelBatchInput struct {
 	GroupID     string               `json:"groupId"`
-	CreditCost  int64                `json:"creditCost"`
+	CreditCost  float64              `json:"creditCost"`
 	BillingMode string               `json:"billingMode"`
 	Items       []UserModelBatchItem `json:"items"`
 }
@@ -408,6 +408,10 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	creditCost, err := CreditsToCents(input.CreditCost)
+	if err != nil {
+		return "", err
+	}
 	now := time.Now()
 	err = s.db.Exec(`INSERT INTO user_models (id, group_id, name, capabilities, credit_cost, billing_mode, sort_order, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)
@@ -415,7 +419,7 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 			capabilities = EXCLUDED.capabilities, credit_cost = EXCLUDED.credit_cost,
 			billing_mode = EXCLUDED.billing_mode,
 			sort_order = EXCLUDED.sort_order, enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at`,
-		id, input.GroupID, name, string(capabilitiesJSON), input.CreditCost, billingMode, input.SortOrder, enabled, now, now).Error
+		id, input.GroupID, name, string(capabilitiesJSON), creditCost, billingMode, input.SortOrder, enabled, now, now).Error
 	if err != nil {
 		return "", err
 	}

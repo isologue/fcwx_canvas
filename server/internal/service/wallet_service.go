@@ -72,7 +72,7 @@ type WalletBindingView struct {
 }
 
 type WalletSummary struct {
-	Balance int64             `json:"balance"`
+	Balance float64           `json:"balance"`
 	Binding WalletBindingView `json:"binding"`
 }
 
@@ -82,7 +82,7 @@ func (s *WalletService) Summary(userID string) (WalletSummary, error) {
 	if err := s.db.Select("credit_balance").Where("id = ?", userID).First(&user).Error; err != nil {
 		return WalletSummary{}, err
 	}
-	summary := WalletSummary{Balance: user.CreditBalance}
+	summary := WalletSummary{Balance: CentsToCredits(user.CreditBalance)}
 	binding, err := s.loadBinding(userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

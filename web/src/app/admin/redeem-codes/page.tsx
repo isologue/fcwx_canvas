@@ -341,7 +341,7 @@ export default function RedeemCodesPage() {
                             <InputNumber min={1} max={500} className="w-full" />
                         </Form.Item>
                         <Form.Item name="credits" label="每张面额（点数）" rules={[{ required: true, message: "请输入面额" }]}>
-                            <InputNumber min={1} max={1000000} className="w-full" />
+                            <InputNumber min={0.01} max={1000000} step={0.01} precision={2} className="w-full" />
                         </Form.Item>
                         <Form.Item name="note" label="备注">
                             <Input placeholder="例如：双十一活动，用户可见" />
