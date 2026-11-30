@@ -6,7 +6,7 @@ description: 当前版本已实现但仍需人工验证的变更项
 # 待测试
 - 中转站配置移到管理员高级配置：
   - 「高级设置」弹窗新增「中转站」标签（仅管理员可见），维护 Base URL、后台日志地址、BYOK 域名后缀；保存后余额查询/分组拉取/钱包链接立即按新配置工作，不需要重启容器。
-  - 接口：`GET/PUT /api/admin/moai-settings`；存储 `shared_configs(config_key='moai')`；env `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`/`MOAI_HOST_SUFFIX` 仅作为没有数据库配置时的默认值，compose 已不再需要写域名。
+  - 接口：`GET/PUT /api/admin/moai-settings`；存储 `shared_configs(config_key='moai')`；env `MOAI_BASE_URL`/`MOAI_CONSOLE_URL`/`MOAI_HOST_SUFFIX` 仅作为没有数据库配置时的默认值，compose 已不再需要写域名。保存配置时会同时清掉价格表缓存，避免换站后自动选组沿用旧站价格最多 5 分钟。
   - 修改 Base URL 后，旧绑定用户会收到「中转站配置已变更，请到钱包重新绑定」；重新绑定或刷新后绑定记录的 base_url 会同步成新地址。
   - 已实测：高级设置弹窗标签为「提示词来源 / WebDAV / 中转站」，配置能从接口加载；保存后钱包 consoleUrl 即刻变化；还原后正常；BYOK 生成仍成功、平台点数未扣、记录仍显示「MOAI 余额」。- MOAI 后台链接改为可配置：
   - 「更早的记录去 MOAI 后台」原来由绑定时的 Base URL + `/console/log` 拼出，换域名后旧绑定会一直指向旧地址；现在改为服务端环境变量 `MOAI_CONSOLE_URL`（默认 `${MOAI_BASE_URL}/console/log`），所有用户共用，重启即生效。

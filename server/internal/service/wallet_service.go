@@ -43,7 +43,16 @@ func (s *WalletService) RelaySettings() RelaySettings {
 
 // SaveRelaySettings 保存中转站配置；保存后立即生效，不需要重启。
 func (s *WalletService) SaveRelaySettings(input RelaySettings) (RelaySettings, error) {
-	return s.settings.Save(input)
+	saved, err := s.settings.Save(input)
+	if err != nil {
+		return RelaySettings{}, err
+	}
+	// 换中转站后价格表也要重新拉，否则自动选组最多会沿用旧站的缓存 5 分钟。
+	s.pricingMu.Lock()
+	s.pricing = nil
+	s.pricingAt = time.Time{}
+	s.pricingMu.Unlock()
+	return saved, nil
 }
 
 type WalletBindingView struct {
