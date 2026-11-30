@@ -32,11 +32,15 @@ export function SliderPill({
     const trackRef = useRef<HTMLDivElement>(null);
     const closeTimer = useRef<number | null>(null);
     const [open, setOpen] = useState(false);
+    // 拖动时关闭过渡动画，并固定左侧数值宽度，避免轨道随文字宽度移动而抖动。
+    const [dragging, setDragging] = useState(false);
     const foundIndex = options.findIndex((option) => option.value === value);
     const index = Math.max(0, foundIndex);
     // 配置里可能存着不在选项里的值（例如历史默认 720），这时按原值显示，别假装成第一项。
     const current = foundIndex >= 0 ? options[index] : { value, label: /^\d+$/.test(value) ? `${value}p` : value };
     const trackWidth = options.length * SEGMENT_WIDTH;
+    // 用最长的选项做隐藏占位，保证胶囊按钮本身宽度不随当前值变化（否则气泡锚点会跟着左右跳）。
+    const widestLabel = options.reduce((longest, option) => (option.label.length > longest.length ? option.label : longest), "");
 
     const closeSoon = () => {
         if (closeTimer.current) window.clearTimeout(closeTimer.current);
@@ -64,7 +68,9 @@ export function SliderPill({
             onOpenChange={setOpen}
             content={
                 <div className="flex select-none items-center gap-2 px-0.5 py-0.5">
-                    <span className="min-w-[1.5rem] text-xs text-fg-muted">{current?.label}</span>
+                    <span className="w-16 shrink-0 truncate text-right text-xs text-fg-muted" title={current?.label}>
+                        {current?.label}
+                    </span>
                     <div
                         ref={trackRef}
                         role="slider"
@@ -81,13 +87,18 @@ export function SliderPill({
                         onPointerDown={(event) => {
                             // 防止拖滑块时触发文本选中或页面级拖拽（会误触发参考图的拖入状态）。
                             event.preventDefault();
+                            setDragging(true);
                             event.currentTarget.setPointerCapture(event.pointerId);
                             commitFromClientX(event.clientX);
                         }}
                         onPointerMove={(event) => {
                             if (event.buttons === 1) commitFromClientX(event.clientX);
                         }}
-                        onPointerUp={closeSoon}
+                        onPointerUp={() => {
+                            setDragging(false);
+                            closeSoon();
+                        }}
+                        onPointerCancel={() => setDragging(false)}
                         onKeyDown={(event) => {
                             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
                             event.preventDefault();
@@ -95,7 +106,7 @@ export function SliderPill({
                             if (options[next]) onChange(options[next].value);
                         }}
                     >
-                        <span className="absolute inset-y-0 left-0 rounded-full bg-accent-solid transition-[width] duration-300" style={{ width: index * SEGMENT_WIDTH + SEGMENT_WIDTH / 2 }} />
+                        <span className={`absolute inset-y-0 left-0 rounded-full bg-accent-solid ${dragging ? "transition-none" : "transition-[width] duration-300"}`} style={{ width: index * SEGMENT_WIDTH + SEGMENT_WIDTH / 2 }} />
                         {options.map((option, i) => (
                             <span key={option.value} className={`absolute size-1 rounded-full ${i <= index ? "bg-accent-solid-fg/50" : "bg-line-strong"}`} style={{ left: i * SEGMENT_WIDTH + SEGMENT_WIDTH / 2 - 2 }} />
                         ))}
@@ -103,14 +114,19 @@ export function SliderPill({
                             className="pointer-events-none absolute rounded-full border border-line bg-white shadow-sm"
                             style={{ width: THUMB_SIZE, height: THUMB_SIZE }}
                             animate={{ left: index * SEGMENT_WIDTH + SEGMENT_WIDTH / 2 - THUMB_SIZE / 2 }}
-                            transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                            transition={dragging ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 38 }}
                         />
                     </div>
                 </div>
             }
         >
-            <button type="button" aria-label={ariaLabel} className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
-                <span className="text-fg-muted">{current?.label}</span>
+            <button type="button" aria-label={ariaLabel} title={current?.label} className="flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-xs transition hover:bg-surface-hover">
+                <span className="grid min-w-0">
+                    <span className="invisible col-start-1 row-start-1 truncate text-xs" aria-hidden>
+                        {widestLabel}
+                    </span>
+                    <span className="col-start-1 row-start-1 truncate text-xs text-fg-muted">{current?.label}</span>
+                </span>
                 <ChevronDown className="size-3 shrink-0 text-fg-muted opacity-60" />
             </button>
         </Popover>
