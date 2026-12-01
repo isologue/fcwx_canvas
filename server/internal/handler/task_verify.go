@@ -7,7 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -203,15 +208,7 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, pollPath, modelName, cr
 	// 部分图片任务查询接口 GET 不支持，需要退回 POST；先模拟前端重试，避免把 404 误判成任务失败。
 	if statusCode == http.StatusBadRequest || statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed || statusCode == http.StatusUnsupportedMediaType || statusCode == http.StatusUnprocessableEntity {
 		// 图片协议前端会回退到原始 pollPath，并带上 model/task_id 查询；服务端复用同一查询方式。
-		retryTarget := pollURL
-		payload := map[string]string{"task_id": taskID}
-		if strings.Contains(pollPath, "/images/") {
-			retryTarget = pollPath
-			if modelName != "" {
-				payload["model"] = modelName
-			}
-		}
-		fallbackBody, _ := json.Marshal(payload)
+		retryTarget, fallbackBody := taskRetryRequest(pollURL, pollPath, modelName, taskID)
 		if retryStatus, retryPayload, retryErr := fetch(retryTarget, http.MethodPost, fallbackBody); retryErr == nil {
 			statusCode, body = retryStatus, retryPayload
 		}
@@ -234,6 +231,7 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, pollPath, modelName, cr
 	case "pending", "queued", "running", "processing", "in_progress", "created":
 		return false
 	case "completed", "complete", "succeeded", "success", "done":
+		resultKind := mediaKindForTask(pollURL, pollPath, modelName)
 		urls := findResultURLs(payload)
 		if len(urls) == 0 {
 			// OpenAI/MiniMax 的视频完成态只给 content 下载地址，没有 url 字段。
@@ -244,7 +242,7 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, pollPath, modelName, cr
 			return true
 		}
 		for _, resultURL := range urls {
-			if sourceURLReachable(resultURL) {
+			if sourceURLReachable(resultURL, resultKind) {
 				return false
 			}
 		}
@@ -265,18 +263,39 @@ func taskContentURL(pollURL string) string {
 }
 
 func (h *ProxyHandler) taskContentAvailable(credentialID, target string) bool {
+	header := http.Header{}
+	header.Set("Range", "bytes=0-65535")
 	result, err := h.service.Do(service.ProxyRequest{
 		CredentialID: credentialID,
 		TargetURL:    target,
 		Method:       http.MethodGet,
-		Header:       http.Header{},
+		Header:       header,
 		UserIsAdmin:  false,
 	})
 	if err != nil {
 		return false
 	}
 	defer result.Body.Close()
-	return result.Status >= 200 && result.Status < 300
+	if result.Status < 200 || result.Status >= 300 {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(result.Body, 65536))
+	if err != nil {
+		return false
+	}
+	return validMediaBytes(data, "video", result.Header.Get("Content-Type"))
+}
+func taskRetryRequest(pollURL, pollPath, modelName, taskID string) (string, []byte) {
+	target := pollURL
+	payload := map[string]string{"task_id": taskID}
+	if strings.Contains(pollPath, "/images/") {
+		target = pollPath
+		if modelName != "" {
+			payload["model"] = modelName
+		}
+	}
+	body, _ := json.Marshal(payload)
+	return target, body
 }
 func findTaskStatus(value any) string {
 	switch node := value.(type) {
@@ -369,11 +388,119 @@ func hasPayloadError(value any) bool {
 	return false
 }
 
-func sourceURLReachable(raw string) bool {
+func mediaKindForTask(pollURL, pollPath, modelName string) string {
+	value := strings.ToLower(pollURL + " " + pollPath + " " + modelName)
+	switch {
+	case strings.Contains(value, ":predictlongrunning") || strings.Contains(value, "/videos/") || strings.Contains(value, "/video") || strings.Contains(value, "video"):
+		return "video"
+	case strings.Contains(value, "/images/") || strings.Contains(value, ":generatecontent") || strings.Contains(value, "/image") || strings.Contains(value, "image"):
+		return "image"
+	case strings.Contains(value, "/audio") || strings.Contains(value, "audio") || strings.Contains(value, "speech"):
+		return "audio"
+	}
+	return ""
+}
+
+func validMediaBytes(data []byte, kind, contentType string) bool {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return false
+	}
+	mediaType := ""
+	if parsed, _, err := mime.ParseMediaType(strings.TrimSpace(contentType)); err == nil {
+		mediaType = strings.ToLower(parsed)
+	}
+	check := func(value string) bool {
+		switch kind {
+		case "image":
+			return value == "image"
+		case "video":
+			return value == "video"
+		case "audio":
+			return value == "audio"
+		default:
+			return value == "image" || value == "video" || value == "audio"
+		}
+	}
+	if check("image") && isImageMedia(data) {
+		return true
+	}
+	if check("video") && isVideoMedia(data) {
+		return true
+	}
+	if check("audio") && isAudioMedia(data) {
+		return true
+	}
+	// 媒体 Content-Type 不能单独作为证据，必须同时能识别出对应文件头。
+	_ = mediaType
+	return false
+}
+
+func isImageMedia(data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		return true
+	}
+	if len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return true
+	}
+	if brand := ftypBrand(data); brand == "avif" || brand == "heic" || brand == "mif1" || brand == "msf1" {
+		return true
+	}
+	head := strings.ToLower(string(data[:minInt(len(data), 256)]))
+	return strings.Contains(head, "<svg") || strings.Contains(head, "<?xml")
+}
+
+func isVideoMedia(data []byte) bool {
+	if len(data) < 12 {
+		return false
+	}
+	if ftypBrand(data) != "" {
+		return true
+	}
+	if bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3}) || string(data[0:4]) == "OggS" || string(data[0:4]) == "RIFF" && string(data[8:12]) == "AVI " {
+		return true
+	}
+	return data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 && (data[3] == 0xba || data[3] == 0xb3)
+}
+
+func isAudioMedia(data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	if string(data[0:3]) == "ID3" || string(data[0:4]) == "fLaC" || string(data[0:5]) == "#!AMR" || string(data[0:4]) == "OggS" {
+		return true
+	}
+	if string(data[0:4]) == "RIFF" && len(data) >= 12 && string(data[8:12]) == "WAVE" {
+		return true
+	}
+	if ftypBrand(data) != "" {
+		return true
+	}
+	return len(data) > 1 && data[0] == 0xff && (data[1]&0xe0) == 0xe0
+}
+
+func ftypBrand(data []byte) string {
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		return strings.ToLower(string(data[8:12]))
+	}
+	return ""
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func sourceURLReachable(raw, kind string) bool {
 	if strings.HasPrefix(raw, "data:") {
 		if index := strings.Index(raw, ";base64,"); index >= 0 {
 			decoded, err := base64.StdEncoding.DecodeString(raw[index+len(";base64,"):])
-			return err == nil && len(bytes.TrimSpace(decoded)) > 0
+			return err == nil && validMediaBytes(decoded, kind, raw[:index])
 		}
 		return false
 	}
@@ -385,8 +512,6 @@ func sourceURLReachable(raw string) bool {
 	if err != nil || len(ips) == 0 {
 		return false
 	}
-	// 固定校验通过的 IP 建连，避免校验和实际连接之间的 DNS 重绑定。
-	pinned := ips[0]
 	port := parsed.Port()
 	if port == "" {
 		if parsed.Scheme == "https" {
@@ -395,13 +520,23 @@ func sourceURLReachable(raw string) bool {
 			port = "80"
 		}
 	}
+	// 多 IP 时逐个尝试；每个 IP 都来自同一次公网校验，建连不再二次解析。
+	for _, ip := range ips {
+		if probeURLWithIP(parsed, ip, port, kind) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeURLWithIP(target *url.URL, ip net.IP, port, kind string) bool {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, net.JoinHostPort(pinned.String(), port))
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		},
-		TLSClientConfig: &tls.Config{ServerName: parsed.Hostname()},
+		TLSClientConfig: &tls.Config{ServerName: target.Hostname()},
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
@@ -411,19 +546,25 @@ func sourceURLReachable(raw string) bool {
 			return http.ErrUseLastResponse
 		},
 	}
-	request, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
+	request, err := http.NewRequest(http.MethodGet, target.String(), nil)
 	if err != nil {
 		return false
 	}
-	request.Header.Set("Range", "bytes=0-1023")
+	request.Header.Set("Range", "bytes=0-65535")
 	response, err := client.Do(request)
 	if err != nil {
 		return false
 	}
 	defer response.Body.Close()
-	return response.StatusCode >= 200 && response.StatusCode < 400
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 65536))
+	if err != nil {
+		return false
+	}
+	return validMediaBytes(data, kind, response.Header.Get("Content-Type"))
 }
-
 func resolvePublicIPs(host string) ([]net.IP, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		if !isPublicIP(ip) {
