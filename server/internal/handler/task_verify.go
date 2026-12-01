@@ -132,25 +132,43 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 	if taskID == "" || pollURL == "" {
 		return false
 	}
-	result, err := h.service.Do(service.ProxyRequest{
-		CredentialID: credentialID,
-		TargetURL:    pollURL,
-		Method:       http.MethodGet,
-		Header:       http.Header{},
-		UserIsAdmin:  true,
-	})
+	fetch := func(method string, body []byte) (int, []byte, error) {
+		var reader io.Reader
+		header := http.Header{}
+		if len(body) > 0 {
+			reader = bytes.NewReader(body)
+			header.Set("Content-Type", "application/json")
+		}
+		result, err := h.service.Do(service.ProxyRequest{
+			CredentialID: credentialID,
+			TargetURL:    pollURL,
+			Method:       method,
+			Header:       header,
+			Body:         reader,
+			UserIsAdmin:  true,
+		})
+		if err != nil {
+			return 0, nil, err
+		}
+		defer result.Body.Close()
+		payload, err := io.ReadAll(io.LimitReader(result.Body, maxTaskCaptureBodyBytes))
+		return result.Status, payload, err
+	}
+	statusCode, body, err := fetch(http.MethodGet, nil)
 	if err != nil {
 		return false
 	}
-	defer result.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(result.Body, maxTaskCaptureBodyBytes))
-	if err != nil {
-		return false
+	// 部分图片任务查询接口 GET 不支持，需要退回 POST；先模拟前端重试，避免把 404 误判成任务失败。
+	if statusCode == http.StatusBadRequest || statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed || statusCode == http.StatusUnsupportedMediaType || statusCode == http.StatusUnprocessableEntity {
+		fallbackBody, _ := json.Marshal(map[string]string{"task_id": taskID})
+		if retryStatus, retryPayload, retryErr := fetch(http.MethodPost, fallbackBody); retryErr == nil {
+			statusCode, body = retryStatus, retryPayload
+		}
 	}
-	if result.Status == http.StatusNotFound || result.Status == http.StatusGone {
+	if statusCode == http.StatusNotFound || statusCode == http.StatusGone {
 		return true
 	}
-	if result.Status < 200 || result.Status >= 300 {
+	if statusCode < 200 || statusCode >= 300 {
 		return false
 	}
 	var payload any
@@ -176,7 +194,6 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 	}
 	return false
 }
-
 func findTaskStatus(value any) string {
 	switch node := value.(type) {
 	case map[string]any:
