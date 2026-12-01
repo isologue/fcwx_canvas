@@ -46,6 +46,8 @@ func (s *CreditService) Balance(userID string) (int64, error) {
 var ErrUserModelRequired = errors.New("请先选择用户模型，无法计费")
 var ErrUserModelUnavailable = errors.New("用户模型不存在或已停用")
 var ErrUserModelMismatch = errors.New("请求的渠道模型不在该用户模型候选内")
+var ErrModelUnidentifiable = errors.New("无法识别请求的模型，不能按用户模型计费")
+var ErrInvalidBillingSeconds = errors.New("计费时长不合法")
 
 // UserModelAllowsCandidate 校验用户模型是否包含指定的「密钥 + 模型」候选，防止拿便宜用户模型调用昂贵渠道模型。
 func (s *CreditService) UserModelAllowsCandidate(userModelID, credentialID, modelName string) bool {
@@ -57,24 +59,10 @@ func (s *CreditService) UserModelAllowsCandidate(userModelID, credentialID, mode
 		Joins("JOIN channel_models cm ON cm.id = umc.channel_model_id").
 		Joins("JOIN channel_credentials cr ON cr.id = cm.credential_id").
 		Joins("JOIN channels c ON c.id = cr.channel_id").
+		Joins("JOIN user_models um ON um.id = umc.user_model_id").
+		Joins("JOIN user_model_groups g ON g.id = um.group_id").
 		Where("umc.user_model_id = ? AND cr.id = ? AND cm.model_name = ?", userModelID, credentialID, modelName).
-		Where("cm.enabled = ? AND cr.enabled = ? AND c.enabled = ?", true, true, true).
-		Count(&count).Error
-	return err == nil && count > 0
-}
-
-// UserModelAllowsCredential 校验 multipart 请求（暂时读不到 model 字段）的密钥是否属于该用户模型的候选。
-func (s *CreditService) UserModelAllowsCredential(userModelID, credentialID string) bool {
-	if userModelID == "" || credentialID == "" {
-		return false
-	}
-	var count int64
-	err := s.db.Table("user_model_candidates AS umc").
-		Joins("JOIN channel_models cm ON cm.id = umc.channel_model_id").
-		Joins("JOIN channel_credentials cr ON cr.id = cm.credential_id").
-		Joins("JOIN channels c ON c.id = cr.channel_id").
-		Where("umc.user_model_id = ? AND cr.id = ?", userModelID, credentialID).
-		Where("cm.enabled = ? AND cr.enabled = ? AND c.enabled = ?", true, true, true).
+		Where("cm.enabled = ? AND cr.enabled = ? AND c.enabled = ? AND g.enabled = ?", true, true, true, true).
 		Count(&count).Error
 	return err == nil && count > 0
 }
@@ -82,13 +70,19 @@ func (s *CreditService) UserModelAllowsCredential(userModelID, credentialID stri
 // UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
 func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64, string, error) {
 	var item model.UserModel
-	if err := s.db.Where("id = ? AND enabled = ?", userModelID, true).First(&item).Error; err != nil {
+	if err := s.db.Model(&model.UserModel{}).
+		Joins("JOIN user_model_groups g ON g.id = user_models.group_id").
+		Where("user_models.id = ? AND user_models.enabled = ? AND g.enabled = ?", userModelID, true, true).
+		First(&item).Error; err != nil {
 		return 0, "", ErrUnknownModel
 	}
 	cost := item.CreditCost
 	if item.BillingMode == "per_second" {
 		if seconds <= 0 {
 			seconds = 1
+		}
+		if seconds > 3600 || (cost > 0 && cost > (1<<62)/seconds) {
+			return 0, "", ErrInvalidBillingSeconds
 		}
 		cost = cost * seconds
 	}
@@ -99,7 +93,7 @@ func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64,
 //
 // 扣减用带条件的 UPDATE 完成，把「余额足够」作为数据库层的过滤条件，
 // 因此并发请求不会出现超扣：更新行数为 0 即代表余额不足。
-func (s *CreditService) Charge(userID, credentialID, modelName string, cost int64, reason string) (ChargeResult, error) {
+func (s *CreditService) Charge(userID, credentialID, modelName string, cost int64, reason string, requestID string) (ChargeResult, error) {
 	if cost <= 0 {
 		return ChargeResult{Skipped: true}, nil
 	}
@@ -139,13 +133,83 @@ func (s *CreditService) Charge(userID, credentialID, modelName string, cost int6
 			Reason:       reason,
 			BalanceAfter: user.CreditBalance,
 			// 这里记的是密钥 ID，方便对账时定位到具体接入点。
-			ModelID: nullableID(credentialID),
+			ModelID:   nullableID(credentialID),
+			RequestID: nullableID(requestID),
 		}).Error
 	})
 	if err != nil {
 		return ChargeResult{}, err
 	}
 	return result, nil
+}
+
+// ChargeRequestExists 判断某个 requestId 是否已经产生过消费流水（用于 success 结算的幂等返回）。
+func (s *CreditService) ChargeRequestExists(userID, requestID string) (bool, error) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return false, nil
+	}
+	var count int64
+	err := s.db.Model(&model.CreditTransaction{}).
+		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// RefundByRequestID 按 requestId 幂等退款；返回 (找到消费流水, 本次是否退款, error)。
+// 先条件更新 refunded 标记再退余额，重复/并发结算不会重复退款；服务重启后也能从数据库恢复。
+func (s *CreditService) RefundByRequestID(userID, requestID, reason string) (bool, bool, error) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return false, false, nil
+	}
+	var found, refunded bool
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var charge model.CreditTransaction
+		err := tx.Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).First(&charge).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		cost := -charge.Amount
+		if cost <= 0 {
+			return nil
+		}
+		res := tx.Model(&model.CreditTransaction{}).
+			Where("id = ? AND refunded = ?", charge.ID, false).
+			Update("refunded", true)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+		if err := tx.Model(&model.User{}).
+			Where("id = ?", userID).
+			UpdateColumn("credit_balance", gorm.Expr("credit_balance + ?", cost)).Error; err != nil {
+			return err
+		}
+		var user model.User
+		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&model.CreditTransaction{
+			ID:           newID(),
+			UserID:       userID,
+			Amount:       cost,
+			Type:         model.CreditTypeRefund,
+			Reason:       reason,
+			BalanceAfter: user.CreditBalance,
+		}).Error; err != nil {
+			return err
+		}
+		refunded = true
+		return nil
+	})
+	return found, refunded, err
 }
 
 // Refund 在一次失败的生成后退回已扣的点数。

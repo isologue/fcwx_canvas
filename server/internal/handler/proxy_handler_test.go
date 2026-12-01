@@ -33,3 +33,44 @@ func TestParseSecondsValue(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractModelFromURL(t *testing.T) {
+	cases := map[string]string{
+		"https://example.com/v1beta/models/gemini-2.5-flash:generateContent":     "gemini-2.5-flash",
+		"https://example.com/v1/models/models/gemini-2.5-pro:predictLongRunning": "gemini-2.5-pro",
+		"https://example.com/v1beta/models/gemini-2.0-flash":                     "gemini-2.0-flash",
+		"https://example.com/v1/images/generations":                              "",
+		"https://example.com/v1beta/models/gemini%2D2.5-flash:generateContent":   "gemini-2.5-flash",
+	}
+	for input, want := range cases {
+		if got := extractModelFromURL(input); got != want {
+			t.Errorf("extractModelFromURL(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestExtractSecondsField(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    int64
+		has     bool
+		wantErr bool
+	}{
+		{`{"seconds":"6","duration":6}`, 6, true, false},
+		{`{"seconds":6}`, 6, true, false},
+		{`{"duration":"10"}`, 10, true, false},
+		{`{"model":"x"}`, 0, false, false},
+		{`{"seconds":"6","duration":8}`, 0, false, true},
+		{`{"seconds":"abc"}`, 0, false, true},
+		{`{"seconds":4000}`, 0, false, true},
+	}
+	for _, tc := range cases {
+		got, has, err := extractSecondsField([]byte(tc.raw))
+		if (err != nil) != tc.wantErr {
+			t.Errorf("extractSecondsField(%q) err=%v, wantErr=%v", tc.raw, err, tc.wantErr)
+		}
+		if got != tc.want || has != tc.has {
+			t.Errorf("extractSecondsField(%q) = (%d,%v), want (%d,%v)", tc.raw, got, has, tc.want, tc.has)
+		}
+	}
+}

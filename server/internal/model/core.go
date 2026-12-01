@@ -24,54 +24,54 @@ func (User) TableName() string { return "app_users" }
 
 // CanvasProject 对应既有 user_canvas_projects 表，画布内容整体存在 data_json。
 type CanvasProject struct {
-	UserID          string         `gorm:"column:user_id;primaryKey;type:text" json:"userId"`
-	ProjectID       string         `gorm:"column:project_id;primaryKey;type:text" json:"projectId"`
-	Title           string         `gorm:"column:title;type:text;not null" json:"title"`
-	NodeCount       int            `gorm:"column:node_count;type:int;not null;default:0" json:"nodeCount"`
-	ConnectionCount int            `gorm:"column:connection_count;type:int;not null;default:0" json:"connectionCount"`
+	UserID          string          `gorm:"column:user_id;primaryKey;type:text" json:"userId"`
+	ProjectID       string          `gorm:"column:project_id;primaryKey;type:text" json:"projectId"`
+	Title           string          `gorm:"column:title;type:text;not null" json:"title"`
+	NodeCount       int             `gorm:"column:node_count;type:int;not null;default:0" json:"nodeCount"`
+	ConnectionCount int             `gorm:"column:connection_count;type:int;not null;default:0" json:"connectionCount"`
 	DataJSON        json.RawMessage `gorm:"column:data_json;type:jsonb;not null;default:'{}'" json:"dataJson"`
-	CreatedAt       time.Time      `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
-	UpdatedAt       time.Time      `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
+	CreatedAt       time.Time       `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	UpdatedAt       time.Time       `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }
 
 func (CanvasProject) TableName() string { return "user_canvas_projects" }
 
 // SharedConfig 对应既有 shared_configs 表，管理员维度的全局配置。
 type SharedConfig struct {
-	ConfigKey  string         `gorm:"column:config_key;primaryKey;type:text" json:"configKey"`
+	ConfigKey  string          `gorm:"column:config_key;primaryKey;type:text" json:"configKey"`
 	ConfigJSON json.RawMessage `gorm:"column:config_json;type:jsonb;not null" json:"configJson"`
 	WebDAVJSON json.RawMessage `gorm:"column:webdav_json;type:jsonb;not null;default:'{}'" json:"webdavJson"`
-	UpdatedAt  time.Time      `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
+	UpdatedAt  time.Time       `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }
 
 func (SharedConfig) TableName() string { return "shared_configs" }
 
 // UserConfig 对应既有 user_configs 表，单用户的私有配置。
 type UserConfig struct {
-	UserID     string         `gorm:"column:user_id;primaryKey;type:text" json:"userId"`
+	UserID     string          `gorm:"column:user_id;primaryKey;type:text" json:"userId"`
 	ConfigJSON json.RawMessage `gorm:"column:config_json;type:jsonb;not null" json:"configJson"`
 	WebDAVJSON json.RawMessage `gorm:"column:webdav_json;type:jsonb;not null;default:'{}'" json:"webdavJson"`
-	UpdatedAt  time.Time      `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
+	UpdatedAt  time.Time       `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }
 
 func (UserConfig) TableName() string { return "user_configs" }
 
 // AICallLog 对应既有 ai_call_logs 表。
 type AICallLog struct {
-	ID                           string         `gorm:"column:id;primaryKey;type:text" json:"id"`
-	UserID                       string         `gorm:"column:user_id;type:text;not null;index" json:"userId"`
-	Kind                         string         `gorm:"column:kind;type:text;not null" json:"kind"`
-	Model                        string         `gorm:"column:model;type:text;not null;default:''" json:"model"`
-	Status                       string         `gorm:"column:status;type:text;not null" json:"status"`
-	Reason                       string         `gorm:"column:reason;type:text;not null;default:''" json:"reason"`
-	RequestParams                json.RawMessage `gorm:"column:request_params;type:jsonb" json:"requestParams"`
-	ResponseResult               json.RawMessage `gorm:"column:response_result;type:jsonb" json:"responseResult"`
-	ErrorMessage                 *string        `gorm:"column:error_message;type:text" json:"errorMessage"`
-	DurationSeconds              *float64       `gorm:"column:duration_seconds;type:double precision" json:"durationSeconds"`
-	UpstreamDurationSeconds      *float64       `gorm:"column:upstream_duration_seconds;type:double precision" json:"upstreamDurationSeconds"`
-	LocalProcessingDurationSeconds *float64     `gorm:"column:local_processing_duration_seconds;type:double precision" json:"localProcessingDurationSeconds"`
-	CreatedAt                    time.Time      `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
-	UpdatedAt                    time.Time      `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
+	ID                             string          `gorm:"column:id;primaryKey;type:text" json:"id"`
+	UserID                         string          `gorm:"column:user_id;type:text;not null;index" json:"userId"`
+	Kind                           string          `gorm:"column:kind;type:text;not null" json:"kind"`
+	Model                          string          `gorm:"column:model;type:text;not null;default:''" json:"model"`
+	Status                         string          `gorm:"column:status;type:text;not null" json:"status"`
+	Reason                         string          `gorm:"column:reason;type:text;not null;default:''" json:"reason"`
+	RequestParams                  json.RawMessage `gorm:"column:request_params;type:jsonb" json:"requestParams"`
+	ResponseResult                 json.RawMessage `gorm:"column:response_result;type:jsonb" json:"responseResult"`
+	ErrorMessage                   *string         `gorm:"column:error_message;type:text" json:"errorMessage"`
+	DurationSeconds                *float64        `gorm:"column:duration_seconds;type:double precision" json:"durationSeconds"`
+	UpstreamDurationSeconds        *float64        `gorm:"column:upstream_duration_seconds;type:double precision" json:"upstreamDurationSeconds"`
+	LocalProcessingDurationSeconds *float64        `gorm:"column:local_processing_duration_seconds;type:double precision" json:"localProcessingDurationSeconds"`
+	CreatedAt                      time.Time       `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	UpdatedAt                      time.Time       `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }
 
 func (AICallLog) TableName() string { return "ai_call_logs" }
@@ -88,7 +88,7 @@ func NewModels() []any {
 		&UserModelGroup{},
 		&UserModel{},
 		&UserModelCandidate{},
-		// 点数流水表在旧库里已存在但为空，这里只补 model_id 一列用于追溯扣点来源。
+		// 点数流水表在旧库里已存在但为空，这里补 model_id/request_id/refunded，用于扣点追溯和幂等退款。
 		&CreditTransaction{},
 		&RedeemCode{},
 		&ShowcaseItem{},

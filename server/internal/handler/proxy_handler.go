@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -27,19 +27,10 @@ type ProxyHandler struct {
 	service *service.ProxyService
 	credits *service.CreditService
 	wallet  *service.WalletService
-	// 生成请求的「待送达」登记：requestId -> 扣点信息，用于客户端离开时退款。
-	pendingMu sync.Mutex
-	pending   map[string]pendingCharge
-}
-
-type pendingCharge struct {
-	userID    string
-	cost      int64
-	createdAt time.Time
 }
 
 func NewProxyHandler(service *service.ProxyService, credits *service.CreditService, wallet *service.WalletService) *ProxyHandler {
-	return &ProxyHandler{service: service, credits: credits, wallet: wallet, pending: map[string]pendingCharge{}}
+	return &ProxyHandler{service: service, credits: credits, wallet: wallet}
 }
 
 // Forward 是 AI 请求的统一入口。
@@ -63,6 +54,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	// 前端用 ?credential= 指明使用哪把密钥（渠道下的接入点），服务端据此取真实密钥/协议；
 	// 同时兼容 X-Canvas-Credential 头。都不传说明请求不带托管密钥，也无法计费。
 	userModelID := strings.TrimSpace(c.Query("um"))
+	requestID := strings.TrimSpace(c.GetHeader("X-Canvas-Request-Id"))
 	credentialID := strings.TrimSpace(c.Query("credential"))
 	if credentialID == "" {
 		// 兼容旧前端缓存的 channel= 参数：迁移后它的值就是密钥 ID。
@@ -79,6 +71,8 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	var modelName string
 	var rawBody []byte
 	var multipartSeconds int64
+	var multipartParsed bool
+	var multipartHasSeconds bool
 	contentType := strings.ToLower(c.GetHeader("Content-Type"))
 	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 		// 需要读出 model 才能算钱，因此把 JSON 体收进内存（限制大小，避免被超大请求打爆）。
@@ -95,6 +89,11 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		} else {
 			body = c.Request.Body
 		}
+	}
+
+	// Gemini 等协议把模型名放在 URL 路径（/models/<model>:generateContent），body 里没有 model。
+	if modelName == "" {
+		modelName = extractModelFromURL(targetURL)
 	}
 
 	// BYOK：用户绑定 MOAI 且渠道属于同一条中转时，用用户自己的 API Key，不扣平台点数。
@@ -131,26 +130,52 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		rawBody = nil
 		modelName = fields.Model
 		multipartSeconds = fields.Seconds
+		multipartParsed = true
+		multipartHasSeconds = fields.HasSeconds
 	}
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
-	seconds := extractSeconds(rawBody)
-	if multipartSeconds > 0 {
-		seconds = multipartSeconds
+	seconds, bodyHasSeconds, err := extractSecondsField(rawBody)
+	if err != nil {
+		response.Abort(c, 400, 400, err.Error())
+		return
 	}
-	if querySeconds := parseSecondsValue(c.Query("seconds")); querySeconds > 0 {
-		seconds = querySeconds
+	if multipartParsed {
+		seconds, bodyHasSeconds = multipartSeconds, multipartHasSeconds
 	}
-	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead)
-	if err == nil && charge.Cost > 0 && !charge.Skipped {
-		h.trackPendingCharge(c.GetHeader("X-Canvas-Request-Id"), session.ID, charge.Cost)
+	queryRaw := strings.TrimSpace(c.Query("seconds"))
+	if queryRaw != "" {
+		querySeconds, err := parseQuerySeconds(queryRaw)
+		if err != nil {
+			response.Abort(c, 400, 400, err.Error())
+			return
+		}
+		if bodyHasSeconds && querySeconds != seconds {
+			response.Abort(c, 400, 400, "seconds 查询参数与请求体时长不一致")
+			return
+		}
+		if !bodyHasSeconds {
+			seconds, bodyHasSeconds = querySeconds, true
+		}
 	}
+	if !bodyHasSeconds {
+		seconds = 1
+	}
+	if seconds < 1 || seconds > maxBillingSeconds {
+		response.Abort(c, 400, 400, fmt.Sprintf("时长需要在 1-%d 秒之间", maxBillingSeconds))
+		return
+	}
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead, requestID)
 	if err != nil {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
 			response.Abort(c, 402, 402, err.Error())
 			return
 		}
-		if errors.Is(err, service.ErrUserModelRequired) || errors.Is(err, service.ErrUserModelUnavailable) || errors.Is(err, service.ErrUserModelMismatch) {
+		if errors.Is(err, service.ErrInvalidBillingSeconds) {
+			response.Abort(c, 400, 400, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrUserModelRequired) || errors.Is(err, service.ErrUserModelUnavailable) || errors.Is(err, service.ErrUserModelMismatch) || errors.Is(err, service.ErrModelUnidentifiable) {
 			response.Abort(c, 403, 403, err.Error())
 			return
 		}
@@ -168,9 +193,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	})
 	if err != nil {
 		// 请求根本没发出去，已扣的点数必须退回，否则用户会白扣一次。
-		h.refundAfterFailure(session, charge, "上游请求失败")
-		// 这里已经退过款，清掉待结算登记，避免前端拿到错误后再调 Settle 重复退款。
-		h.clearPendingCharge(c.GetHeader("X-Canvas-Request-Id"))
+		h.refundAfterFailure(session, charge, requestID, "上游请求失败")
 		switch {
 		case errors.Is(err, service.ErrUpstreamNotAllowed):
 			response.Abort(c, 403, 403, err.Error())
@@ -187,8 +210,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 
 	// 上游明确返回失败（4xx/5xx）也退回点数；只认 2xx 为成功。
 	if result.Status < 200 || result.Status >= 300 {
-		h.refundAfterFailure(session, charge, "上游返回失败")
-		h.clearPendingCharge(c.GetHeader("X-Canvas-Request-Id"))
+		h.refundAfterFailure(session, charge, requestID, "上游返回失败")
 	}
 
 	// 原样透传状态码与响应头，保证前端能按上游语义解析（含 SSE 事件流）。
@@ -217,11 +239,10 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	_ = copyErr
 }
 
-// Settle 结算一次生成：任务最终失败时退款，成功时只清掉登记。
+// Settle 结算一次生成：任务最终失败时幂等退款，成功时只确认消费流水存在。
 //
-// 上游异步任务创建成功就算「调用完成」，但任务本身可能失败；这里允许前端在拿到终态后
-// 带同一个 requestId 回来结算，失败就退款（上游对失败任务通常也会退渠道费用）。
-// 页面在拿到响应前离开时，前端也会按「已消费」调一次这里，因为请求已经发给上游了。
+// 结算状态完全落在 credit_transactions.request_id/refunded 上，不依赖进程内 map，
+// 因此服务重启、首次退款临时失败后重试都不会丢退款。
 func (h *ProxyHandler) Settle(c *gin.Context) {
 	session, ok := middleware.CurrentSession(c)
 	if !ok {
@@ -238,59 +259,26 @@ func (h *ProxyHandler) Settle(c *gin.Context) {
 		return
 	}
 	requestID := strings.TrimSpace(input.RequestID)
-	h.pendingMu.Lock()
-	entry, exists := h.pending[requestID]
-	if exists && (entry.userID != session.ID || time.Since(entry.createdAt) > time.Hour) {
-		exists = false
-	}
-	if exists {
-		delete(h.pending, requestID)
-	}
-	h.pendingMu.Unlock()
-	if !exists {
-		// 已经退过（创建失败 / 未送达）或过期，重复结算按幂等处理。
-		response.OK(c, gin.H{"settled": false})
-		return
-	}
 	if input.Outcome != "failed" {
-		response.OK(c, gin.H{"settled": true, "refunded": false})
+		exists, err := h.credits.ChargeRequestExists(session.ID, requestID)
+		if err != nil {
+			response.Fail(c, 500, "结算失败")
+			return
+		}
+		response.OK(c, gin.H{"settled": exists, "refunded": false})
 		return
 	}
 	reason := strings.TrimSpace(input.Reason)
 	if reason == "" {
 		reason = "生成任务失败，退回点数"
 	}
-	if err := h.credits.Refund(session.ID, entry.cost, reason); err != nil {
-		log.Printf("生成失败退点失败 user=%s cost=%d: %v", session.ID, entry.cost, err)
+	found, refunded, err := h.credits.RefundByRequestID(session.ID, requestID, reason)
+	if err != nil {
+		log.Printf("生成失败退点失败 user=%s request=%s: %v", session.ID, requestID, err)
 		response.Fail(c, 500, "退款失败")
 		return
 	}
-	response.OK(c, gin.H{"settled": true, "refunded": true, "cost": entry.cost})
-}
-func (h *ProxyHandler) trackPendingCharge(requestID, userID string, cost int64) {
-	requestID = strings.TrimSpace(requestID)
-	if requestID == "" || cost <= 0 {
-		return
-	}
-	h.pendingMu.Lock()
-	defer h.pendingMu.Unlock()
-	// 顺手清理一小时前的陈旧登记，避免内存无限增长。
-	for key, entry := range h.pending {
-		if time.Since(entry.createdAt) > time.Hour {
-			delete(h.pending, key)
-		}
-	}
-	h.pending[requestID] = pendingCharge{userID: userID, cost: cost, createdAt: time.Now()}
-}
-
-func (h *ProxyHandler) clearPendingCharge(requestID string) {
-	requestID = strings.TrimSpace(requestID)
-	if requestID == "" {
-		return
-	}
-	h.pendingMu.Lock()
-	delete(h.pending, requestID)
-	h.pendingMu.Unlock()
+	response.OK(c, gin.H{"settled": found, "refunded": refunded})
 }
 
 // forwardBYOK 用用户自己的 MOAI API Key 转发请求：
@@ -428,6 +416,36 @@ func shouldRetryBYOK(status int, body string) bool {
 // 请求体上限：只用来读 model 字段，正常生成请求远小于此值。
 const maxBillableBodyBytes = 8 << 20 // 8 MiB
 
+// extractModelFromURL 从 Gemini 风格的 URL 路径里取模型名（/v1beta/models/<model>:generateContent）。
+func extractModelFromURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	for index, segment := range segments {
+		if segment != "models" && segment != "model" {
+			continue
+		}
+		modelIndex := index + 1
+		for modelIndex < len(segments) && (segments[modelIndex] == "models" || segments[modelIndex] == "model") {
+			modelIndex++
+		}
+		if modelIndex >= len(segments) {
+			return ""
+		}
+		modelName := segments[modelIndex]
+		if colon := strings.Index(modelName, ":"); colon >= 0 {
+			modelName = modelName[:colon]
+		}
+		if decoded, err := url.PathUnescape(modelName); err == nil {
+			modelName = decoded
+		}
+		return strings.TrimSpace(modelName)
+	}
+	return ""
+}
+
 // extractModelName 从 JSON 请求体里取 model 字段。
 // 取不到（例如 /models 列表、任务轮询）就不计费。
 func extractModelName(raw []byte) string {
@@ -441,7 +459,7 @@ func extractModelName(raw []byte) string {
 }
 
 // chargeBeforeGenerate 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
-func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, billableWrite bool) (service.ChargeResult, error) {
+func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, billableWrite bool, requestID string) (service.ChargeResult, error) {
 	/*
 	 * 只有「创建生成任务」的请求才扣点：轮询任务状态（GET，无 body）也走这个代理，
 	 * 之前按 um 分支直接扣了，导致生成一张图会被扣两次。
@@ -464,15 +482,12 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 	if err != nil {
 		return service.ChargeResult{}, service.ErrUserModelUnavailable
 	}
-	// 防止拿便宜的 um 搭配更贵的渠道模型：JSON 请求校验「密钥 + 模型」候选；multipart 至少校验密钥属于候选。
+	// 防止拿便宜的 um 搭配更贵的渠道模型：写请求必须能识别出模型，并校验「密钥 + 模型」候选。
 	if billableWrite {
-		allowed := false
-		if modelName != "" {
-			allowed = h.credits.UserModelAllowsCandidate(userModelID, credentialID, modelName)
-		} else {
-			allowed = h.credits.UserModelAllowsCredential(userModelID, credentialID)
+		if modelName == "" {
+			return service.ChargeResult{}, service.ErrModelUnidentifiable
 		}
-		if !allowed {
+		if !h.credits.UserModelAllowsCandidate(userModelID, credentialID, modelName) {
 			return service.ChargeResult{}, service.ErrUserModelMismatch
 		}
 	}
@@ -480,7 +495,7 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 		modelName = displayName
 	}
 	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
-	return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName)
+	return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName, requestID)
 }
 
 var errMultipartBodyTooLarge = errors.New("multipart body too large")
@@ -488,8 +503,9 @@ var errMultipartBodyTooLarge = errors.New("multipart body too large")
 const maxMultipartBillableBodyBytes = 512 << 20 // 512 MiB
 
 type multipartBillingFields struct {
-	Model   string
-	Seconds int64
+	Model      string
+	Seconds    int64
+	HasSeconds bool
 }
 
 // bufferMultipartBody 把 multipart 请求体落到临时文件，解析 model/seconds/duration 后再从头转发。
@@ -547,9 +563,16 @@ func bufferMultipartBody(c *gin.Context) (*os.File, multipartBillingFields, erro
 				cleanup()
 				return nil, multipartBillingFields{}, err
 			}
-			if seconds := parseSecondsValue(strings.TrimSpace(string(value))); seconds > 0 && fields.Seconds == 0 {
-				fields.Seconds = seconds
+			parsed, err := parseQuerySeconds(strings.TrimSpace(string(value)))
+			if err != nil {
+				cleanup()
+				return nil, multipartBillingFields{}, err
 			}
+			if fields.HasSeconds && fields.Seconds != parsed {
+				cleanup()
+				return nil, multipartBillingFields{}, errors.New("seconds 与 duration 不一致")
+			}
+			fields.Seconds, fields.HasSeconds = parsed, true
 		}
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -557,6 +580,60 @@ func bufferMultipartBody(c *gin.Context) (*os.File, multipartBillingFields, erro
 		return nil, multipartBillingFields{}, err
 	}
 	return file, fields, nil
+}
+
+const maxBillingSeconds int64 = 3600
+
+// parseQuerySeconds 解析秒数字段；缺失由调用方判断，非法值/超范围直接报错。
+func parseQuerySeconds(value string) (int64, error) {
+	seconds := parseSecondsValue(value)
+	if seconds < 1 {
+		return 0, errors.New("秒数必须是正整数")
+	}
+	if seconds > maxBillingSeconds {
+		return 0, fmt.Errorf("秒数不能超过 %d", maxBillingSeconds)
+	}
+	return seconds, nil
+}
+
+// extractSecondsField 解析 JSON 请求体里的 seconds/duration；返回是否真正带了时长。
+func extractSecondsField(raw []byte) (int64, bool, error) {
+	if len(raw) == 0 {
+		return 0, false, nil
+	}
+	var payload struct {
+		Seconds  json.RawMessage `json:"seconds"`
+		Duration json.RawMessage `json:"duration"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return 0, false, nil
+	}
+	seconds, hasSeconds := int64(0), false
+	if text := strings.TrimSpace(string(payload.Seconds)); text != "" && text != "null" {
+		parsed, err := parseQuerySeconds(strings.Trim(text, `"`))
+		if err != nil {
+			return 0, false, err
+		}
+		seconds, hasSeconds = parsed, true
+	}
+	duration, hasDuration := int64(0), false
+	if text := strings.TrimSpace(string(payload.Duration)); text != "" && text != "null" {
+		parsed, err := parseQuerySeconds(strings.Trim(text, `"`))
+		if err != nil {
+			return 0, false, err
+		}
+		duration, hasDuration = parsed, true
+	}
+	if hasSeconds && hasDuration && seconds != duration {
+		return 0, false, errors.New("seconds 与 duration 不一致")
+	}
+	if hasSeconds {
+		return seconds, true, nil
+	}
+	if hasDuration {
+		return duration, true, nil
+	}
+	return 0, false, nil
 }
 
 // extractSeconds 从请求体里取时长，供按秒计费用；取不到按 1 秒算。
@@ -596,8 +673,15 @@ func parseSecondsValue(value string) int64 {
 }
 
 // refundAfterFailure 在上游失败时退回已扣点数，退款失败只记录日志，不影响返回给前端的结果。
-func (h *ProxyHandler) refundAfterFailure(session *auth.Session, charge service.ChargeResult, reason string) {
+// 有 requestId 时走数据库幂等退款；旧的直接退款仅作为没有 requestId 的兜底。
+func (h *ProxyHandler) refundAfterFailure(session *auth.Session, charge service.ChargeResult, requestID, reason string) {
 	if charge.Skipped || charge.Cost <= 0 {
+		return
+	}
+	if requestID != "" {
+		if _, _, err := h.credits.RefundByRequestID(session.ID, requestID, reason); err != nil {
+			log.Printf("退回点数失败 user=%s request=%s cost=%d: %v", session.ID, requestID, charge.Cost, err)
+		}
 		return
 	}
 	if err := h.credits.Refund(session.ID, charge.Cost, reason); err != nil {
