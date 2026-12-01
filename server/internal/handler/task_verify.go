@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -242,6 +243,10 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, pollPath, modelName, cr
 			return true
 		}
 		for _, resultURL := range urls {
+			// Gemini 视频 URI 由前端追加 key 后播放，服务端无 key 时探测会 401，不能据此退款。
+			if resultKind == "video" && isGeminiResultURL(resultURL) {
+				return false
+			}
 			if sourceURLReachable(resultURL, resultKind) {
 				return false
 			}
@@ -279,7 +284,7 @@ func (h *ProxyHandler) taskContentAvailable(credentialID, target string) bool {
 	if result.Status < 200 || result.Status >= 300 {
 		return false
 	}
-	data, err := io.ReadAll(io.LimitReader(result.Body, 65536))
+	data, err := io.ReadAll(io.LimitReader(result.Body, 1<<20))
 	if err != nil {
 		return false
 	}
@@ -341,7 +346,25 @@ func findResultURLs(value any) []string {
 					}
 				}
 			}
-			for _, key := range []string{"task", "data", "result", "response", "content", "images", "videos", "samples", "generatedSamples"} {
+			// Gemini 图片：candidates[].content.parts[].inlineData.data
+			for _, key := range []string{"inlineData", "inline_data"} {
+				if raw, ok := item[key]; ok {
+					if inline, ok := raw.(map[string]any); ok {
+						data := stringValue(inline["data"])
+						mimeType := stringValue(inline["mimeType"])
+						if mimeType == "" {
+							mimeType = stringValue(inline["mime_type"])
+						}
+						if data != "" {
+							if mimeType == "" {
+								mimeType = "application/octet-stream"
+							}
+							urls = append(urls, "data:"+mimeType+";base64,"+data)
+						}
+					}
+				}
+			}
+			for _, key := range []string{"task", "data", "result", "response", "content", "images", "videos", "samples", "generatedSamples", "candidates", "parts", "generateVideoResponse", "video"} {
 				if raw, ok := item[key]; ok {
 					walk(raw)
 				}
@@ -388,6 +411,13 @@ func hasPayloadError(value any) bool {
 	return false
 }
 
+func isGeminiResultURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(parsed.Hostname()), "generativelanguage.googleapis.com") || strings.Contains(strings.ToLower(parsed.Path), "/files/")
+}
 func mediaKindForTask(pollURL, pollPath, modelName string) string {
 	value := strings.ToLower(pollURL + " " + pollPath + " " + modelName)
 	switch {
@@ -440,46 +470,77 @@ func isImageMedia(data []byte) bool {
 	if len(data) < 4 {
 		return false
 	}
-	if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+	// 完整解码，不能只依赖配置头。
+	if _, _, err := image.Decode(bytes.NewReader(data)); err == nil {
 		return true
 	}
-	if len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
-		return true
+	if len(data) >= 20 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		riffSize := int(binary.LittleEndian.Uint32(data[4:8]))
+		return riffSize+8 == len(data)
 	}
 	if brand := ftypBrand(data); brand == "avif" || brand == "heic" || brand == "mif1" || brand == "msf1" {
-		return true
+		return hasBox(data, "meta") && hasBox(data, "mdat")
 	}
-	head := strings.ToLower(string(data[:minInt(len(data), 256)]))
-	return strings.Contains(head, "<svg") || strings.Contains(head, "<?xml")
+	head := strings.ToLower(string(data[:minInt(len(data), 2048)]))
+	lower := strings.ToLower(string(data))
+	return strings.Contains(head, "<svg") && strings.Contains(lower, "</svg>")
 }
 
 func isVideoMedia(data []byte) bool {
-	if len(data) < 12 {
+	if len(data) < 24 {
 		return false
 	}
-	if ftypBrand(data) != "" {
+	if brand := ftypBrand(data); brand != "" {
+		switch brand {
+		case "isom", "iso2", "iso5", "iso6", "mp41", "mp42", "avc1", "m4v ", "3gp4", "3gp5", "qt  ":
+			return hasBox(data, "moov") || hasBox(data, "mdat") || hasBox(data, "moof")
+		}
+	}
+	if bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+		// EBML + Segment ID 0x18538067
+		return bytes.Contains(data[:minInt(len(data), 4096)], []byte{0x18, 0x53, 0x80, 0x67})
+	}
+	if string(data[0:4]) == "OggS" && len(data) > 64 && data[4] == 0 {
 		return true
 	}
-	if bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3}) || string(data[0:4]) == "OggS" || string(data[0:4]) == "RIFF" && string(data[8:12]) == "AVI " {
+	if string(data[0:4]) == "RIFF" && string(data[8:12]) == "AVI " {
+		return hasAtLeastOne(data, []byte("LIST"), []byte("movi"))
+	}
+	if data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 && (data[3] == 0xba || data[3] == 0xb3) {
+		return bytes.Count(data, []byte{0x00, 0x00, 0x01}) >= 2
+	}
+	if len(data) > 376 && data[0] == 0x47 && data[188] == 0x47 {
 		return true
 	}
-	return data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 && (data[3] == 0xba || data[3] == 0xb3)
+	return false
 }
 
 func isAudioMedia(data []byte) bool {
-	if len(data) < 4 {
+	if len(data) < 8 {
 		return false
 	}
-	if string(data[0:3]) == "ID3" || string(data[0:4]) == "fLaC" || string(data[0:5]) == "#!AMR" || string(data[0:4]) == "OggS" {
+	if string(data[0:3]) == "ID3" && len(data) > 10 {
 		return true
 	}
-	if string(data[0:4]) == "RIFF" && len(data) >= 12 && string(data[8:12]) == "WAVE" {
+	if string(data[0:4]) == "fLaC" && len(data) > 42 {
 		return true
 	}
-	if ftypBrand(data) != "" {
+	if string(data[0:5]) == "#!AMR" && len(data) > 10 {
 		return true
 	}
-	return len(data) > 1 && data[0] == 0xff && (data[1]&0xe0) == 0xe0
+	if string(data[0:4]) == "OggS" && len(data) > 64 && data[4] == 0 {
+		return true
+	}
+	if string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
+		return len(data) > 44 && hasAtLeastOne(data, []byte("fmt "), []byte("data"))
+	}
+	if brand := ftypBrand(data); brand != "" {
+		switch brand {
+		case "M4A ", "M4B ", "mp42", "isom":
+			return hasBox(data, "moov") || hasBox(data, "mdat")
+		}
+	}
+	return len(data) > 64 && data[0] == 0xff && (data[1]&0xe0) == 0xe0
 }
 
 func ftypBrand(data []byte) string {
@@ -489,13 +550,50 @@ func ftypBrand(data []byte) string {
 	return ""
 }
 
+func hasBox(data []byte, name string) bool {
+	for offset := 0; offset+8 <= len(data) && offset < 16<<20; {
+		size := int(binary.BigEndian.Uint32(data[offset : offset+4]))
+		boxType := string(data[offset+4 : offset+8])
+		header := 8
+		if size == 1 {
+			if offset+16 > len(data) {
+				return false
+			}
+			large := binary.BigEndian.Uint64(data[offset+8 : offset+16])
+			if large > uint64(len(data)-offset) {
+				return false
+			}
+			size = int(large)
+			header = 16
+		} else if size == 0 {
+			size = len(data) - offset
+		}
+		if size < header || size > len(data)-offset {
+			return false
+		}
+		if boxType == name {
+			return true
+		}
+		offset += size
+	}
+	return false
+}
+
+func hasAtLeastOne(data []byte, needles ...[]byte) bool {
+	for _, needle := range needles {
+		if bytes.Contains(data, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func minInt(a, b int) int {
 	if a < b {
 		return a
 	}
 	return b
 }
-
 func sourceURLReachable(raw, kind string) bool {
 	if strings.HasPrefix(raw, "data:") {
 		if index := strings.Index(raw, ";base64,"); index >= 0 {
@@ -529,6 +627,12 @@ func sourceURLReachable(raw, kind string) bool {
 	return false
 }
 
+func probeReadLimit(kind string) int64 {
+	if kind == "image" {
+		return 16 << 20
+	}
+	return 1 << 20
+}
 func probeURLWithIP(target *url.URL, ip net.IP, port, kind string) bool {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{
@@ -550,7 +654,8 @@ func probeURLWithIP(target *url.URL, ip net.IP, port, kind string) bool {
 	if err != nil {
 		return false
 	}
-	request.Header.Set("Range", "bytes=0-65535")
+	limit := probeReadLimit(kind)
+	request.Header.Set("Range", fmt.Sprintf("bytes=0-%d", limit-1))
 	response, err := client.Do(request)
 	if err != nil {
 		return false
@@ -559,7 +664,7 @@ func probeURLWithIP(target *url.URL, ip net.IP, port, kind string) bool {
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return false
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 65536))
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit))
 	if err != nil {
 		return false
 	}

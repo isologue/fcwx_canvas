@@ -91,9 +91,11 @@ func TestValidMediaBytes(t *testing.T) {
 	if !validMediaBytes(pngData, "image", "image/png") {
 		t.Fatal("valid PNG not recognized")
 	}
-	mp4 := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}
-	if !validMediaBytes(mp4, "video", "video/mp4") {
-		t.Fatal("valid MP4 header not recognized")
+	if validMediaBytes([]byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, "video", "video/mp4") {
+		t.Fatal("header-only MP4 must not be playable")
+	}
+	if !validMediaBytes(makeMP4(), "video", "video/mp4") {
+		t.Fatal("MP4 with media boxes not recognized")
 	}
 }
 
@@ -104,5 +106,48 @@ func TestTaskRetryRequestUsesImagePollPath(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"model":"gpt-image-2"`) || !strings.Contains(string(body), `"task_id":"task-1"`) {
 		t.Fatalf("retry body = %s", body)
+	}
+}
+
+func makeMP4() []byte {
+	box := func(name string, payload []byte) []byte {
+		size := 8 + len(payload)
+		out := []byte{byte(size >> 24), byte(size >> 16), byte(size >> 8), byte(size)}
+		out = append(out, []byte(name)...)
+		return append(out, payload...)
+	}
+	data := box("ftyp", []byte("isom\x00\x00\x00\x00"))
+	data = append(data, box("mdat", make([]byte, 32))...)
+	return append(data, box("moov", make([]byte, 16))...)
+}
+
+func TestGeminiResultsExtraction(t *testing.T) {
+	imagePayload := map[string]any{
+		"done": true,
+		"response": map[string]any{
+			"candidates": []any{map[string]any{
+				"content": map[string]any{
+					"parts": []any{map[string]any{
+						"inlineData": map[string]any{"mimeType": "image/png", "data": strings.TrimPrefix(validPNGDataURL(t), "data:image/png;base64,")},
+					}},
+				},
+			}},
+		},
+	}
+	urls := findResultURLs(imagePayload)
+	if len(urls) != 1 || !sourceURLReachable(urls[0], "image") {
+		t.Fatalf("Gemini inline image not recognized: %v", urls)
+	}
+	videoPayload := map[string]any{
+		"done": true,
+		"response": map[string]any{
+			"generateVideoResponse": map[string]any{
+				"generatedSamples": []any{map[string]any{"video": map[string]any{"uri": "https://generativelanguage.googleapis.com/v1beta/files/abc"}}},
+			},
+		},
+	}
+	urls = findResultURLs(videoPayload)
+	if len(urls) != 1 || !isGeminiResultURL(urls[0]) {
+		t.Fatalf("Gemini video uri not recognized: %v", urls)
 	}
 }
