@@ -2175,12 +2175,6 @@ export default function QuickCreatePage() {
                                 <span className="mx-0.5 h-4 w-px bg-line" />
                                 {isImageMode ? (
                                     <>
-                                        <span className="contents max-[1365px]:hidden">
-                                            {isMidjourneyImage ? null : (
-                                                <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
-                                            )}
-                                            {isMidjourneyImage ? null : <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />}
-                                        </span>
                                         <ModelSourcePicker
                                             config={effectiveConfig}
                                             value={effectiveConfig.imageModel || ""}
@@ -2193,6 +2187,12 @@ export default function QuickCreatePage() {
                                             channelMode={channelMode.image}
                                             onChannelModeChange={(next) => setChannelMode((prev) => ({ ...prev, image: next }))}
                                         />
+                                        <span className="contents max-[1365px]:hidden">
+                                            {isMidjourneyImage ? null : (
+                                                <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => updateConfig("resolution", value)} hint={RESOLUTION_HINT} />
+                                            )}
+                                            {isMidjourneyImage ? null : <AspectPill options={imageAspectOptions} value={size} onChange={(value) => updateConfig("size", value)} />}
+                                        </span>
                                         <span className="contents max-[1365px]:hidden">
                                             {isMidjourneyImage ? null : (
                                                 <SliderPill ariaLabel="质量" options={QUALITY_OPTIONS} value={quality} onChange={(value) => updateConfig("quality", value)} hint={QUALITY_HINT} />
