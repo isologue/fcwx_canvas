@@ -8,7 +8,7 @@ import { resolveGenerationModels } from "@/hooks/use-user-model-picker";
 import { createImageGenerationTask, pollImageGenerationTask, requestImageQuestion, type ImageGenerationTask } from "@/services/api/image";
 import { fetchCanvasProject, flushCanvasProjectSaves, queueCanvasProjectSave } from "@/services/api/canvas-projects";
 import { buildAiErrorRequestParams, buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
-import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
+import { requestAudioGenerationWithCharge, storeGeneratedAudio } from "@/services/api/audio";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationTask } from "@/services/api/video";
 import { defaultConfig, modelOptionName, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
@@ -377,6 +377,8 @@ function InfiniteCanvasPage() {
     const canvasTaskTimersRef = useRef(new Map<string, number>());
     const activeCanvasTaskIdsRef = useRef(new Set<string>());
     const canvasTaskWaitersRef = useRef(new Map<string, CanvasTaskWaiter>());
+    // 连续查询任务失败的上限：超过后按任务失败处理并退点，避免无限重试一直占着扣点。
+    const canvasPollErrorsRef = useRef(new Map<string, number>());
     const resumedCanvasTaskIdsRef = useRef(new Set<string>());
     const pollCanvasTaskRef = useRef<(nodeId: string, manual?: boolean) => Promise<void>>(async () => undefined);
 
@@ -502,10 +504,18 @@ function InfiniteCanvasPage() {
                                   },
                                   { signal: controller?.signal, deferChargeSettlement: true },
                               );
+                    canvasPollErrorsRef.current.delete(nodeId);
                 } catch (pollError) {
                     if (isGenerationCanceled(pollError)) {
+                        canvasPollErrorsRef.current.delete(nodeId);
                         markCanvasTaskCanceled(nodeId, task.id);
                         return;
+                    }
+                    const pollErrors = (canvasPollErrorsRef.current.get(nodeId) || 0) + 1;
+                    canvasPollErrorsRef.current.set(nodeId, pollErrors);
+                    if (pollErrors >= 20) {
+                        canvasPollErrorsRef.current.delete(nodeId);
+                        throw new Error(`任务状态连续查询失败 ${pollErrors} 次，已停止并退回点数：${pollError instanceof Error ? pollError.message : "网络错误"}`);
                     }
                     const now = Date.now();
                     setNodes((prev) =>
@@ -692,6 +702,7 @@ function InfiniteCanvasPage() {
                 finishCanvasTask(nodeId, undefined, error);
                 if (manual) message.error(errorDetails);
             } finally {
+                canvasPollErrorsRef.current.delete(nodeId);
                 activeCanvasTaskIdsRef.current.delete(nodeId);
             }
         },
@@ -807,11 +818,11 @@ function InfiniteCanvasPage() {
     );
 
     const stopGenerationByRunningId = useCallback((runningId: string) => {
-        // 用户主动停止：按规则不退点，把在途扣点标记为已消费，避免页面离开时被误退。
-        consumePendingGenerationCharges("用户停止画布生成");
         const affectedNodeIds = new Set<string>();
-        generationRequestsRef.current.forEach((request) => {
-            if (request.runningNodeId !== runningId) return;
+        const affectedRequests = [...generationRequestsRef.current.values()].filter((request) => request.runningNodeId === runningId);
+        // 只消费本次停止涉及的请求，别把别的画布/节点的在途扣点也一起结算掉。
+        consumePendingGenerationCharges("用户停止画布生成", affectedRequests.map((request) => request.controller.signal));
+        affectedRequests.forEach((request) => {
             request.controller.abort();
             generationRequestsRef.current.delete(request.targetNodeId);
             clearCanvasTaskTimer(request.targetNodeId);
@@ -3333,7 +3344,15 @@ function InfiniteCanvasPage() {
                     if (!isEmptyAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
                     try {
-                        const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, effectivePrompt, { signal: controller.signal }), generationConfig.audioFormat, effectivePrompt.slice(0, 80));
+                        const audioOutcome = await requestAudioGenerationWithCharge(generationConfig, effectivePrompt, { signal: controller.signal });
+                        let audio: UploadedFile;
+                        try {
+                            audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, effectivePrompt.slice(0, 80));
+                        } catch (error) {
+                            void settleGenerationCharge(audioOutcome.chargeRequestId, "failed", error instanceof Error ? error.message : "音频本地转存失败");
+                            throw error;
+                        }
+                        void settleGenerationCharge(audioOutcome.chargeRequestId, "success");
                         setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
                     } finally {
                         finishGenerationRequest(audioId, controller);
@@ -3541,7 +3560,15 @@ function InfiniteCanvasPage() {
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {
-                    const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, prompt, { signal: controller.signal }), generationConfig.audioFormat, prompt.slice(0, 80));
+                    const audioOutcome = await requestAudioGenerationWithCharge(generationConfig, prompt, { signal: controller.signal });
+                    let audio: UploadedFile;
+                    try {
+                        audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, prompt.slice(0, 80));
+                    } catch (error) {
+                        void settleGenerationCharge(audioOutcome.chargeRequestId, "failed", error instanceof Error ? error.message : "音频本地转存失败");
+                        throw error;
+                    }
+                    void settleGenerationCharge(audioOutcome.chargeRequestId, "success");
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(generationConfig) } } : item)));
                     return;
                 }

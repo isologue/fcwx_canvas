@@ -20,7 +20,11 @@ function aiHeaders(config: AiConfig) {
     };
 }
 
-export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob | string> {
+/**
+ * 画布等调用方需要「本地转存成功后再结算」时用这个版本：
+ * 成功返回音频和 chargeRequestId，由调用方在落盘成功后 settle success；落盘失败则 settle failed 退点。
+ */
+export async function requestAudioGenerationWithCharge(config: AiConfig, prompt: string, options?: RequestOptions): Promise<{ result: Blob | string; chargeRequestId: string }> {
     const startedAt = Date.now();
     const requestConfig = resolveModelRequestConfig(config, config.model || config.audioModel);
     const model = requestConfig.model.trim();
@@ -42,7 +46,6 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
             { headers: aiHeaders(requestConfig), responseType: "blob", signal: options?.signal },
         );
         const result = await audioResponseResult(response.data, format);
-        void settleGenerationCharge(chargeRequestIdOf(response), "success");
         void reportAiCall({
             kind: "audio",
             model: modelOptionName(selectedModel),
@@ -53,7 +56,7 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
             requestParams: { model, voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: Number(normalizeAudioSpeedValue(config.audioSpeed)), promptLength: prompt.length },
             responseResult: typeof result === "string" ? (/^https?:\/\//i.test(result) ? { url: result } : { data: "base64" }) : { bytes: result.size, mimeType: result.type },
         });
-        return result;
+        return { result, chargeRequestId: chargeRequestIdOf(response) };
     } catch (error) {
         const messageText = readAxiosError(error, "audio generation failed");
         void reportAiCall({
@@ -63,7 +66,7 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
             reason: `audio generation: ${modelOptionName(selectedModel)}`,
             durationSeconds: generationDurationSeconds(startedAt),
             upstreamDurationSeconds: generationDurationSeconds(startedAt),
-            requestParams: { model, voice: normalizeAudioVoiceValue(config.audioVoice), format, promptLength: prompt.length },
+            requestParams: { model, voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: Number(normalizeAudioSpeedValue(config.audioSpeed)), promptLength: prompt.length },
             errorMessage: messageText,
         });
         void settleGenerationCharge(chargeRequestIdOf(error), "failed", messageText);
@@ -71,6 +74,11 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
     }
 }
 
+export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob | string> {
+    const outcome = await requestAudioGenerationWithCharge(config, prompt, options);
+    void settleGenerationCharge(outcome.chargeRequestId, "success");
+    return outcome.result;
+}
 async function audioPluginResult(result: unknown, format: string): Promise<Blob | string> {
     if (result instanceof Blob) return audioResponseResult(result, format);
     const source = audioResultSource(result);

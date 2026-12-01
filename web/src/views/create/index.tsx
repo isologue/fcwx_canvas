@@ -984,8 +984,10 @@ export default function QuickCreatePage() {
 
     /** 取消单条图片生成（主动取消不退款）。 */
     const cancelImageItem = (logId: string, itemId: string) => {
-        consumePendingGenerationCharges("用户取消生成");
-        cancelItems([`${logId}:${itemId}`]);
+        const key = `${logId}:${itemId}`;
+        const signal = itemAbortsRef.current.get(key)?.signal;
+        if (signal) consumePendingGenerationCharges("用户取消生成", signal);
+        cancelItems([key]);
     };
 
     // 刷新/重进页面时，把记录里没跑完的图片任务续上轮询（否则记录会一直停在「生成中」）。
@@ -1572,8 +1574,10 @@ export default function QuickCreatePage() {
 
     /** 取消单条视频/文件/音频任务（主动取消不退款）。 */
     const cancelMediaItem = (id: string) => {
-        consumePendingGenerationCharges("用户取消生成");
-        cancelItems([`media:${id}`]);
+        const key = `media:${id}`;
+        const signal = itemAbortsRef.current.get(key)?.signal;
+        if (signal) consumePendingGenerationCharges("用户取消生成", signal);
+        cancelItems([key]);
     };
 
     /** 刷新单条视频/文件任务状态（续一次轮询）。 */
@@ -1592,8 +1596,9 @@ export default function QuickCreatePage() {
     };
     const stop = () => {
         explicitStopRef.current = true;
-        // 主动停止不退款；把在途扣点标记为已消费，避免页面离开时被当成「未送达」退回。
-        consumePendingGenerationCharges("用户取消生成");
+        // 主动停止不退款；只把当前会话在途的扣点标记为已消费。
+        const signals = [abortRef.current?.signal, ...Array.from(itemAbortsRef.current.values(), (controller) => controller.signal)].filter((signal): signal is AbortSignal => Boolean(signal));
+        consumePendingGenerationCharges("用户取消生成", signals);
         abortRef.current?.abort();
         abortRef.current = null;
         itemAbortsRef.current.forEach((controller) => controller.abort());

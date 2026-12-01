@@ -13,7 +13,7 @@ import { nanoid } from "nanoid";
  * 「这些请求没送达」，服务端核对还在「待送达」状态的扣点后退款。
  * 正常收到响应的会立即从待送达集合里移除，不会误退。
  */
-const pending = new Set<string>();
+const pending = new Map<string, AbortSignal | undefined>();
 let installed = false;
 
 export function installAiRequestGuard() {
@@ -26,7 +26,7 @@ export function installAiRequestGuard() {
         // 只跟踪走代理的 POST（创建生成任务）；轮询是 GET，不扣点也不用跟踪。
         if (method !== "post" || !url.includes("/ai-proxy")) return config;
         const requestId = nanoid();
-        pending.add(requestId);
+        pending.set(requestId, config.signal as AbortSignal | undefined);
         config.headers.set("X-Canvas-Request-Id", requestId);
         (config as { __canvasRequestId?: string }).__canvasRequestId = requestId;
         return config;
@@ -66,7 +66,7 @@ export function installAiRequestGuard() {
      * 请求已经发给上游了，只是我们不知道结果，不能假设用户没消耗。
      */
     const flush = () => {
-        for (const requestId of pending) {
+        for (const requestId of pending.keys()) {
             try {
                 navigator.sendBeacon("/go-api/generation/settle", new Blob([JSON.stringify({ requestId, outcome: "success", reason: "页面离开，按已消费处理" })], { type: "application/json" }));
             } catch {
@@ -103,9 +103,18 @@ export async function settleGenerationCharge(requestId: string, outcome: "succes
     }
 }
 
-/** 用户主动停止生成：把还在途的扣点标记为已消费（按规则取消不退点），避免页面离开时被误退。 */
-export function consumePendingGenerationCharges(reason = "用户取消生成"): void {
-    const ids = [...pending];
-    pending.clear();
+/**
+ * 用户主动停止生成：把指定请求的扣点标记为已消费（按规则取消不退点）。
+ * 传 signals 时只处理这些请求对应的在途创建请求，避免 A 画布停止时把 B 的扣点也一起消费。
+ * 不传 signals 时保持旧行为（处理全部在途请求）。
+ */
+export function consumePendingGenerationCharges(reason = "用户取消生成", signals?: AbortSignal | AbortSignal[]): void {
+    const scope = signals ? new Set(Array.isArray(signals) ? signals : [signals]) : null;
+    const ids = [...pending.keys()].filter((requestId) => {
+        if (!scope) return true;
+        const signal = pending.get(requestId);
+        return Boolean(signal && scope.has(signal));
+    });
+    for (const requestId of ids) pending.delete(requestId);
     for (const requestId of ids) void settleGenerationCharge(requestId, "success", reason);
 }
