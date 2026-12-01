@@ -590,25 +590,19 @@ function InfiniteCanvasPage() {
 
                 if (task.kind === "image") {
                     if (!("images" in state) || !state.images[0]) throw new Error("图片任务完成，但没有返回图片");
-                    let uploaded: UploadedImage;
-                    try {
-                        uploaded = await uploadImage(state.images[0].dataUrl, { title: (node.metadata?.prompt || node.title).slice(0, 80), source: "generated", metadata: { projectId, nodeId } });
-                    } catch (error) {
-                        void settleGenerationCharge(task.chargeRequestId || "", "failed", error instanceof Error ? error.message : "图片本地处理失败");
-                        chargeSettled = true;
-                        throw Object.assign(error instanceof Error ? error : new Error("图片本地处理失败"), {
-                            requestParams: task.requestParams,
-                            resultReceivedAt,
-                            responseResult: {
-                                upstreamResponse: task.createResponse === undefined ? state.responseResult : { createResponse: task.createResponse, finalResponse: state.responseResult },
-                                localError: buildAiErrorResponseResult(error),
-                            },
-                        });
-                    }
+                    const rawImage = state.images[0];
+                    const localImage: UploadedImage = {
+                        url: rawImage.dataUrl,
+                        storageKey: "",
+                        width: node.width,
+                        height: node.height,
+                        bytes: 0,
+                        mimeType: "image/png",
+                    };
                     void settleGenerationCharge(task.chargeRequestId || "", "success");
                     chargeSettled = true;
                     const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
-                    const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
+                    const size = fitNodeSize(localImage.width, localImage.height, node.width, node.height);
                     setNodes((prev) =>
                         prev.map((item) =>
                             item.id === nodeId
@@ -616,16 +610,16 @@ function InfiniteCanvasPage() {
                                       ...item,
                                       width: size.width,
                                       height: size.height,
-                                      metadata: { ...item.metadata, ...imageMetadata(uploaded), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
+                                      metadata: { ...item.metadata, ...imageMetadata(localImage), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
                                   }
                                 : item,
                         ),
                     );
-                    reportCanvasImageLog(generationConfig, node.metadata?.prompt || "", uploaded, task.referenceImageCount ?? node.metadata?.references?.length ?? 0, Boolean(task.hasMask), task.createdAt, {
-                        requestParams: task.requestParams,
-                        responseResult: task.createResponse === undefined ? state.responseResult : { createResponse: task.createResponse, finalResponse: state.responseResult },
-                    }, resultReceivedAt, Date.now());
-                    finishCanvasTask(nodeId, uploaded);
+                    finishCanvasTask(nodeId, localImage);
+                    // 方案 B：先展示，后台转存；失败只提示，不阻塞结果。
+                    void uploadImage(rawImage.dataUrl, { title: (node.metadata?.prompt || node.title).slice(0, 80), source: "generated", metadata: { projectId, nodeId } })
+                        .then((stored) => setNodes((prev) => prev.map((item) => item.id === nodeId ? { ...item, metadata: { ...item.metadata, content: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, naturalWidth: stored.width, naturalHeight: stored.height, bytes: stored.bytes, mimeType: stored.mimeType } } : item)))
+                        .catch(() => message.warning("图片已生成，但转存失败，刷新后可能丢失"));
                     return;
                 }
 
@@ -738,17 +732,15 @@ function InfiniteCanvasPage() {
                     const resultReceivedAt = Date.now();
                     const image = start.images[0];
                     if (!image) throw new Error("图片接口没有返回图片");
-                    let uploaded: UploadedImage;
-                    try {
-                        uploaded = await uploadImage(image.dataUrl, { title: params.prompt.slice(0, 80), source: "generated", metadata: { projectId, nodeId: params.targetNodeId, originNodeId: params.originNodeId } });
-                    } catch (error) {
-                        void settleGenerationCharge(start.chargeRequestId || "", "failed", error instanceof Error ? error.message : "图片本地处理失败");
-                        throw Object.assign(error instanceof Error ? error : new Error("图片本地处理失败"), {
-                            requestParams: start.requestParams,
-                            resultReceivedAt,
-                            responseResult: { upstreamResponse: start.responseResult, localError: buildAiErrorResponseResult(error) },
-                        });
-                    }
+                    const defaultImageSize = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+                    const localImage: UploadedImage = {
+                        url: image.dataUrl,
+                        storageKey: "",
+                        width: defaultImageSize.width,
+                        height: defaultImageSize.height,
+                        bytes: 0,
+                        mimeType: "image/png",
+                    };
                     void settleGenerationCharge(start.chargeRequestId || "", "success");
                     const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
                     setNodes((prev) =>
@@ -758,11 +750,17 @@ function InfiniteCanvasPage() {
                                 : item,
                         ),
                     );
-                    reportCanvasImageLog(params.config, params.prompt, uploaded, params.references?.length || 0, Boolean(params.mask), createdAt, {
-                        requestParams: start.requestParams,
-                        responseResult: start.responseResult,
-                    }, resultReceivedAt, Date.now());
-                    return uploaded;
+                    // 方案 B：先展示，后台转存；失败只提示，不阻塞结果。
+                    void uploadImage(image.dataUrl, { title: params.prompt.slice(0, 80), source: "generated", metadata: { projectId, nodeId: params.targetNodeId, originNodeId: params.originNodeId } })
+                        .then((stored) => {
+                            setNodes((prev) => prev.map((item) => item.id === params.targetNodeId ? { ...item, metadata: { ...item.metadata, content: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, naturalWidth: stored.width, naturalHeight: stored.height, bytes: stored.bytes, mimeType: stored.mimeType } } : item));
+                            reportCanvasImageLog(params.config, params.prompt, stored, params.references?.length || 0, Boolean(params.mask), createdAt, { requestParams: start.requestParams, responseResult: start.responseResult }, resultReceivedAt, Date.now());
+                        })
+                        .catch((storageError: unknown) => {
+                            reportCanvasImageLog(params.config, params.prompt, localImage, params.references?.length || 0, Boolean(params.mask), createdAt, { requestParams: start.requestParams, responseResult: { upstreamResponse: start.responseResult, localError: buildAiErrorResponseResult(storageError) } }, resultReceivedAt, Date.now());
+                            message.warning("图片已生成，但转存失败，刷新后可能丢失");
+                        });
+                    return localImage;
                 }
                 const task: CanvasGenerationTaskMetadata = { ...start.task, kind: "image", createdAt, phase: "waiting", referenceImageCount: params.references?.length || 0, hasMask: Boolean(params.mask) };
                 resumedCanvasTaskIdsRef.current.add(params.targetNodeId);
