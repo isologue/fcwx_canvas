@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
  * 之所以要走中转而不是浏览器直连 Go，是因为会话 Cookie 挂在 Next 这一侧，
  * 由服务端转发可以保证 Go 能读到登录态，同时浏览器永远拿不到真实密钥。
  */
-const GO_ORIGIN = process.env.GO_API_ORIGIN?.trim() || "http://server:8080";
+const GO_ORIGIN = process.env.GO_API_ORIGIN?.trim() || "http://server:8380";
 
 export async function GET(request: NextRequest) {
     return forward(request);

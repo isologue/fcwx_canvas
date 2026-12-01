@@ -24,7 +24,7 @@ http://localhost:3003
 容器说明：
 
 - `postgres`：数据库，数据在 `infinite-canvas-postgres-data` 卷
-- `server`：Go API（内部 8080），负责登录、渠道密钥、扣点与生成代理
+- `server`：Go API（内部 8380），负责登录、渠道密钥、扣点与生成代理
 - `app`：Next 前端，把 `/go-api/*` 与 `/api/ai-proxy` 转发到 `server`
 
 `ENCRYPTION_KEY` 用于加密渠道密钥和用户中转站令牌，**设置后不要更换**；生产部署应在 `.env` 中使用强随机值。

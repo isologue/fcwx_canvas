@@ -4,9 +4,12 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- 部署配置整理：
+- Go 服务端端口从 8080 改为 8380：
+  - 避免 8080 常被其它服务占用；`server` 容器内部与宿主机映射都改为 8380。
+  - 同步修改默认 `PORT`、`server/Dockerfile` EXPOSE、两个 compose 的 healthcheck/`GO_API_ORIGIN`、Next 的 `/api/ai-proxy` 与提示词资源代理默认地址、`.env.example` 和 Docker 文档。
+  - 已实测：`http://127.0.0.1:8380/api/health` 正常、旧 8080 已关闭、通过 3003 访问钱包/接口正常。- 部署配置整理：
   - `.env.example` 按当前架构重写：移除已废弃的 `LOCKED_CHANNEL_BASE_URL(S)` 和未使用的 `NEXT_PUBLIC_DOC_URL`；补充 `ENCRYPTION_KEY`、`POSTGRES_PASSWORD`、`CORS_ORIGINS`、`GO_API_ORIGIN`、`PUBLIC_DIR`，并注明中转站地址/BYOK 配置在后台「高级设置 → 中转站」。
-  - `docker-compose.yml` 补上 Go 服务端和 Postgres 的完整拓扑（之前只有旧版单 app 镜像），端口改为 3003，`GO_API_ORIGIN` 指向 `server:8080`，`ENCRYPTION_KEY` 改为必填。
+  - `docker-compose.yml` 补上 Go 服务端和 Postgres 的完整拓扑（之前只有旧版单 app 镜像），端口改为 3003，`GO_API_ORIGIN` 指向 `server:8380`，`ENCRYPTION_KEY` 改为必填。
   - 本地 `.env` 显式补上当前实际使用的 `ENCRYPTION_KEY`（与 local compose 默认一致），避免换 compose 后旧密钥密文无法解密；`.env` 仍被 gitignore，没有提交。
   - README、快速开始、Docker 部署文档同步更新为「Postgres + Go server + Next」三容器，端口 3003；Render 文档和 `render.yaml` 标注为旧版单服务配置，当前请优先用 Docker Compose。
   - 两个 compose 文件的 `postgres` / `server` / `app` 都补充了 `json-file` 日志轮转：`max-size: 10m`、`max-file: 5`，避免容器日志无限增长。
@@ -319,7 +322,7 @@ description: 当前版本已实现但仍需人工验证的变更项
   - 模型下拉能正确列出各渠道模型；切换渠道后请求打到对应 baseUrl。
   - 管理员与非管理员行为一致（都拿不到密钥）；普通用户访问不属于自身渠道的地址应被 403 拒绝。
   - 本地转发代理（`proxyEnabled`）开启时，托管渠道仍走本站 `/api/ai-proxy`，不会绕过密钥注入。
-- Go 后端骨架（`server/`）：新增 Go + Gin + GORM 服务，独立运行在 8080 端口。需验证：
+- Go 后端骨架（`server/`）：新增 Go + Gin + GORM 服务，独立运行在 8380 端口。需验证：
   - 认证：用现有数据库里的账号（例如 `admin` / `admin2026`）能直接登录，无需重置密码；错误密码被拒绝。Go 与 Next 签发的会话 cookie 双向通用，两个后端可共存。
   - 画布：`/api/user/projects` 的列表、读取、保存、删除在 Go 侧正常工作，且与 Next 读到同一份数据（含节点、连线、viewport）。
   - 渠道与模型：首次启动自动把旧 `shared_configs.global` 里的 9 个渠道、17 个模型迁移到新的 `channels`、`channel_models` 表，API Key 以 AES-256-GCM 加密存储，数据库中不再出现明文；`/api/models` 与 `/api/admin/channels` 均不下发密钥，只返回 `hasApiKey` 布尔。

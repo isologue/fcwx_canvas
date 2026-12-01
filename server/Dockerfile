@@ -24,6 +24,6 @@ COPY --from=build /out/server /app/server
 
 ENV TZ=Asia/Shanghai
 USER appuser
-EXPOSE 8080
+EXPOSE 8380
 
 ENTRYPOINT ["/app/server"]

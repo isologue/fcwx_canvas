@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [优化] Go 服务端端口从 8080 改为 8380，避免端口冲突。
+
 + [优化] Docker Compose 增加容器日志轮转（10MB × 5）。
 
 + [修复] 同步 .env.example 与 Docker Compose 到当前三容器架构，清理废弃环境变量。

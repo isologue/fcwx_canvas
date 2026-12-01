@@ -43,7 +43,7 @@ export default function nextConfig(phase: string): NextConfig {
      */
     experimental: { proxyTimeout: 300000 },
     async rewrites() {
-            const origin = process.env.GO_API_ORIGIN?.trim() || "http://server:8080";
+            const origin = process.env.GO_API_ORIGIN?.trim() || "http://server:8380";
             return [{ source: "/go-api/:path*", destination: `${origin.replace(/\/+$/, "")}/api/:path*` }];
         },
         env: {

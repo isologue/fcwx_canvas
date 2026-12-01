@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
  * 保留这个路径而不是让前端直接用 /go-api/...，是为了让提示词数据里的
  * coverUrl 与站点同源、与具体后端实现无关，以后换实现也不用改数据。
  */
-const GO_ORIGIN = process.env.GO_API_ORIGIN?.trim() || "http://server:8080";
+const GO_ORIGIN = process.env.GO_API_ORIGIN?.trim() || "http://server:8380";
 
 export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
     const { id } = await context.params;

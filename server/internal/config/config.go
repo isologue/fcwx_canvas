@@ -28,7 +28,7 @@ type Config struct {
 
 func Load() Config {
 	config := Config{
-		Port:             env("PORT", "8080"),
+		Port:             env("PORT", "8380"),
 		DatabaseURL:      env("DATABASE_URL", defaultDatabaseURL()),
 		JWTSecret:        env("JWT_SECRET", "infinite-canvas-dev-secret"),
 		JWTExpireHour:    envInt("JWT_EXPIRE_HOURS", 168),

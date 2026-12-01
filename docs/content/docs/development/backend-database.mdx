@@ -81,7 +81,7 @@ Authorization: Bearer __CANVAS_MANAGED_KEY__
 
 ### 2.3 渠道维护
 
-渠道、密钥与模型在管理后台 `/admin/channels` 维护，前端通过 Next 的 `/go-api/*` 转发到 Go 的 `/api/*`（`next.config.ts` 的 `rewrites`，目标来自 `GO_API_ORIGIN`，compose 里默认 `http://server:8080`）。
+渠道、密钥与模型在管理后台 `/admin/channels` 维护，前端通过 Next 的 `/go-api/*` 转发到 Go 的 `/api/*`（`next.config.ts` 的 `rewrites`，目标来自 `GO_API_ORIGIN`，compose 里默认 `http://server:8380`）。
 
 页面结构是「渠道 → 可添加多把密钥 → 每把密钥下的模型」：渠道只维护名称与 Base URL；密钥维护密钥、协议与图片/参考图格式；模型挂在密钥下，可以在多把密钥里同时存在。
 
