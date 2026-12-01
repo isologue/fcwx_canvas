@@ -143,17 +143,17 @@ func (s *CreditService) Charge(userID, credentialID, modelName string, cost int6
 	return result, nil
 }
 
-// ChargeRequestExists 判断某个 requestId 是否已经产生过消费流水（用于 success 结算的幂等返回）。
-func (s *CreditService) ChargeRequestExists(userID, requestID string) (bool, error) {
+// MarkChargeSettledSuccess 把一次消费永久标记为「成功结算」。
+// 成功标记后，同一 requestId 再提交 failed 也不会退款，避免成功生成后主动套现。
+func (s *CreditService) MarkChargeSettledSuccess(userID, requestID string) (bool, error) {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
 		return false, nil
 	}
-	var count int64
-	err := s.db.Model(&model.CreditTransaction{}).
+	res := s.db.Model(&model.CreditTransaction{}).
 		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
-		Count(&count).Error
-	return count > 0, err
+		Update("settled_success", true)
+	return res.RowsAffected > 0, res.Error
 }
 
 // RefundByRequestID 按 requestId 幂等退款；返回 (找到消费流水, 本次是否退款, error)。
@@ -179,7 +179,7 @@ func (s *CreditService) RefundByRequestID(userID, requestID, reason string) (boo
 			return nil
 		}
 		res := tx.Model(&model.CreditTransaction{}).
-			Where("id = ? AND refunded = ?", charge.ID, false).
+			Where("id = ? AND refunded = ? AND settled_success = ?", charge.ID, false, false).
 			Update("refunded", true)
 		if res.Error != nil {
 			return res.Error

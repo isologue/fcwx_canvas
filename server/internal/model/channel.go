@@ -86,9 +86,11 @@ type CreditTransaction struct {
 	OperatorUserID *string `gorm:"column:operator_user_id;type:text" json:"operatorUserId"`
 	ModelID        *string `gorm:"column:model_id;type:text" json:"modelId"`
 	// RequestID 关联一次生成创建请求，任务失败结算时据此幂等退款。
-	RequestID *string   `gorm:"column:request_id;type:text;index:idx_credit_transactions_request_id" json:"requestId,omitempty"`
-	Refunded  bool      `gorm:"column:refunded;type:boolean;not null;default:false" json:"refunded"`
-	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	RequestID *string `gorm:"column:request_id;type:text;index:idx_credit_transactions_request_id" json:"requestId,omitempty"`
+	Refunded  bool    `gorm:"column:refunded;type:boolean;not null;default:false" json:"refunded"`
+	// SettledSuccess 一旦为 true，同一请求不能再走失败退款；避免成功后主动报 failed 套现。
+	SettledSuccess bool      `gorm:"column:settled_success;type:boolean;not null;default:false" json:"settledSuccess"`
+	CreatedAt      time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
 }
 
 func (CreditTransaction) TableName() string { return "credit_transactions" }

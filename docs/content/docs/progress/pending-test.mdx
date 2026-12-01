@@ -9,7 +9,9 @@ description: 当前版本已实现但仍需人工验证的变更项
   - `seconds`/`duration` 与查询参数必须一致，冲突返回 400；时长限制 1–3600 秒，JSON 字符串/数字、multipart 都覆盖，扣点乘法有溢出保护。
   - 用户模型所属分组必须启用：计费查询和候选 SQL 都要求 `user_model_groups.enabled=true`，禁用分组后旧 `um` 无法继续调用。
   - 结算/退款改为数据库持久化幂等状态：`credit_transactions.request_id` + `refunded`，先条件标记再退余额；重复结算、首次退款失败后重试、服务重启后补结算都不会重复退款或丢登记。删除了进程内 pending map 依赖。
-  - 已实测：Gemini URL 模型不匹配 403、匹配可进入扣点；JSON/multipart 秒数冲突 400；禁用分组 403；上游失败后消费流水 `refunded=true` 且退款一次，重试/重启后结算仍返回 settled 且不重复退款。- 修复绕过平台点数的 P1：
+  - 已实测：Gemini URL 模型不匹配 403、匹配可进入扣点；JSON/multipart 秒数冲突 400；禁用分组 403；上游失败后消费流水 `refunded=true` 且退款一次，重试/重启后结算仍返回 settled 且不重复退款。
+  - 新增结算终态 `settled_success`：`outcome=success` 会永久标记消费流水，之后同一 requestId 再提交 failed 不会退款，堵住成功生成后主动申请退款的漏洞；退款条件更新同时要求 `refunded=false AND settled_success=false`。
+  - 已用本地 mock 上游验证：成功请求返回 200、消费流水 `settled_success=true`，随后提交 failed 返回 `refunded=false`，余额不再变化；测试点数/流水已还原。- 修复绕过平台点数的 P1：
   - 普通用户对托管渠道的写请求（POST/PUT/PATCH/DELETE）现在必须带有效 `um`；缺失返回 403「请先选择用户模型，无法计费」，用户模型停用返回 403，不再继续代理。
   - JSON 请求额外校验「密钥 + 模型名」必须在该用户模型的启用候选中，防止拿便宜用户模型调用同渠道更贵的模型；multipart 请求暂时只能校验密钥属于候选。
   - 管理员切到「渠道」模式调试仍允许无 `um` 且不扣平台点数；BYOK 路径不变（不扣平台点数）。

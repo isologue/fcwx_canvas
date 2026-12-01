@@ -260,7 +260,7 @@ func (h *ProxyHandler) Settle(c *gin.Context) {
 	}
 	requestID := strings.TrimSpace(input.RequestID)
 	if input.Outcome != "failed" {
-		exists, err := h.credits.ChargeRequestExists(session.ID, requestID)
+		exists, err := h.credits.MarkChargeSettledSuccess(session.ID, requestID)
 		if err != nil {
 			response.Fail(c, 500, "结算失败")
 			return

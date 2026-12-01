@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [修复] 成功结算后仍可用同一 requestId 报失败申请退款。
+
 + [修复] Gemini 路径模型绕过、seconds 冲突少扣、禁用分组仍可调用、结算退款依赖内存。
 
 + [修复] multipart 请求无法校验 model，可能用便宜用户模型调更贵渠道模型。
