@@ -143,6 +143,19 @@ func (s *CreditService) Charge(userID, credentialID, modelName string, cost int6
 	return result, nil
 }
 
+// ChargeRequestExists 判断某个 requestId 是否已经产生过消费流水。
+func (s *CreditService) ChargeRequestExists(userID, requestID string) (bool, error) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return false, nil
+	}
+	var count int64
+	err := s.db.Model(&model.CreditTransaction{}).
+		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
+		Count(&count).Error
+	return count > 0, err
+}
+
 // MarkChargeSettledSuccess 把一次消费永久标记为「成功结算」。
 // 成功标记后，同一 requestId 再提交 failed 也不会退款，避免成功生成后主动套现。
 func (s *CreditService) MarkChargeSettledSuccess(userID, requestID string) (bool, error) {

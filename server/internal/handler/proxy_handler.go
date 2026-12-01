@@ -272,13 +272,18 @@ func (h *ProxyHandler) Settle(c *gin.Context) {
 	if reason == "" {
 		reason = "生成任务失败，退回点数"
 	}
-	found, refunded, err := h.credits.RefundByRequestID(session.ID, requestID, reason)
+	_ = reason
+	/*
+	 * 客户端只拿到响应、并不掌握上游任务的真实终态，不能凭浏览器申报的 failed 退款：
+	 * 否则用户可以在成功生成后截住 success、改报 failed 套现。退款只由服务端确认的
+	 * 请求失败（转发失败/non-2xx）触发；异步任务失败目前需要管理员核实后退。
+	 */
+	exists, err := h.credits.ChargeRequestExists(session.ID, requestID)
 	if err != nil {
-		log.Printf("生成失败退点失败 user=%s request=%s: %v", session.ID, requestID, err)
-		response.Fail(c, 500, "退款失败")
+		response.Fail(c, 500, "结算失败")
 		return
 	}
-	response.OK(c, gin.H{"settled": found, "refunded": refunded})
+	response.OK(c, gin.H{"settled": exists, "refunded": false})
 }
 
 // forwardBYOK 用用户自己的 MOAI API Key 转发请求：
@@ -460,6 +465,9 @@ func extractModelName(raw []byte) string {
 
 // chargeBeforeGenerate 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
 func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, billableWrite bool, requestID string) (service.ChargeResult, error) {
+	if !billableWrite {
+		return service.ChargeResult{Skipped: true}, nil
+	}
 	/*
 	 * 只有「创建生成任务」的请求才扣点：轮询任务状态（GET，无 body）也走这个代理，
 	 * 之前按 um 分支直接扣了，导致生成一张图会被扣两次。
@@ -602,38 +610,43 @@ func extractSecondsField(raw []byte) (int64, bool, error) {
 		return 0, false, nil
 	}
 	var payload struct {
-		Seconds  json.RawMessage `json:"seconds"`
-		Duration json.RawMessage `json:"duration"`
+		Seconds    json.RawMessage `json:"seconds"`
+		Duration   json.RawMessage `json:"duration"`
+		Parameters struct {
+			DurationSeconds json.RawMessage `json:"durationSeconds"`
+			Duration        json.RawMessage `json:"duration"`
+		} `json:"parameters"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 0, false, nil
 	}
-	seconds, hasSeconds := int64(0), false
-	if text := strings.TrimSpace(string(payload.Seconds)); text != "" && text != "null" {
+	values := make([]int64, 0, 4)
+	parse := func(rawValue json.RawMessage) error {
+		text := strings.TrimSpace(string(rawValue))
+		if text == "" || text == "null" {
+			return nil
+		}
 		parsed, err := parseQuerySeconds(strings.Trim(text, `"`))
 		if err != nil {
+			return err
+		}
+		values = append(values, parsed)
+		return nil
+	}
+	for _, rawValue := range []json.RawMessage{payload.Seconds, payload.Duration, payload.Parameters.DurationSeconds, payload.Parameters.Duration} {
+		if err := parse(rawValue); err != nil {
 			return 0, false, err
 		}
-		seconds, hasSeconds = parsed, true
 	}
-	duration, hasDuration := int64(0), false
-	if text := strings.TrimSpace(string(payload.Duration)); text != "" && text != "null" {
-		parsed, err := parseQuerySeconds(strings.Trim(text, `"`))
-		if err != nil {
-			return 0, false, err
+	if len(values) == 0 {
+		return 0, false, nil
+	}
+	for _, value := range values[1:] {
+		if value != values[0] {
+			return 0, false, errors.New("seconds、duration 与 parameters.durationSeconds 不一致")
 		}
-		duration, hasDuration = parsed, true
 	}
-	if hasSeconds && hasDuration && seconds != duration {
-		return 0, false, errors.New("seconds 与 duration 不一致")
-	}
-	if hasSeconds {
-		return seconds, true, nil
-	}
-	if hasDuration {
-		return duration, true, nil
-	}
-	return 0, false, nil
+	return values[0], true, nil
 }
 
 // extractSeconds 从请求体里取时长，供按秒计费用；取不到按 1 秒算。
@@ -642,8 +655,12 @@ func extractSeconds(raw []byte) int64 {
 		return 1
 	}
 	var payload struct {
-		Seconds  json.RawMessage `json:"seconds"`
-		Duration json.RawMessage `json:"duration"`
+		Seconds    json.RawMessage `json:"seconds"`
+		Duration   json.RawMessage `json:"duration"`
+		Parameters struct {
+			DurationSeconds json.RawMessage `json:"durationSeconds"`
+			Duration        json.RawMessage `json:"duration"`
+		} `json:"parameters"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 1
@@ -653,6 +670,12 @@ func extractSeconds(raw []byte) int64 {
 		return seconds
 	}
 	if duration := parseSecondsValue(string(payload.Duration)); duration > 0 {
+		return duration
+	}
+	if seconds := parseSecondsValue(string(payload.Parameters.DurationSeconds)); seconds > 0 {
+		return seconds
+	}
+	if duration := parseSecondsValue(string(payload.Parameters.Duration)); duration > 0 {
 		return duration
 	}
 	return 1

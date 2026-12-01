@@ -62,17 +62,11 @@ export function installAiRequestGuard() {
     );
 
     /*
-     * 刷新 / 关页面时，还没收到响应的创建请求按「已消费」处理，不退款：
-     * 请求已经发给上游了，只是我们不知道结果，不能假设用户没消耗。
+     * 刷新 / 关页面时只清掉本地在途登记，不再替客户端申报成功。
+     * 页面离开时并不知道上游任务结果；如果此时标记 settled_success，
+     * 上游随后返回失败时服务端就无法自动退款。
      */
     const flush = () => {
-        for (const requestId of pending.keys()) {
-            try {
-                navigator.sendBeacon("/go-api/generation/settle", new Blob([JSON.stringify({ requestId, outcome: "success", reason: "页面离开，按已消费处理" })], { type: "application/json" }));
-            } catch {
-                // ignore
-            }
-        }
         pending.clear();
     };
     window.addEventListener("pagehide", flush);

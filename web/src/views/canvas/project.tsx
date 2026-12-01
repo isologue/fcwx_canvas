@@ -18,6 +18,7 @@ import { storageFileUrl } from "@/services/storage-url";
 import { registerGeneratedTextResource } from "@/services/api/resources";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { isMediaSourceUsable } from "@/lib/media-source";
 import { referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -599,6 +600,13 @@ function InfiniteCanvasPage() {
                         storageFailure = error instanceof Error ? error.message : "图片本地处理失败";
                     }
                     if (!uploaded) {
+                        if (!(await isMediaSourceUsable(rawImage.dataUrl, "image"))) {
+                            if (!chargeSettled) {
+                                void settleGenerationCharge(task.chargeRequestId || "", "failed", "图片源数据不可用");
+                                chargeSettled = true;
+                            }
+                            throw new Error("图片源数据不可用");
+                        }
                         uploaded = { url: rawImage.dataUrl, storageKey: "", width: node.width, height: node.height, bytes: 0, mimeType: "image/png" };
                         message.warning("图片转存失败，已使用源地址，访问可能较慢");
                     }
@@ -639,6 +647,15 @@ function InfiniteCanvasPage() {
                     const localUrl = state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
                     if (!localUrl) {
                         const errorMessage = storageFailure || "视频接口没有返回可播放的视频";
+                        if (!chargeSettled) {
+                            void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
+                            chargeSettled = true;
+                        }
+                        await settleVideoTaskCredits(logTask, "failed", { errorMessage, result: { upstreamResponse: state.result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: (Date.now() - resultReceivedAt) / 1000 });
+                        throw new Error(errorMessage);
+                    }
+                    if (!(await isMediaSourceUsable(state.result.blob ?? state.result.url, "video"))) {
+                        const errorMessage = "视频源数据不可用";
                         if (!chargeSettled) {
                             void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
                             chargeSettled = true;
@@ -753,6 +770,10 @@ function InfiniteCanvasPage() {
                         storageFailure = error instanceof Error ? error.message : "图片本地处理失败";
                     }
                     if (!uploaded) {
+                        if (!(await isMediaSourceUsable(image.dataUrl, "image"))) {
+                            void settleGenerationCharge(start.chargeRequestId || "", "failed", "图片源数据不可用");
+                            throw new Error("图片源数据不可用");
+                        }
                         const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
                         uploaded = { url: image.dataUrl, storageKey: "", width: spec.width, height: spec.height, bytes: 0, mimeType: "image/png" };
                         message.warning("图片转存失败，已使用源地址，访问可能较慢");
@@ -3365,6 +3386,10 @@ function InfiniteCanvasPage() {
                             storageFailure = error instanceof Error ? error.message : "音频本地转存失败";
                         }
                         if (!audio) {
+                            if (!(await isMediaSourceUsable(audioOutcome.result, "audio"))) {
+                                void settleGenerationCharge(audioOutcome.chargeRequestId, "failed", "音频源数据不可用");
+                                throw new Error("音频源数据不可用");
+                            }
                             const localUrl = typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result);
                             audio = { url: localUrl, storageKey: "", bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size, mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg" };
                             message.warning("音频转存失败，已使用源地址，访问可能较慢");
@@ -3590,6 +3615,10 @@ function InfiniteCanvasPage() {
                         storageFailure = error instanceof Error ? error.message : "音频本地转存失败";
                     }
                     if (!audio) {
+                        if (!(await isMediaSourceUsable(audioOutcome.result, "audio"))) {
+                            void settleGenerationCharge(audioOutcome.chargeRequestId, "failed", "音频源数据不可用");
+                            throw new Error("音频源数据不可用");
+                        }
                         const localUrl = typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result);
                         audio = { url: localUrl, storageKey: "", bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size, mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg" };
                         message.warning("音频转存失败，已使用源地址，访问可能较慢");

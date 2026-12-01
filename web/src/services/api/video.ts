@@ -691,13 +691,15 @@ function geminiVideoBaseUrl(config: Pick<AiConfig, "baseUrl">) {
 }
 
 
-function geminiVideoUrl(config: Pick<AiConfig, "baseUrl" | "managedKey" | "channelId">, model: string, action: string) {
-    return buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/models/${encodeURIComponent(modelOptionName(model).replace(/^models\//, ""))}:${action}`, proxyChannelId(config));
+function geminiVideoUrl(config: AiConfig, model: string, action: string) {
+    const url = buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/models/${encodeURIComponent(modelOptionName(model).replace(/^models\//, ""))}:${action}`, proxyChannelId(config), proxyUserModelId(config));
+    // 创建 URL 额外带秒数，Go 端在 JSON parameters.durationSeconds 之外也能按秒计费。
+    return `${url}${url.includes("?") ? "&" : "?"}seconds=${encodeURIComponent(normalizeVideoSeconds(config.videoSeconds))}`;
 }
 
 
-function geminiOperationUrl(config: Pick<AiConfig, "baseUrl" | "managedKey" | "channelId">, name: string) {
-    return buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/${name.replace(/^\//, "")}`, proxyChannelId(config));
+function geminiOperationUrl(config: AiConfig, name: string) {
+    return buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/${name.replace(/^\//, "")}`, proxyChannelId(config), proxyUserModelId(config));
 }
 
 

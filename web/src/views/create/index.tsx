@@ -22,6 +22,7 @@ import type { ItemRequestMeta } from "@/types/image-generation";
 import { buildEditableFileImages } from "@/lib/editable-file-references";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { isNonRetryableGenerationError, shortGenerationError } from "@/lib/generation-retry";
+import { isMediaSourceUsable } from "@/lib/media-source";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
 import { buildAiErrorResponseResult, buildReferenceAssetLogParams, reportAiCall } from "@/services/ai-call-log";
 import { requestAudioGenerationWithCharge, storeGeneratedAudio } from "@/services/api/audio";
@@ -716,20 +717,20 @@ export default function QuickCreatePage() {
     const releaseItemController = (key: string) => itemAbortsRef.current.delete(key);
     const cancelItems = (keys: string[]) => keys.forEach((key) => itemAbortsRef.current.get(key)?.abort());
 
-    const pollUntilSettled = async (config: AiConfig, task: ImageGenerationTask, signal: AbortSignal, onProgress?: (progress: number) => void) => {
-        let state = await pollImageGenerationTask(config, task, { signal });
+    const pollUntilSettled = async (config: AiConfig, task: ImageGenerationTask, signal: AbortSignal, onProgress?: (progress: number) => void, deferChargeSettlement = false) => {
+        let state = await pollImageGenerationTask(config, task, { signal, deferChargeSettlement });
         while (state.status === "pending") {
             if (typeof state.progress === "number") onProgress?.(state.progress);
             await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
             if (signal.aborted) throw new DOMException("已取消", "AbortError");
-            state = await pollImageGenerationTask(config, task, { signal });
+            state = await pollImageGenerationTask(config, task, { signal, deferChargeSettlement });
         }
         return state;
     };
 
     /**
-     * 后台转存：图片已经展示给用户了，这里只负责把上游临时地址换成站内存储。
-     * 失败不打扰用户，只在调用日志里标一条「转存失败」，方便管理员排查。
+     * 先尝试转存，成功返回 true 并展示站内地址；
+     * 转存失败时先探测源数据，可用则兜底展示并返回 true，不可用则标记失败返回 false。
      */
     const importInBackground = async (input: {
         logId: string;
@@ -740,7 +741,7 @@ export default function QuickCreatePage() {
         config: AiConfig;
         referenceCount?: number;
         trace?: { requestParams?: unknown; responseResult?: unknown };
-    }) => {
+    }): Promise<boolean> => {
         const importStartedAt = Date.now();
         const upstreamSeconds = (importStartedAt - input.startedAt) / 1000;
         try {
@@ -764,9 +765,14 @@ export default function QuickCreatePage() {
                 error: undefined,
             });
             reportImageCall({ ...input, upstreamSeconds, storage: "ok", stored: { storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType }, localSeconds: (Date.now() - importStartedAt) / 1000 });
+            return true;
         } catch (error) {
             const reason = error instanceof Error ? error.message : "转存失败";
-            // 加速失败兜底源数据，生成结果仍可用，照常扣费。
+            if (!(await isMediaSourceUsable(input.raw.dataUrl, "image"))) {
+                patchItem(input.logId, input.itemId, { status: "failed", error: `图片转存失败且源数据不可用：${reason}` });
+                return false;
+            }
+            // 加速失败但源数据可用：兜底展示并照常扣费。
             patchItem(input.logId, input.itemId, {
                 status: "success",
                 image: { id: input.raw.id, dataUrl: input.raw.dataUrl, durationMs: Date.now() - input.startedAt, width: 0, height: 0, bytes: 0 },
@@ -775,6 +781,7 @@ export default function QuickCreatePage() {
             });
             message.warning("图片转存失败，已使用源地址，访问可能较慢");
             reportImageCall({ ...input, upstreamSeconds, storage: "failed", storageError: reason, localSeconds: (Date.now() - importStartedAt) / 1000 });
+            return true;
         } finally {
             // 转存结果要落回本地记录，否则刷新后还是上游临时地址。
             const latest = logsRef.current.find((entry) => entry.id === input.logId);
@@ -840,7 +847,8 @@ export default function QuickCreatePage() {
         let trace: { requestParams?: unknown; responseResult?: unknown } = {};
         patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
-            const start = await createImageGenerationTask(config, text, refs, mask, { signal });
+            const start = await createImageGenerationTask(config, text, refs, mask, { signal, deferChargeSettlement: true });
+            const chargeRequestId = start.mode === "immediate" ? start.chargeRequestId : start.task?.chargeRequestId;
             // 后端按 BYOK 转发时会标记这次请求，写进记录里让用户知道扣的是 MOAI 余额。
             if ((start.mode === "immediate" && start.byok) || (start.mode === "task" && start.task?.byok)) {
                 const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
@@ -854,7 +862,7 @@ export default function QuickCreatePage() {
                 patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0, taskCreatedAt: startedAt });
                 const waitingLog = logsRef.current.find((entry) => entry.id === logId);
                 if (waitingLog) void logStore.setItem(waitingLog.id, compactImageLogTraces(waitingLog));
-                const state = await pollUntilSettled(config, start.task, signal, (progress) => patchItem(logId, itemId, { progress }));
+                const state = await pollUntilSettled(config, start.task, signal, (progress) => patchItem(logId, itemId, { progress }), true);
                 if (state.status === "failed") throw new Error(state.error);
                 if (state.status !== "completed") throw new Error("生成任务未完成");
                 images = state.images;
@@ -869,8 +877,12 @@ export default function QuickCreatePage() {
             const raw = images[0];
             if (!raw) throw new Error("接口没有返回图片");
             patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: Date.now() });
-            // 先转存提供加速；失败则兜底源数据，生成结果照常展示和扣费。
-            await importInBackground({ logId, itemId, raw, text, startedAt, config, referenceCount: refs.length, trace });
+            // 先转存提供加速；失败则探测源数据，源可用才兜底展示和扣费。
+            if (!(await importInBackground({ logId, itemId, raw, text, startedAt, config, referenceCount: refs.length, trace }))) {
+                void settleGenerationCharge(chargeRequestId || "", "failed", "图片源数据不可用");
+                throw new Error("图片生成结果无法获取");
+            }
+            void settleGenerationCharge(chargeRequestId || "", "success");
             /*
              * 一次请求可能返回多张候选图（Midjourney 标准接口一次作业会返回多张）。
              * 除了第一张，其余也补成记录里的独立结果，避免只展示 data[0]。
@@ -945,13 +957,14 @@ export default function QuickCreatePage() {
         patchItem(logId, itemId, { status: "waiting" });
         try {
             const config: AiConfig = { ...effectiveConfig, ...log.config, model: item.task.model, imageModel: item.task.model, count: "1" };
-            const state = await pollUntilSettled(config, item.task, controller.signal, (progress) => patchItem(logId, itemId, { progress }));
+            const chargeRequestId = item.task.chargeRequestId || "";
+            const state = await pollUntilSettled(config, item.task, controller.signal, (progress) => patchItem(logId, itemId, { progress }), true);
             if (state.status === "completed") {
                 const raw = state.images[0];
                 if (!raw) throw new Error("任务已完成，但没有返回图片");
                 patchItem(logId, itemId, { status: "rendering", progress: 100 });
                 persistLog(logId);
-                await importInBackground({
+                const usable = await importInBackground({
                     logId,
                     itemId,
                     raw,
@@ -965,6 +978,8 @@ export default function QuickCreatePage() {
                             item.task?.createResponse === undefined ? state.responseResult : { createResponse: item.task.createResponse, finalResponse: state.responseResult },
                     },
                 });
+                void settleGenerationCharge(chargeRequestId, usable ? "success" : "failed", usable ? undefined : "图片源数据不可用");
+                if (!usable) throw new Error("图片生成结果无法获取");
             } else if (state.status === "failed") {
                 patchItem(logId, itemId, { status: "failed", error: state.error });
                 persistLog(logId);
@@ -1342,6 +1357,10 @@ export default function QuickCreatePage() {
                 void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
                 throw new Error(messageText);
             }
+            if (!stored && !(await isMediaSourceUsable(result.blob ?? result.url, "video"))) {
+                void settleGenerationCharge(task.chargeRequestId || "", "failed", "视频源数据不可用");
+                throw new Error("视频源数据不可用");
+            }
             if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
             void settleGenerationCharge(task.chargeRequestId || "", "success");
             const localStartedAt = Date.now();
@@ -1560,6 +1579,10 @@ export default function QuickCreatePage() {
                 const messageText = storageFailure || "视频接口没有返回可播放的视频";
                 void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
                 throw new Error(messageText);
+            }
+            if (!stored && !(await isMediaSourceUsable(state.result.blob ?? state.result.url, "video"))) {
+                void settleGenerationCharge(task.chargeRequestId || "", "failed", "视频源数据不可用");
+                throw new Error("视频源数据不可用");
             }
             if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
             void settleGenerationCharge(task.chargeRequestId || "", "success");
