@@ -22,7 +22,7 @@ import { referenceImageFileError, referenceImagesError } from "@/lib/reference-i
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { consumePendingGenerationCharges } from "@/services/ai-request-guard";
+import { consumePendingGenerationCharges, settleGenerationCharge } from "@/services/ai-request-guard";
 import { isUserModelValue } from "@/stores/use-user-model-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
@@ -477,6 +477,7 @@ function InfiniteCanvasPage() {
             const taskModel = task.model || node.metadata?.model || "";
             const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, task.kind), model: taskModel };
             let resultReceivedAt: number | undefined;
+            let chargeSettled = false;
             try {
                 let state;
                 try {
@@ -485,7 +486,7 @@ function InfiniteCanvasPage() {
                             ? await pollImageGenerationTask(
                                   generationConfig,
                                   { id: task.id, provider: task.provider as ImageGenerationTask["provider"], model: taskModel, requestParams: task.requestParams, createResponse: task.createResponse, pollPath: task.pollPath, pollUrl: task.pollUrl, chargeRequestId: task.chargeRequestId },
-                                  { signal: controller?.signal },
+                                  { signal: controller?.signal, deferChargeSettlement: true },
                               )
                             : await pollVideoGenerationTask(
                                   generationConfig,
@@ -497,8 +498,9 @@ function InfiniteCanvasPage() {
                                       logModel: task.logModel,
                                       logParams: task.logParams,
                                       logReported: task.logReported,
+                                      chargeRequestId: task.chargeRequestId,
                                   },
-                                  { signal: controller?.signal },
+                                  { signal: controller?.signal, deferChargeSettlement: true },
                               );
                 } catch (pollError) {
                     if (isGenerationCanceled(pollError)) {
@@ -582,6 +584,8 @@ function InfiniteCanvasPage() {
                     try {
                         uploaded = await uploadImage(state.images[0].dataUrl, { title: (node.metadata?.prompt || node.title).slice(0, 80), source: "generated", metadata: { projectId, nodeId } });
                     } catch (error) {
+                        void settleGenerationCharge(task.chargeRequestId || "", "failed", error instanceof Error ? error.message : "图片本地处理失败");
+                        chargeSettled = true;
                         throw Object.assign(error instanceof Error ? error : new Error("图片本地处理失败"), {
                             requestParams: task.requestParams,
                             resultReceivedAt,
@@ -591,6 +595,8 @@ function InfiniteCanvasPage() {
                             },
                         });
                     }
+                    void settleGenerationCharge(task.chargeRequestId || "", "success");
+                    chargeSettled = true;
                     const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
                     const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
                     setNodes((prev) =>
@@ -619,6 +625,11 @@ function InfiniteCanvasPage() {
                     video = await storeGeneratedVideo(state.result, (node.metadata?.prompt || node.title).slice(0, 80));
                 } catch (error) {
                     const errorMessage = error instanceof Error ? error.message : "视频本地处理失败";
+                    // 上游已成功但结果没能保存：退点，不能让用户为拿不到的视频付费。
+                    if (!chargeSettled) {
+                        void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
+                        chargeSettled = true;
+                    }
                     await settleVideoTaskCredits(
                         { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId },
                         "failed",
@@ -646,6 +657,9 @@ function InfiniteCanvasPage() {
                     "success",
                     { result: { upstreamResponse: state.result.responseResult ?? null, localResult: { storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType, durationMs: video.durationMs } }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: renderDurationMs / 1000 },
                 );
+                // 视频已转存成功才结算消费，避免“上游成功但本地转存失败”仍扣点。
+                void settleGenerationCharge(task.chargeRequestId || "", "success");
+                chargeSettled = true;
                 finishCanvasTask(nodeId, video);
             } catch (error) {
                 if (isGenerationCanceled(error)) {
@@ -653,6 +667,10 @@ function InfiniteCanvasPage() {
                     return;
                 }
                 const errorDetails = error instanceof Error ? error.message : "生成失败";
+                if (!chargeSettled) {
+                    void settleGenerationCharge(task.chargeRequestId || "", "failed", errorDetails);
+                    chargeSettled = true;
+                }
                 const failedAt = Date.now();
                 setNodes((prev) =>
                     prev.map((item) =>
@@ -703,7 +721,7 @@ function InfiniteCanvasPage() {
                 let lastImageError: unknown = null;
                 for (const attemptModel of imageModels) {
                     try {
-                        start = await createImageGenerationTask({ ...params.config, model: attemptModel }, params.prompt, params.references || [], params.mask, { signal: params.signal });
+                        start = await createImageGenerationTask({ ...params.config, model: attemptModel }, params.prompt, params.references || [], params.mask, { signal: params.signal, deferChargeSettlement: true });
                         break;
                     } catch (error) {
                         if (params.signal?.aborted) throw error;
@@ -719,12 +737,14 @@ function InfiniteCanvasPage() {
                     try {
                         uploaded = await uploadImage(image.dataUrl, { title: params.prompt.slice(0, 80), source: "generated", metadata: { projectId, nodeId: params.targetNodeId, originNodeId: params.originNodeId } });
                     } catch (error) {
+                        void settleGenerationCharge(start.chargeRequestId || "", "failed", error instanceof Error ? error.message : "图片本地处理失败");
                         throw Object.assign(error instanceof Error ? error : new Error("图片本地处理失败"), {
                             requestParams: start.requestParams,
                             resultReceivedAt,
                             responseResult: { upstreamResponse: start.responseResult, localError: buildAiErrorResponseResult(error) },
                         });
                     }
+                    void settleGenerationCharge(start.chargeRequestId || "", "success");
                     const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
                     setNodes((prev) =>
                         prev.map((item) =>

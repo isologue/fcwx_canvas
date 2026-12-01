@@ -168,7 +168,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     }
 }
 
-export async function pollVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
+export async function pollVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions & { deferChargeSettlement?: boolean }): Promise<VideoGenerationTaskState> {
     assertModelAvailable(config, config.model || task.model);
 
     const requestConfig = resolveModelRequestConfig(config, task.model);
@@ -179,7 +179,7 @@ export async function pollVideoGenerationTask(config: AiConfig, task: VideoGener
     else if (task.provider === "sd") state = await pollSdVideoTask(requestConfig, task, options);
     else state = await pollOpenAIVideoTask(requestConfig, task, options);
     // 终态结算：任务失败退款（上游对失败任务通常也会退渠道费用），成功只清登记。
-    if (state.status === "completed") void settleGenerationCharge(task.chargeRequestId || "", "success");
+    if (state.status === "completed" && !options?.deferChargeSettlement) void settleGenerationCharge(task.chargeRequestId || "", "success");
     else if (state.status === "failed") void settleGenerationCharge(task.chargeRequestId || "", "failed", state.error);
     return state;
 }

@@ -98,7 +98,7 @@ type GeminiPayload = {
     promptFeedback?: { blockReason?: string };
 };
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
-type RequestOptions = { signal?: AbortSignal };
+type RequestOptions = { signal?: AbortSignal; deferChargeSettlement?: boolean };
 type OpenAiImagePollPath = "/images/edits" | "/images/generations";
 
 const IMAGE_QUALITY_VALUES = ["low", "medium", "high", "xhigh", "max", "standard", "hd"];
@@ -564,7 +564,7 @@ export async function pollImageGenerationTask(config: AiConfig, task: ImageGener
         const images = findTaskImages(payload);
         const status = imageTaskStatus(payload);
         if (images?.length && (!status || IMAGE_TASK_SUCCESS.has(status))) {
-            settle("success");
+            if (!options?.deferChargeSettlement) settle("success");
             return { status: "completed", images, responseResult: payload };
         }
         if (IMAGE_TASK_FAILED.has(status)) {
@@ -1356,7 +1356,7 @@ export async function createImageGenerationTask(config: AiConfig, prompt: string
             }
             return references.length ? startOpenAiEdit(activeConfig, requestPrompt, references, mask, 1, options) : startOpenAiGeneration(activeConfig, prompt, 1, options);
         }, { hasMask: Boolean(mask) });
-        if (start.mode === "immediate") void settleGenerationCharge(start.chargeRequestId || "", "success");
+        if (start.mode === "immediate" && !options?.deferChargeSettlement) void settleGenerationCharge(start.chargeRequestId || "", "success");
         return start.mode === "task" ? { ...start, task: { ...start.task, model } } : start;
     } catch (error) {
         void settleGenerationCharge(chargeRequestIdOf(error), "failed", error instanceof Error ? error.message : undefined);
