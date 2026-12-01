@@ -82,6 +82,11 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const isEditingExistingContent = hasTextContent || hasImageContent;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
+    // 有连线参考内容时允许直接用参考内容生成，不必强制在输入框里再写一遍；
+    // 图片/视频可以只靠参考图生成，文本/音频则需要参考内容里有文字。
+    const hasConnectedInput = connectedNodes.length > 0 || mentionReferences.length > 0;
+    const hasConnectedText = connectedNodes.some((connected) => connected.type === CanvasNodeType.Text && Boolean(connected.metadata?.content?.trim())) || mentionReferences.some((reference) => Boolean(reference.text?.trim()));
+    const canGenerateWithConnectedInput = (mode === "image" || mode === "video" || hasConnectedText) && hasConnectedInput;
 
     // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
     useEffect(() => {
@@ -97,7 +102,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
 
     const submit = () => {
         const text = prompt.trim();
-        if (!text || isRunning) return;
+        if ((!text && !canGenerateWithConnectedInput) || isRunning) return;
         onGenerate(node.id, mode, text);
     };
 
@@ -183,7 +188,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                     type="primary"
                     className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                     danger={isRunning}
-                    disabled={!isRunning && !prompt.trim()}
+                    disabled={!isRunning && !prompt.trim() && !canGenerateWithConnectedInput}
                     onClick={() => (isRunning ? onStop(node.id) : submit())}
                     aria-label={t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
                 >
