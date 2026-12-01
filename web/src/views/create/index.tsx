@@ -750,6 +750,7 @@ export default function QuickCreatePage() {
                 metadata: { logId: input.logId, itemId: input.itemId, imageId: input.raw.id, taskCreatedAt: input.startedAt },
             });
             patchItem(input.logId, input.itemId, {
+                status: "success",
                 image: {
                     id: input.raw.id,
                     dataUrl: stored.url,
@@ -760,11 +761,19 @@ export default function QuickCreatePage() {
                     bytes: stored.bytes,
                     mimeType: stored.mimeType,
                 },
+                error: undefined,
             });
             reportImageCall({ ...input, upstreamSeconds, storage: "ok", stored: { storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType }, localSeconds: (Date.now() - importStartedAt) / 1000 });
         } catch (error) {
             const reason = error instanceof Error ? error.message : "转存失败";
-            patchItem(input.logId, input.itemId, { importError: reason });
+            // 加速失败兜底源数据，生成结果仍可用，照常扣费。
+            patchItem(input.logId, input.itemId, {
+                status: "success",
+                image: { id: input.raw.id, dataUrl: input.raw.dataUrl, durationMs: Date.now() - input.startedAt, width: 0, height: 0, bytes: 0 },
+                importError: reason,
+                error: undefined,
+            });
+            message.warning("图片转存失败，已使用源地址，访问可能较慢");
             reportImageCall({ ...input, upstreamSeconds, storage: "failed", storageError: reason, localSeconds: (Date.now() - importStartedAt) / 1000 });
         } finally {
             // 转存结果要落回本地记录，否则刷新后还是上游临时地址。
@@ -859,20 +868,9 @@ export default function QuickCreatePage() {
             }
             const raw = images[0];
             if (!raw) throw new Error("接口没有返回图片");
-            // 先直接展示上游给的地址（临时 URL 或 data:），不等转存。
-            const upstreamImage: GeneratedImage = {
-                id: raw.id,
-                dataUrl: raw.dataUrl,
-                durationMs: Date.now() - startedAt,
-                width: 0,
-                height: 0,
-                bytes: 0,
-            };
             patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: Date.now() });
-            patchItem(logId, itemId, { status: "success", image: upstreamImage, error: undefined });
-            persistLog(logId);
-            // 转存放后台：成功就把地址换成站内存储，失败只在调用日志里标记，不影响出图。
-            void importInBackground({ logId, itemId, raw, text, startedAt, config, referenceCount: refs.length, trace });
+            // 先转存提供加速；失败则兜底源数据，生成结果照常展示和扣费。
+            await importInBackground({ logId, itemId, raw, text, startedAt, config, referenceCount: refs.length, trace });
             /*
              * 一次请求可能返回多张候选图（Midjourney 标准接口一次作业会返回多张）。
              * 除了第一张，其余也补成记录里的独立结果，避免只展示 data[0]。
@@ -880,17 +878,14 @@ export default function QuickCreatePage() {
             const extraImages = images.slice(1);
             if (extraImages.length) {
                 const receivedAt = Date.now();
-                const extraItems: ImageGenerationLogItem[] = extraImages.map((image) => ({
+                const extraItems: ImageGenerationLogItem[] = extraImages.map(() => ({
                     id: nanoid(),
-                    status: "success" as const,
-                    image: { id: image.id, dataUrl: image.dataUrl, durationMs: receivedAt - startedAt, width: 0, height: 0, bytes: 0 },
+                    status: "rendering" as const,
                     resultReceivedAt: receivedAt,
                 }));
                 patchLog(logId, (entry) => ({ ...entry, items: [...entry.items, ...extraItems] }));
                 persistLog(logId);
-                extraImages.forEach((image, index) => {
-                    void importInBackground({ logId, itemId: extraItems[index].id, raw: image, text, startedAt, config, referenceCount: refs.length, trace });
-                });
+                await Promise.all(extraImages.map((image, index) => importInBackground({ logId, itemId: extraItems[index].id, raw: image, text, startedAt, config, referenceCount: refs.length, trace })));
             }
             return true;
         } catch (error) {
@@ -954,10 +949,9 @@ export default function QuickCreatePage() {
             if (state.status === "completed") {
                 const raw = state.images[0];
                 if (!raw) throw new Error("任务已完成，但没有返回图片");
-                const image: GeneratedImage = { id: raw.id, dataUrl: raw.dataUrl, durationMs: Date.now() - (item.taskCreatedAt || log.createdAt), width: 0, height: 0, bytes: 0 };
-                patchItem(logId, itemId, { status: "success", image, error: undefined });
+                patchItem(logId, itemId, { status: "rendering", progress: 100 });
                 persistLog(logId);
-                void importInBackground({
+                await importInBackground({
                     logId,
                     itemId,
                     raw,
@@ -1320,11 +1314,11 @@ export default function QuickCreatePage() {
             }
             if (!task) throw new Error(lastVideoError || "视频任务创建失败");
             patchVideo({ task, resolvedModel: task.model || taskConfig.model });
-            let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
+            let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
             while (state.status === "pending") {
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task!)));
                 if (controller.signal.aborted) break;
-                state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
+                state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
             }
             if (controller.signal.aborted) {
                 await settleVideoTaskCredits(task, "failed", { errorMessage: "已取消生成", upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
@@ -1335,18 +1329,31 @@ export default function QuickCreatePage() {
             if (state.status !== "completed") throw new Error("视频任务未完成");
             const result: VideoGenerationResult = state.result;
             const upstreamSeconds = (Date.now() - startedAt) / 1000;
-            const localUrl = result.blob ? URL.createObjectURL(result.blob) : result.url || "";
-            if (!localUrl) throw new Error("视频接口没有返回可播放的视频");
+            let stored: Awaited<ReturnType<typeof storeGeneratedVideo>> | null = null;
+            let storageFailure = "";
+            try {
+                stored = await storeGeneratedVideo(result, text.slice(0, 80));
+            } catch (storageError) {
+                storageFailure = storageError instanceof Error ? storageError.message : "视频转存失败";
+            }
+            const playbackUrl = stored ? storageFileUrl(stored.storageKey) : result.blob ? URL.createObjectURL(result.blob) : result.url || "";
+            if (!playbackUrl) {
+                const messageText = storageFailure || "视频接口没有返回可播放的视频";
+                void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
+                throw new Error(messageText);
+            }
+            if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
+            void settleGenerationCharge(task.chargeRequestId || "", "success");
             const localStartedAt = Date.now();
-            patchVideo({ status: "success", phase: "rendering", progress: 100, resultReceivedAt: localStartedAt, url: localUrl });
-            // 方案 B：上游完成即成功结算并展示；本地转存在后台，失败只提示，不阻塞播放。
-            void settleVideoTaskCredits(task, "success", {
-                result: { upstreamResponse: result.responseResult ?? null },
+            patchVideo({ phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
+            await settleVideoTaskCredits(task, "success", {
+                result: stored
+                    ? { upstreamResponse: result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes } }
+                    : { upstreamResponse: result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` },
                 upstreamDurationSeconds: upstreamSeconds,
+                localProcessingDurationSeconds: (Date.now() - localStartedAt) / 1000,
             });
-            void storeGeneratedVideo(result, text.slice(0, 80))
-                .then((stored) => patchVideo({ url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey }))
-                .catch(() => message.warning("视频已生成，但转存失败，刷新后可能丢失"));
+            patchVideo({ status: "success", url: playbackUrl, storageKey: stored?.storageKey });
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "视频生成失败";
             if (task && !controller.signal.aborted) void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
@@ -1486,15 +1493,21 @@ export default function QuickCreatePage() {
                 if (controller.signal.aborted) break;
                 try {
                     const outcome = await requestAudioGenerationWithCharge({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel }, text, { signal: controller.signal });
-                    // 方案 B：上游返回就展示，本地转存放在后台；失败只影响刷新后的持久化。
+                    let stored;
+                    try {
+                        stored = await storeGeneratedAudio(outcome.result, format, text.slice(0, 80));
+                    } catch (storageError) {
+                            // 加速失败兜底源数据，生成结果仍可用，照常扣费。
+                            const localUrl = typeof outcome.result === "string" ? outcome.result : URL.createObjectURL(outcome.result);
+                            void settleGenerationCharge(outcome.chargeRequestId, "success");
+                            patchAudio({ status: "success", url: localUrl, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
+                            message.warning("音频转存失败，已使用源地址，访问可能较慢");
+                            lastError = "";
+                            break;
+                        }
                     void settleGenerationCharge(outcome.chargeRequestId, "success");
-                    const localUrl = typeof outcome.result === "string" ? outcome.result : URL.createObjectURL(outcome.result);
-                    const name = `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}`;
-                    patchAudio({ status: "success", url: localUrl, name });
+                    patchAudio({ status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
                     lastError = "";
-                    void storeGeneratedAudio(outcome.result, format, text.slice(0, 80))
-                        .then((stored) => patchAudio({ url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey }))
-                        .catch(() => message.warning("音频已生成，但转存失败，刷新后可能丢失"));
                     break;
                 } catch (error) {
                     if (controller.signal.aborted) break;
@@ -1529,19 +1542,28 @@ export default function QuickCreatePage() {
         activeMediaPolls.add(key);
         const config = buildVideoConfig({ ...effectiveConfig, model: resolvedModel, vquality: video.meta?.resolution || videoQualityValue }, resolvedModel);
         try {
-            let state = await pollVideoGenerationTask(config, task);
+            let state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
             while (state.status === "pending") {
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task)));
-                state = await pollVideoGenerationTask(config, task);
+                state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
             }
             if (state.status !== "completed") throw new Error(state.error || "视频任务未完成");
-            const localUrl = state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
-            if (!localUrl) throw new Error("视频接口没有返回可播放的视频");
-            patchVideoById(video.id, { status: "success", url: localUrl, error: undefined });
-            // 方案 B：先展示，后台转存；失败只影响刷新后的持久化。
-            void storeGeneratedVideo(state.result, video.meta?.model || "")
-                .then((stored) => patchVideoById(video.id, { url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey }))
-                .catch(() => message.warning("视频已生成，但转存失败，刷新后可能丢失"));
+            let stored: Awaited<ReturnType<typeof storeGeneratedVideo>> | null = null;
+            let storageFailure = "";
+            try {
+                stored = await storeGeneratedVideo(state.result, video.meta?.model || "");
+            } catch (storageError) {
+                storageFailure = storageError instanceof Error ? storageError.message : "视频转存失败";
+            }
+            const playbackUrl = stored ? storageFileUrl(stored.storageKey) : state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
+            if (!playbackUrl) {
+                const messageText = storageFailure || "视频接口没有返回可播放的视频";
+                void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
+                throw new Error(messageText);
+            }
+            if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
+            void settleGenerationCharge(task.chargeRequestId || "", "success");
+            patchVideoById(video.id, { status: "success", url: playbackUrl, storageKey: stored?.storageKey, error: undefined });
         } catch (error) {
             const messageText = error instanceof Error ? error.message : "视频任务恢复失败";
             void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);

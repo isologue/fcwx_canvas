@@ -502,7 +502,7 @@ function InfiniteCanvasPage() {
                                       logReported: task.logReported,
                                       chargeRequestId: task.chargeRequestId,
                                   },
-                                  { signal: controller?.signal },
+                                  { signal: controller?.signal, deferChargeSettlement: true },
                               );
                     canvasPollErrorsRef.current.delete(nodeId);
                 } catch (pollError) {
@@ -591,18 +591,21 @@ function InfiniteCanvasPage() {
                 if (task.kind === "image") {
                     if (!("images" in state) || !state.images[0]) throw new Error("图片任务完成，但没有返回图片");
                     const rawImage = state.images[0];
-                    const localImage: UploadedImage = {
-                        url: rawImage.dataUrl,
-                        storageKey: "",
-                        width: node.width,
-                        height: node.height,
-                        bytes: 0,
-                        mimeType: "image/png",
-                    };
+                    let uploaded: UploadedImage | null = null;
+                    let storageFailure = "";
+                    try {
+                        uploaded = await uploadImage(rawImage.dataUrl, { title: (node.metadata?.prompt || node.title).slice(0, 80), source: "generated", metadata: { projectId, nodeId } });
+                    } catch (error) {
+                        storageFailure = error instanceof Error ? error.message : "图片本地处理失败";
+                    }
+                    if (!uploaded) {
+                        uploaded = { url: rawImage.dataUrl, storageKey: "", width: node.width, height: node.height, bytes: 0, mimeType: "image/png" };
+                        message.warning("图片转存失败，已使用源地址，访问可能较慢");
+                    }
                     void settleGenerationCharge(task.chargeRequestId || "", "success");
                     chargeSettled = true;
                     const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
-                    const size = fitNodeSize(localImage.width, localImage.height, node.width, node.height);
+                    const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
                     setNodes((prev) =>
                         prev.map((item) =>
                             item.id === nodeId
@@ -610,30 +613,44 @@ function InfiniteCanvasPage() {
                                       ...item,
                                       width: size.width,
                                       height: size.height,
-                                      metadata: { ...item.metadata, ...imageMetadata(localImage), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
+                                      metadata: { ...item.metadata, ...imageMetadata(uploaded!), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
                                   }
                                 : item,
                         ),
                     );
-                    finishCanvasTask(nodeId, localImage);
-                    // 方案 B：先展示，后台转存；失败只提示，不阻塞结果。
-                    void uploadImage(rawImage.dataUrl, { title: (node.metadata?.prompt || node.title).slice(0, 80), source: "generated", metadata: { projectId, nodeId } })
-                        .then((stored) => setNodes((prev) => prev.map((item) => item.id === nodeId ? { ...item, metadata: { ...item.metadata, content: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, naturalWidth: stored.width, naturalHeight: stored.height, bytes: stored.bytes, mimeType: stored.mimeType } } : item)))
-                        .catch(() => message.warning("图片已生成，但转存失败，刷新后可能丢失"));
+                    reportCanvasImageLog(generationConfig, node.metadata?.prompt || "", uploaded, task.referenceImageCount ?? node.metadata?.references?.length ?? 0, Boolean(task.hasMask), task.createdAt, {
+                        requestParams: task.requestParams,
+                        responseResult: storageFailure ? { upstreamResponse: task.createResponse === undefined ? state.responseResult : { createResponse: task.createResponse, finalResponse: state.responseResult }, localError: `图片转存失败：${storageFailure}` } : task.createResponse === undefined ? state.responseResult : { createResponse: task.createResponse, finalResponse: state.responseResult },
+                    }, resultReceivedAt, Date.now());
+                    finishCanvasTask(nodeId, uploaded);
                     return;
                 }
 
                 if (!("result" in state)) throw new Error("视频任务完成，但没有返回视频");
-                const localUrl = state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
-                if (!localUrl) throw new Error("视频接口没有返回可播放的视频");
-                const localVideo: UploadedFile = {
-                    url: localUrl,
-                    storageKey: "",
-                    bytes: state.result.blob?.size || 0,
-                    mimeType: state.result.blob?.type || "video/mp4",
-                };
+                let video: UploadedFile | null = null;
+                let storageFailure = "";
+                try {
+                    video = await storeGeneratedVideo(state.result, (node.metadata?.prompt || node.title).slice(0, 80));
+                } catch (error) {
+                    storageFailure = error instanceof Error ? error.message : "视频本地处理失败";
+                }
+                const logTask = { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId };
+                if (!video) {
+                    const localUrl = state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
+                    if (!localUrl) {
+                        const errorMessage = storageFailure || "视频接口没有返回可播放的视频";
+                        if (!chargeSettled) {
+                            void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
+                            chargeSettled = true;
+                        }
+                        await settleVideoTaskCredits(logTask, "failed", { errorMessage, result: { upstreamResponse: state.result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: (Date.now() - resultReceivedAt) / 1000 });
+                        throw new Error(errorMessage);
+                    }
+                    video = { url: localUrl, storageKey: "", bytes: state.result.blob?.size || 0, mimeType: state.result.blob?.type || "video/mp4" };
+                    message.warning("视频转存失败，已使用源地址，访问可能较慢");
+                }
                 const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
-                const size = fitNodeSize(node.width, node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                const size = fitNodeSize(video.width || node.width, video.height || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === nodeId
@@ -642,23 +659,19 @@ function InfiniteCanvasPage() {
                                   width: size.width,
                                   height: size.height,
                                   position: { x: item.position.x + item.width / 2 - size.width / 2, y: item.position.y + item.height / 2 - size.height / 2 },
-                                  metadata: { ...item.metadata, ...videoMetadata(localVideo), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
+                                  metadata: { ...item.metadata, ...videoMetadata(video!), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
                               }
                             : item,
                     ),
                 );
-                const logTask = { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId };
-                // 方案 B：上游完成就展示和结算，本地转存放后台；失败只提示，不阻塞播放。
-                void storeGeneratedVideo(state.result, (node.metadata?.prompt || node.title).slice(0, 80))
-                    .then((stored) => {
-                        setNodes((prev) => prev.map((item) => item.id === nodeId ? { ...item, metadata: { ...item.metadata, content: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType, durationMs: stored.durationMs } } : item));
-                        void settleVideoTaskCredits(logTask, "success", { result: { upstreamResponse: state.result.responseResult ?? null, localResult: { storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType, durationMs: stored.durationMs } }, upstreamDurationSeconds: waitingDurationMs / 1000 });
-                    })
-                    .catch((storageError: unknown) => {
-                        void settleVideoTaskCredits(logTask, "success", { result: { upstreamResponse: state.result.responseResult ?? null, localError: buildAiErrorResponseResult(storageError) }, upstreamDurationSeconds: waitingDurationMs / 1000 });
-                        message.warning("视频已生成，但转存失败，刷新后可能丢失");
-                    });
-                finishCanvasTask(nodeId, localVideo);
+                await settleVideoTaskCredits(
+                    logTask,
+                    "success",
+                    { result: { upstreamResponse: state.result.responseResult ?? null, ...(video.storageKey ? { localResult: { storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType, durationMs: video.durationMs } } : { localError: `视频转存失败：${storageFailure}` }) }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: renderDurationMs / 1000 },
+                );
+                void settleGenerationCharge(task.chargeRequestId || "", "success");
+                chargeSettled = true;
+                finishCanvasTask(nodeId, video);
             } catch (error) {
                 if (isGenerationCanceled(error)) {
                     markCanvasTaskCanceled(nodeId, task.id);
@@ -732,15 +745,18 @@ function InfiniteCanvasPage() {
                     const resultReceivedAt = Date.now();
                     const image = start.images[0];
                     if (!image) throw new Error("图片接口没有返回图片");
-                    const defaultImageSize = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-                    const localImage: UploadedImage = {
-                        url: image.dataUrl,
-                        storageKey: "",
-                        width: defaultImageSize.width,
-                        height: defaultImageSize.height,
-                        bytes: 0,
-                        mimeType: "image/png",
-                    };
+                    let uploaded: UploadedImage | null = null;
+                    let storageFailure = "";
+                    try {
+                        uploaded = await uploadImage(image.dataUrl, { title: params.prompt.slice(0, 80), source: "generated", metadata: { projectId, nodeId: params.targetNodeId, originNodeId: params.originNodeId } });
+                    } catch (error) {
+                        storageFailure = error instanceof Error ? error.message : "图片本地处理失败";
+                    }
+                    if (!uploaded) {
+                        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+                        uploaded = { url: image.dataUrl, storageKey: "", width: spec.width, height: spec.height, bytes: 0, mimeType: "image/png" };
+                        message.warning("图片转存失败，已使用源地址，访问可能较慢");
+                    }
                     void settleGenerationCharge(start.chargeRequestId || "", "success");
                     const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
                     setNodes((prev) =>
@@ -750,17 +766,11 @@ function InfiniteCanvasPage() {
                                 : item,
                         ),
                     );
-                    // 方案 B：先展示，后台转存；失败只提示，不阻塞结果。
-                    void uploadImage(image.dataUrl, { title: params.prompt.slice(0, 80), source: "generated", metadata: { projectId, nodeId: params.targetNodeId, originNodeId: params.originNodeId } })
-                        .then((stored) => {
-                            setNodes((prev) => prev.map((item) => item.id === params.targetNodeId ? { ...item, metadata: { ...item.metadata, content: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, naturalWidth: stored.width, naturalHeight: stored.height, bytes: stored.bytes, mimeType: stored.mimeType } } : item));
-                            reportCanvasImageLog(params.config, params.prompt, stored, params.references?.length || 0, Boolean(params.mask), createdAt, { requestParams: start.requestParams, responseResult: start.responseResult }, resultReceivedAt, Date.now());
-                        })
-                        .catch((storageError: unknown) => {
-                            reportCanvasImageLog(params.config, params.prompt, localImage, params.references?.length || 0, Boolean(params.mask), createdAt, { requestParams: start.requestParams, responseResult: { upstreamResponse: start.responseResult, localError: buildAiErrorResponseResult(storageError) } }, resultReceivedAt, Date.now());
-                            message.warning("图片已生成，但转存失败，刷新后可能丢失");
-                        });
-                    return localImage;
+                    reportCanvasImageLog(params.config, params.prompt, uploaded, params.references?.length || 0, Boolean(params.mask), createdAt, {
+                        requestParams: start.requestParams,
+                        responseResult: storageFailure ? { upstreamResponse: start.responseResult, localError: `图片转存失败：${storageFailure}` } : start.responseResult,
+                    }, resultReceivedAt, Date.now());
+                    return uploaded;
                 }
                 const task: CanvasGenerationTaskMetadata = { ...start.task, kind: "image", createdAt, phase: "waiting", referenceImageCount: params.references?.length || 0, hasMask: Boolean(params.mask) };
                 resumedCanvasTaskIdsRef.current.add(params.targetNodeId);
@@ -3347,18 +3357,20 @@ function InfiniteCanvasPage() {
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
                     try {
                         const audioOutcome = await requestAudioGenerationWithCharge({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, effectivePrompt, { signal: controller.signal });
-                        // 方案 B：上游返回就展示，本地转存放后台；失败只提示，不阻塞播放。
+                        let audio: UploadedFile | null = null;
+                        let storageFailure = "";
+                        try {
+                            audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, effectivePrompt.slice(0, 80));
+                        } catch (error) {
+                            storageFailure = error instanceof Error ? error.message : "音频本地转存失败";
+                        }
+                        if (!audio) {
+                            const localUrl = typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result);
+                            audio = { url: localUrl, storageKey: "", bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size, mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg" };
+                            message.warning("音频转存失败，已使用源地址，访问可能较慢");
+                        }
                         void settleGenerationCharge(audioOutcome.chargeRequestId, "success");
-                        const localAudio: UploadedFile = {
-                            url: typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result),
-                            storageKey: "",
-                            bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size,
-                            mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg",
-                        };
-                        setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(localAudio), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
-                        void storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, effectivePrompt.slice(0, 80))
-                            .then((stored) => setNodes((prev) => prev.map((node) => node.id === audioId ? { ...node, metadata: { ...node.metadata, content: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType, durationMs: stored.durationMs } } : node)))
-                            .catch(() => message.warning("音频已生成，但转存失败，刷新后可能丢失"));
+                        setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio!), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
                     } finally {
                         finishGenerationRequest(audioId, controller);
                     }
@@ -3570,18 +3582,20 @@ function InfiniteCanvasPage() {
                 }
                 if (node.type === CanvasNodeType.Audio) {
                     const audioOutcome = await requestAudioGenerationWithCharge({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, prompt, { signal: controller.signal });
-                    // 方案 B：上游返回就展示，本地转存放后台；失败只提示，不阻塞播放。
+                    let audio: UploadedFile | null = null;
+                    let storageFailure = "";
+                    try {
+                        audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, prompt.slice(0, 80));
+                    } catch (error) {
+                        storageFailure = error instanceof Error ? error.message : "音频本地转存失败";
+                    }
+                    if (!audio) {
+                        const localUrl = typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result);
+                        audio = { url: localUrl, storageKey: "", bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size, mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg" };
+                        message.warning("音频转存失败，已使用源地址，访问可能较慢");
+                    }
                     void settleGenerationCharge(audioOutcome.chargeRequestId, "success");
-                    const localAudio: UploadedFile = {
-                        url: typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result),
-                        storageKey: "",
-                        bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size,
-                        mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg",
-                    };
-                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, ...audioMetadata(localAudio), prompt, ...buildAudioGenerationMetadata(generationConfig) } } : item)));
-                    void storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, prompt.slice(0, 80))
-                        .then((stored) => setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, content: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, bytes: stored.bytes, mimeType: stored.mimeType, durationMs: stored.durationMs } } : item)))
-                        .catch(() => message.warning("音频已生成，但转存失败，刷新后可能丢失"));
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, ...audioMetadata(audio!), prompt, ...buildAudioGenerationMetadata(generationConfig) } } : item)));
                     return;
                 }
 
