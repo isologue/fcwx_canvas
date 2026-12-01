@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [优化] Docker Compose 增加容器日志轮转（10MB × 5）。
+
 + [修复] 同步 .env.example 与 Docker Compose 到当前三容器架构，清理废弃环境变量。
 
 + [优化] 图片模式模型选择移到类型选择后面，与视频模式一致。

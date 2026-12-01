@@ -18,6 +18,11 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   server:
     image: infinite-canvas-server:local
@@ -52,6 +57,11 @@ services:
       retries: 6
       start_period: 10s
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   app:
     image: infinite-canvas:local
@@ -74,6 +84,11 @@ services:
       # 前端把 /api/* 转发到 Go 后端，浏览器看到的仍是同源 3003。
       GO_API_ORIGIN: ${GO_API_ORIGIN:-http://server:8080}
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
 volumes:
   infinite-canvas-postgres-data:

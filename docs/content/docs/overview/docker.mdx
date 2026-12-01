@@ -38,6 +38,12 @@ cd web && bun install && bun run dev
 
 本地 compose 自带一个仅用于开发的默认 `ENCRYPTION_KEY`；如果继续用本地卷里的数据，不要换成另一个值。
 
+## 日志轮转
+
+两个 compose 文件都已给 `postgres`、`server`、`app` 配置 json-file 日志轮转：单文件 10MB、最多保留 5 个（约 50MB/容器）。
+
+如需调整，修改对应服务的 `logging.options.max-size` / `max-file` 即可；`docker compose logs` 仍可正常查看。
+
 ## 文档站镜像
 
 文档站位于 `docs/` 目录，按带服务端能力的 Next.js standalone 应用单独构建，不打进主应用镜像。

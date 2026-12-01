@@ -9,6 +9,7 @@ description: 当前版本已实现但仍需人工验证的变更项
   - `docker-compose.yml` 补上 Go 服务端和 Postgres 的完整拓扑（之前只有旧版单 app 镜像），端口改为 3003，`GO_API_ORIGIN` 指向 `server:8080`，`ENCRYPTION_KEY` 改为必填。
   - 本地 `.env` 显式补上当前实际使用的 `ENCRYPTION_KEY`（与 local compose 默认一致），避免换 compose 后旧密钥密文无法解密；`.env` 仍被 gitignore，没有提交。
   - README、快速开始、Docker 部署文档同步更新为「Postgres + Go server + Next」三容器，端口 3003；Render 文档和 `render.yaml` 标注为旧版单服务配置，当前请优先用 Docker Compose。
+  - 两个 compose 文件的 `postgres` / `server` / `app` 都补充了 `json-file` 日志轮转：`max-size: 10m`、`max-file: 5`，避免容器日志无限增长。
   - 已验证：`docker compose -f docker-compose.local.yml config`、`docker compose -f docker-compose.yml config` 均通过，生产 compose 的 app/server 镜像可以构建；未切换运行中的本地栈，避免影响当前数据。- 兑换码统计修复：
   - 「未使用 / 未使用额度」原来统计的是当前筛选结果的条数与总额（没限制 `status = 'unused'`），所以两张码都已使用时仍显示「未使用 2 / 额度 200」。现在统计固定只算未使用，并保留批次/关键词筛选，不跟随状态筛选。
   - 顺带修复关键词搜索的 `OR` 没加括号，导致搜索备注时可能绕过状态/批次筛选的问题。

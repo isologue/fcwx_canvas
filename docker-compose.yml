@@ -16,6 +16,11 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   server:
     image: infinite-canvas-server:latest
@@ -46,6 +51,11 @@ services:
       retries: 6
       start_period: 10s
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   app:
     image: infinite-canvas:latest
@@ -69,6 +79,11 @@ services:
       # Next 把 /go-api/* 与 /api/ai-proxy 转发到 Go 服务端。
       GO_API_ORIGIN: ${GO_API_ORIGIN:-http://server:8080}
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
 volumes:
   infinite-canvas-postgres-data:
