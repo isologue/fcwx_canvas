@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -14,7 +16,12 @@ import (
 
 const maxTaskCaptureBodyBytes = 2 << 20
 
-var taskVerifyClient = &http.Client{Timeout: 10 * time.Second}
+var taskVerifyClient = &http.Client{
+	Timeout: 10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // captureTaskFromResponse 从创建响应里提取上游任务 ID / 状态轮询地址。
 // 图片任务响应自带 poll_url 时优先使用；其它协议按创建地址推导。
@@ -23,14 +30,53 @@ func captureTaskFromResponse(targetURL string, body []byte) (string, string) {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", ""
 	}
+	if !isAsyncTaskResponse(payload) {
+		return "", ""
+	}
 	taskID := findTaskID(payload)
 	if taskID == "" {
 		return "", ""
 	}
-	if pollURL := findPollURL(payload); pollURL != "" {
+	if pollURL := findPollURL(payload); pollURL != "" && sameOrigin(targetURL, pollURL) {
 		return taskID, pollURL
 	}
 	return taskID, deriveTaskPollURL(targetURL, taskID)
+}
+
+func isAsyncTaskResponse(value any) bool {
+	node, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	if findPollURL(node) != "" {
+		return true
+	}
+	for _, key := range []string{"task_id", "taskId", "task", "name"} {
+		if raw, ok := node[key]; ok && stringValue(raw) != "" {
+			return true
+		}
+	}
+	if _, ok := node["done"].(bool); ok {
+		return true
+	}
+	status := findTaskStatus(node)
+	switch status {
+	case "pending", "queued", "running", "processing", "in_progress", "created":
+		return true
+	}
+	return false
+}
+
+func sameOrigin(left, right string) bool {
+	a, err := url.Parse(strings.TrimSpace(left))
+	if err != nil || a.Host == "" {
+		return false
+	}
+	b, err := url.Parse(strings.TrimSpace(right))
+	if err != nil || b.Host == "" {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 func findTaskID(value any) string {
@@ -145,7 +191,7 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 			Method:       method,
 			Header:       header,
 			Body:         reader,
-			UserIsAdmin:  true,
+			UserIsAdmin:  false,
 		})
 		if err != nil {
 			return 0, nil, err
@@ -166,7 +212,8 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 		}
 	}
 	if statusCode == http.StatusNotFound || statusCode == http.StatusGone {
-		return true
+		// 仅凭任务地址 404 不能证明任务失败，避免同步响应伪造任务后退款。
+		return false
 	}
 	if statusCode < 200 || statusCode >= 300 {
 		return false
@@ -189,7 +236,7 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 		}
 		return false
 	}
-	if hasPayloadError(payload) && findResultURLs(payload) == nil {
+	if len(findResultURLs(payload)) == 0 && hasPayloadError(payload) {
 		return true
 	}
 	return false
@@ -249,7 +296,22 @@ func findResultURLs(value any) []string {
 func hasPayloadError(value any) bool {
 	switch node := value.(type) {
 	case map[string]any:
-		for _, key := range []string{"error", "fail_reason", "message"} {
+		if raw, ok := node["error"]; ok {
+			switch item := raw.(type) {
+			case string:
+				if strings.TrimSpace(item) != "" {
+					return true
+				}
+			case map[string]any:
+				if strings.TrimSpace(stringValue(item["message"])) != "" {
+					return true
+				}
+				if strings.TrimSpace(stringValue(item["code"])) != "" {
+					return true
+				}
+			}
+		}
+		for _, key := range []string{"fail_reason", "message"} {
 			if raw, ok := node[key]; ok && stringValue(raw) != "" {
 				return true
 			}
@@ -271,6 +333,9 @@ func sourceURLReachable(raw string) bool {
 		}
 		return false
 	}
+	if !isPublicHTTPURL(raw) {
+		return false
+	}
 	request, err := http.NewRequest(http.MethodGet, raw, nil)
 	if err != nil {
 		return false
@@ -282,4 +347,28 @@ func sourceURLReachable(raw string) bool {
 	}
 	defer response.Body.Close()
 	return response.StatusCode >= 200 && response.StatusCode < 400
+}
+
+func isPublicHTTPURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return false
+	}
+	if ip := net.ParseIP(parsed.Hostname()); ip != nil {
+		return isPublicIP(ip)
+	}
+	ips, err := net.LookupIP(parsed.Hostname())
+	if err != nil || len(ips) == 0 {
+		return false
+	}
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPublicIP(ip net.IP) bool {
+	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified() && !ip.IsMulticast()
 }

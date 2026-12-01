@@ -213,13 +213,14 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	bodyReader := io.Reader(result.Body)
 	if billableWrite && requestID != "" && result.Status >= 200 && result.Status < 300 && strings.Contains(strings.ToLower(result.Header.Get("Content-Type")), "json") {
 		captured, readErr := io.ReadAll(io.LimitReader(result.Body, maxTaskCaptureBodyBytes+1))
-		if readErr == nil {
-			bodyReader = bytes.NewReader(captured)
-			if len(captured) <= maxTaskCaptureBodyBytes {
-				if taskID, pollURL := captureTaskFromResponse(targetURL, captured); taskID != "" {
-					if err := h.credits.SaveChargeTask(session.ID, requestID, taskID, pollURL); err != nil {
-						log.Printf("记录上游任务失败 user=%s request=%s: %v", session.ID, requestID, err)
-					}
+		if len(captured) > 0 {
+			// 超过上限时把已读前缀和剩余响应一起转发，绝不能只转发前缀。
+			bodyReader = io.MultiReader(bytes.NewReader(captured), result.Body)
+		}
+		if readErr == nil && len(captured) <= maxTaskCaptureBodyBytes {
+			if taskID, pollURL := captureTaskFromResponse(targetURL, captured); taskID != "" {
+				if err := h.credits.SaveChargeTask(session.ID, requestID, taskID, pollURL); err != nil {
+					log.Printf("记录上游任务失败 user=%s request=%s: %v", session.ID, requestID, err)
 				}
 			}
 		}

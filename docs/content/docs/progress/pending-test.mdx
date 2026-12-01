@@ -4,6 +4,13 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
+- 计费安全复核第二轮记录：
+  - 创建响应超过 2 MiB 时不再只转发前缀；已读内容与剩余响应一起转发，避免截断 base64/JSON。
+  - 只从明确的异步任务响应（task_id/taskId/task/name、pending 状态、poll_url 等）记录任务 ID；同步响应里的普通 id 不再当任务。
+  - 上游 poll_url 只接受与创建地址同 scheme/host 的地址，否则按创建地址推导；服务端核实不使用管理员绕过，渠道密钥不会发往任意主机。
+  - 服务端核实任务只认显式 failed/cancelled/expired/error；404/410 不再直接视为失败。
+  - 结果源探测只访问公网 http(s)，不跟随重定向；错误字段支持字符串和对象 `error.message`，无结果时才判失败。
+  - 已用本地 mock 验证：3 MiB JSON 完整转发；同步 id 不记录任务且 fake failed 不退款；任务核查仍能正常退款。
 - 计费安全复核修复记录（本轮改动汇总）：
   - 创建任务时缓存 JSON 响应，记录 `upstream_task_id` / `upstream_poll_url`；用户提交 `outcome=failed` 后由服务端查询上游终态，确认失败、或任务已完成但结果源不可访问时才退款。
   - 成功任务、仍在进行中的任务、没有任务信息的旧流水提交 failed 都不退款，避免成功生成后截获 success 改报 failed 套现。
