@@ -702,7 +702,6 @@ function InfiniteCanvasPage() {
                 finishCanvasTask(nodeId, undefined, error);
                 if (manual) message.error(errorDetails);
             } finally {
-                canvasPollErrorsRef.current.delete(nodeId);
                 activeCanvasTaskIdsRef.current.delete(nodeId);
             }
         },
