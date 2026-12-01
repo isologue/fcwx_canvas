@@ -48,6 +48,8 @@ export type AiConfig = {
     referenceImageRequestFormat: ReferenceImageRequestFormat;
     channels: ModelChannel[];
     model: string;
+    /** 画布等场景显式带上用户模型 ID，供代理按用户模型定价；为空表示用渠道模型价。 */
+    userModelId?: string;
     imageModel: string;
     videoModel: string;
     textModel: string;
@@ -653,8 +655,9 @@ export function setActiveUserModelId(userModelId: string) {
     activeUserModelId = userModelId;
 }
 
-export function buildAiProxyUrl(targetUrl: string, channelId?: string) {
-    const um = activeUserModelId ? `um=${encodeURIComponent(activeUserModelId)}` : "";
+export function buildAiProxyUrl(targetUrl: string, channelId?: string, userModelId?: string) {
+    const umValue = userModelId ?? activeUserModelId;
+    const um = umValue ? `um=${encodeURIComponent(umValue)}` : "";
     /*
      * 托管密钥必须走本站 /api/ai-proxy 由 Go 注入真实密钥。
      * 此时忽略本地转发代理：那条路径会把请求直连上游，

@@ -10,7 +10,7 @@ import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveM
 type RequestOptions = { signal?: AbortSignal };
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), config.userModelId);
 }
 
 function aiHeaders(config: AiConfig) {

@@ -23,7 +23,7 @@ import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { consumePendingGenerationCharges, settleGenerationCharge } from "@/services/ai-request-guard";
-import { isUserModelValue } from "@/stores/use-user-model-store";
+import { isUserModelValue, userModelIdOf } from "@/stores/use-user-model-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
@@ -727,11 +727,12 @@ function InfiniteCanvasPage() {
             try {
                 // 用户模型按候选顺序尝试；普通渠道模型直接用。
                 const imageModels = await resolveGenerationModels(params.config.model);
+                const imageConfig = { ...params.config, userModelId: isUserModelValue(params.config.model) ? userModelIdOf(params.config.model) : "" };
                 let start: Awaited<ReturnType<typeof createImageGenerationTask>> | null = null;
                 let lastImageError: unknown = null;
                 for (const attemptModel of imageModels) {
                     try {
-                        start = await createImageGenerationTask({ ...params.config, model: attemptModel }, params.prompt, params.references || [], params.mask, { signal: params.signal, deferChargeSettlement: true });
+                        start = await createImageGenerationTask({ ...imageConfig, model: attemptModel }, params.prompt, params.references || [], params.mask, { signal: params.signal, deferChargeSettlement: true });
                         break;
                     } catch (error) {
                         if (params.signal?.aborted) throw error;
@@ -796,11 +797,12 @@ function InfiniteCanvasPage() {
             const createdAt = Date.now();
             // 用户模型按候选顺序尝试建任务。
             const videoModels = await resolveGenerationModels(params.config.model);
+            const videoConfig = { ...params.config, userModelId: isUserModelValue(params.config.model) ? userModelIdOf(params.config.model) : "" };
             let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
             let lastVideoError: unknown = null;
             for (const attemptModel of videoModels) {
                 try {
-                    task = await createVideoGenerationTask({ ...params.config, model: attemptModel }, params.prompt, params.references, params.videoReferences, params.audioReferences, { signal: params.signal });
+                    task = await createVideoGenerationTask({ ...videoConfig, model: attemptModel }, params.prompt, params.references, params.videoReferences, params.audioReferences, { signal: params.signal });
                     break;
                 } catch (error) {
                     if (params.signal?.aborted) throw error;
@@ -2991,7 +2993,8 @@ function InfiniteCanvasPage() {
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
-            const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            const baseConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            const generationConfig = { ...baseConfig, userModelId: isUserModelValue(baseConfig.model) ? userModelIdOf(baseConfig.model) : "" };
             // 普通用户只能用用户模型：画布节点里残留的渠道模型不能直接生成。
             if (useUserStore.getState().user?.role !== "admin" && !isUserModelValue(generationConfig.model)) {
                 message.warning("暂无可用模型，请联系管理员");
@@ -3343,7 +3346,7 @@ function InfiniteCanvasPage() {
                     if (!isEmptyAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
                     try {
-                        const audioOutcome = await requestAudioGenerationWithCharge(generationConfig, effectivePrompt, { signal: controller.signal });
+                        const audioOutcome = await requestAudioGenerationWithCharge({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, effectivePrompt, { signal: controller.signal });
                         let audio: UploadedFile;
                         try {
                             audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, effectivePrompt.slice(0, 80));
@@ -3480,8 +3483,12 @@ function InfiniteCanvasPage() {
                           size: savedImageMetadata.size || effectiveConfig.size,
                           background: savedImageMetadata.background ?? effectiveConfig.background,
                           count: "1",
+                          userModelId: isUserModelValue(savedImageMetadata.model || "") ? userModelIdOf(savedImageMetadata.model || "") : "",
                       }
-                    : { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
+                    : (() => {
+                          const retryConfig = { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
+                          return { ...retryConfig, userModelId: isUserModelValue(retryConfig.model) ? userModelIdOf(retryConfig.model) : "" };
+                      })();
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true);
                 return;
@@ -3559,7 +3566,7 @@ function InfiniteCanvasPage() {
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {
-                    const audioOutcome = await requestAudioGenerationWithCharge(generationConfig, prompt, { signal: controller.signal });
+                    const audioOutcome = await requestAudioGenerationWithCharge({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, prompt, { signal: controller.signal });
                     let audio: UploadedFile;
                     try {
                         audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, prompt.slice(0, 80));

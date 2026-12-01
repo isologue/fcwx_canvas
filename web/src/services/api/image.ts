@@ -758,7 +758,7 @@ function withSystemPrompt(config: AiConfig, prompt: string) {
 }
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), config.userModelId);
 }
 
 async function requestImageTaskStatus(config: AiConfig, task: ImageGenerationTask, options?: RequestOptions) {

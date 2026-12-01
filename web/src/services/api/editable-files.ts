@@ -98,7 +98,7 @@ async function requestJson<T>(config: AiConfig, url: string, data?: unknown): Pr
     try {
         response = await axios.request<{ error?: { message?: string }; msg?: string; message?: string; [key: string]: unknown }>({
             method: data === undefined ? "GET" : "POST",
-            url: buildAiProxyUrl(url, proxyChannelId(config)),
+            url: buildAiProxyUrl(url, proxyChannelId(config), config.userModelId),
             headers: { Authorization: `Bearer ${config.apiKey}`, ...(data === undefined ? {} : { "Content-Type": "application/json" }) },
             ...(data === undefined ? {} : { data }),
         });

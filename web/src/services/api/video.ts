@@ -40,7 +40,7 @@ export function videoTaskPollInterval(task: Pick<VideoGenerationTask, "provider"
 }
 
 function aiApiUrl(config: AiConfig, path: string, extraQuery?: Record<string, string>) {
-    const url = buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
+    const url = buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), config.userModelId);
     if (!extraQuery) return url;
     const query = new URLSearchParams(extraQuery).toString();
     return `${url}${url.includes("?") ? "&" : "?"}${query}`;
