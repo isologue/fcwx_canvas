@@ -855,7 +855,15 @@ function InfiniteCanvasPage() {
         resumedCanvasTaskIdsRef.current.clear();
         const restore = async () => {
             const project = await fetchCanvasProject(projectId);
-            const restoredNodes = await hydrateCanvasImages(resetInterruptedGeneration(project.nodes));
+            const configSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
+            const restoredNodes = await hydrateCanvasImages(
+                resetInterruptedGeneration(project.nodes).map((node) =>
+                    // 旧版配置节点默认 340×240，内容会被截断，加载时自动放宽；用户手动改过的大小保持不动。
+                    node.type === CanvasNodeType.Config && node.width <= 340 && node.height <= 240
+                        ? { ...node, width: configSpec.width, height: configSpec.height }
+                        : node,
+                ),
+            );
             const restoredSessions = await hydrateAssistantImages(project.chatSessions || []);
             projectCreatedAtRef.current = project.createdAt;
             setProjectTitle(project.title);
