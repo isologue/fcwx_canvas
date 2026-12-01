@@ -59,7 +59,6 @@ type ExportChannelModel struct {
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   float64  `json:"creditCost"`
 	RelayGroup   string   `json:"relayGroup"`
 	Enabled      bool     `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
@@ -101,7 +100,6 @@ type ChannelModelImportItem struct {
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   float64  `json:"creditCost"`
 	RelayGroup   string   `json:"relayGroup"`
 	Enabled      *bool    `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
@@ -139,7 +137,6 @@ func (s *ConfigTransferService) ExportChannels() (ChannelsExport, error) {
 			ModelName:    row.ModelName,
 			DisplayName:  row.DisplayName,
 			Capabilities: row.Capabilities,
-			CreditCost:   CentsToCredits(row.CreditCost),
 			RelayGroup:   row.RelayGroup,
 			Enabled:      row.Enabled,
 			SortOrder:    row.SortOrder,
@@ -278,10 +275,6 @@ func (s *ConfigTransferService) ImportChannels(input ChannelsImport) (ChannelsIm
 					if err != nil {
 						return err
 					}
-					creditCost, err := CreditsToCents(modelItem.CreditCost)
-					if err != nil {
-						return err
-					}
 					modelEnabled := true
 					if modelItem.Enabled != nil {
 						modelEnabled = *modelItem.Enabled
@@ -290,7 +283,7 @@ func (s *ConfigTransferService) ImportChannels(input ChannelsImport) (ChannelsIm
 					var existing model.ChannelModel
 					modelFound := tx.Where("credential_id = ? AND model_name = ?", credential.ID, modelName).First(&existing).Error == nil
 					modelUpdates := map[string]any{
-						"display_name": displayName, "capabilities": string(capsJSON), "credit_cost": creditCost,
+						"display_name": displayName, "capabilities": string(capsJSON),
 						"relay_group": strings.TrimSpace(modelItem.RelayGroup), "enabled": modelEnabled,
 						"sort_order": modelItem.SortOrder, "updated_at": time.Now(),
 					}
@@ -301,9 +294,9 @@ func (s *ConfigTransferService) ImportChannels(input ChannelsImport) (ChannelsIm
 					} else {
 						now := time.Now()
 						if err := tx.Exec(`INSERT INTO channel_models
-							(id, credential_id, model_name, display_name, capabilities, credit_cost, relay_group, enabled, sort_order, created_at, updated_at)
-							VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)`,
-							newID(), credential.ID, modelName, displayName, string(capsJSON), creditCost,
+							(id, credential_id, model_name, display_name, capabilities, relay_group, enabled, sort_order, created_at, updated_at)
+							VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+							newID(), credential.ID, modelName, displayName, string(capsJSON),
 							strings.TrimSpace(modelItem.RelayGroup), modelEnabled, modelItem.SortOrder, now, now).Error; err != nil {
 							return err
 						}

@@ -4,7 +4,11 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- 修复画布用用户模型生成不扣点：
+- 渠道价格移除，点数统一在用户模型配置：
+  - 渠道管理不再有「点数 / 每次消耗点数」列和表单项，接口 `channel_models` 视图与渠道配置导出也不再返回 `creditCost`；渠道只负责上游地址、密钥、协议、能力、中转分组。
+  - Go 代理不再按渠道模型价兜底：请求没有 `um`（管理员切到渠道模型调试、旧客户端）时不扣平台点数；正常用户/画布请求都由用户模型 `credit_cost` + `billing_mode` 计费。
+  - 数据库保留历史列 `channel_models.credit_cost`，但不再读取或配置，旧值不会影响计费。
+  - 已验证：`/admin/channels` 不再返回 creditCost；渠道导出模型字段只有 modelName/displayName/capabilities/relayGroup/enabled/sortOrder；渠道管理页无点数列/表单项，顶部提示点数统一在用户模型配置；Go build/test、tsc、Next build 通过并已部署。- 修复画布用用户模型生成不扣点：
   - 原因：画布只把用户模型解析成渠道模型后再发请求，没有像快速创作那样 `setActiveUserModelId`，代理 URL 缺少 `um` 参数；Go 端按渠道模型价计费，而该渠道模型 `credit_cost` 是 0，所以生成成功但没有消费流水。
   - 修复：给 `AiConfig` 增加内部字段 `userModelId`，画布的图片/视频/音频/文件/文本（含重试）在发请求时显式带上用户模型 ID；`buildAiProxyUrl` 用它覆盖全局值，代理按用户模型价格扣点，不再依赖全局状态。
   - 已实测：复制一个临时画布（不改原项目），用截图里的参考文本直接生成 1 张图，产生 `consume -100`（1 点）流水；测试项目已删除，测试消耗的 1 点已退回，admin 余额恢复 1008 点。

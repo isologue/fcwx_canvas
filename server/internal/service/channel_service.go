@@ -53,14 +53,13 @@ type CredentialView struct {
 	Models                      []ModelView `json:"models"`
 }
 
-// ModelView 是用户可选的模型，只暴露名称、能力与点数。
+// ModelView 是渠道模型，只暴露名称、能力和中转分组；点数统一由用户模型配置。
 type ModelView struct {
 	ID           string   `json:"id"`
 	CredentialID string   `json:"credentialId"`
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   float64  `json:"creditCost"`
 	RelayGroup   string   `json:"relayGroup"`
 	Enabled      bool     `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
@@ -124,7 +123,6 @@ func (s *ChannelService) attachCredentials(channels []model.Channel, onlyEnabled
 			ModelName:    item.ModelName,
 			DisplayName:  item.DisplayName,
 			Capabilities: item.Capabilities,
-			CreditCost:   CentsToCredits(item.CreditCost),
 			RelayGroup:   item.RelayGroup,
 			Enabled:      item.Enabled,
 			SortOrder:    item.SortOrder,
@@ -364,7 +362,6 @@ type ModelInput struct {
 	ModelName    string   `json:"modelName"`
 	DisplayName  string   `json:"displayName"`
 	Capabilities []string `json:"capabilities"`
-	CreditCost   float64  `json:"creditCost"`
 	RelayGroup   string   `json:"relayGroup"`
 	Enabled      *bool    `json:"enabled"`
 	SortOrder    int      `json:"sortOrder"`
@@ -398,17 +395,12 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	if id == "" {
 		id = newID()
 	}
-	creditCost, err := CreditsToCents(input.CreditCost)
-	if err != nil {
-		return err
-	}
 	row := model.ChannelModel{
 		ID:           id,
 		CredentialID: credentialID,
 		ModelName:    modelName,
 		DisplayName:  defaultString(strings.TrimSpace(input.DisplayName), modelName),
 		Capabilities: capabilities,
-		CreditCost:   creditCost,
 		RelayGroup:   strings.TrimSpace(input.RelayGroup),
 		Enabled:      enabled,
 		SortOrder:    input.SortOrder,
@@ -423,7 +415,6 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 		"model_name":    row.ModelName,
 		"display_name":  row.DisplayName,
 		"capabilities":  string(capabilitiesJSON),
-		"credit_cost":   row.CreditCost,
 		"relay_group":   row.RelayGroup,
 		"enabled":       row.Enabled,
 		"sort_order":    row.SortOrder,
@@ -444,9 +435,9 @@ func (s *ChannelService) SaveModel(input ModelInput) error {
 	now := time.Now()
 	if err := s.db.Exec(
 		`INSERT INTO channel_models
-			(id, credential_id, model_name, display_name, capabilities, credit_cost, relay_group, enabled, sort_order, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)`,
-		row.ID, row.CredentialID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.CreditCost, row.RelayGroup, row.Enabled, row.SortOrder, now, now,
+			(id, credential_id, model_name, display_name, capabilities, relay_group, enabled, sort_order, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+		row.ID, row.CredentialID, row.ModelName, row.DisplayName, string(capabilitiesJSON), row.RelayGroup, row.Enabled, row.SortOrder, now, now,
 	).Error; err != nil {
 		return err
 	}
@@ -546,7 +537,6 @@ func (s *ChannelService) modelsForCredential(credentialID string, onlyEnabled bo
 			ModelName:    item.ModelName,
 			DisplayName:  item.DisplayName,
 			Capabilities: item.Capabilities,
-			CreditCost:   CentsToCredits(item.CreditCost),
 			RelayGroup:   item.RelayGroup,
 			Enabled:      item.Enabled,
 			SortOrder:    item.SortOrder,

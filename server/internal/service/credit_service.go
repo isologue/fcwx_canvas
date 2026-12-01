@@ -42,19 +42,6 @@ func (s *CreditService) Balance(userID string) (int64, error) {
 	return user.CreditBalance, nil
 }
 
-// ModelCost 按密钥与模型名查出单次消耗点数。
-func (s *CreditService) ModelCost(credentialID, modelName string) (int64, error) {
-	var item model.ChannelModel
-	err := s.db.Where("credential_id = ? AND model_name = ?", credentialID, modelName).First(&item).Error
-	if err != nil {
-		return 0, ErrUnknownModel
-	}
-	if !item.Enabled {
-		return 0, ErrUnknownModel
-	}
-	return item.CreditCost, nil
-}
-
 // UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
 func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64, string, error) {
 	var item model.UserModel

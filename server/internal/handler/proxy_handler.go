@@ -417,27 +417,20 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 	if modelName == "" {
 		return service.ChargeResult{Skipped: true}, nil
 	}
-	// 走用户模型的请求按用户模型定价（支持按次/按秒），否则退回渠道模型单价。
-	if userModelID != "" {
-		cost, displayName, err := h.credits.UserModelCost(userModelID, seconds)
-		if err == nil && displayName != "" {
-			modelName = displayName
-		} else if err != nil {
-			return service.ChargeResult{Skipped: true}, nil
-		}
-		// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
-		return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName)
-	}
-	if modelName == "" || credentialID == "" {
+	// 点数统一按用户模型配置；渠道模型只负责上游接入，不再配置价格。
+	// 没有 um 的请求（管理员切到渠道模型调试、旧客户端）不扣平台点数。
+	if userModelID == "" {
 		return service.ChargeResult{Skipped: true}, nil
 	}
-	cost, err := h.credits.ModelCost(credentialID, modelName)
+	cost, displayName, err := h.credits.UserModelCost(userModelID, seconds)
 	if err != nil {
-		// 模型不在库里（例如临时模型名）不阻断调用，也不扣点。
 		return service.ChargeResult{Skipped: true}, nil
 	}
-	// 管理员同样按渠道模型单价扣点。
-	return h.credits.Charge(session.ID, credentialID, modelName, cost, modelName)
+	if displayName != "" {
+		modelName = displayName
+	}
+	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
+	return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName)
 }
 
 // extractSeconds 从请求体里取时长，供按秒计费用；取不到按 1 秒算。

@@ -6,7 +6,7 @@ import { KeyRound, Download, Pencil, Plus, RefreshCw, Star, Trash2, Upload } fro
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS, CapabilityPicker } from "@/app/admin/components/capability-picker";
-import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
+import { InlineText } from "@/app/admin/components/inline-fields";
 import { useConfigTransfer } from "@/hooks/use-config-transfer";
 import { FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
 import { fetchRelayGroups } from "@/services/api/wallet";
@@ -17,7 +17,6 @@ type ChannelModel = {
     credentialId: string;
     modelName: string;
     capabilities: string[];
-    creditCost: number;
     relayGroup: string;
     enabled: boolean;
     sortOrder: number;
@@ -72,7 +71,6 @@ type ModelForm = {
     credentialId: string;
     modelName: string;
     capabilities: string[];
-    creditCost: number;
     relayGroup: string;
     enabled: boolean;
     sortOrder: number;
@@ -339,7 +337,6 @@ export default function AdminChannelsPage() {
                         modelName: item.name,
                         displayName: "",
                         capabilities: item.capabilities,
-                        creditCost: 0,
                         enabled: true,
                         sortOrder: credential.models.length + index,
                     }),
@@ -361,8 +358,8 @@ export default function AdminChannelsPage() {
         setEditingModel({ model: model || null, credential });
         modelForm.setFieldsValue(
             model
-                ? { id: model.id, credentialId: credential.id, modelName: model.modelName, capabilities: model.capabilities, creditCost: model.creditCost, relayGroup: model.relayGroup, enabled: model.enabled, sortOrder: model.sortOrder }
-                : { credentialId: credential.id, modelName: "", capabilities: ["image"], creditCost: 0, relayGroup: "", enabled: true, sortOrder: credential.models.length },
+                ? { id: model.id, credentialId: credential.id, modelName: model.modelName, capabilities: model.capabilities, relayGroup: model.relayGroup, enabled: model.enabled, sortOrder: model.sortOrder }
+                : { credentialId: credential.id, modelName: "", capabilities: ["image"], relayGroup: "", enabled: true, sortOrder: credential.models.length },
         );
         setModelOpen(true);
     };
@@ -421,7 +418,6 @@ export default function AdminChannelsPage() {
                     modelName: next.modelName,
                     displayName: "",
                     capabilities: next.capabilities,
-                    creditCost: next.creditCost,
                     relayGroup: next.relayGroup || "",
                     enabled: next.enabled,
                     sortOrder: next.sortOrder,
@@ -476,7 +472,7 @@ export default function AdminChannelsPage() {
                         <div>
                             <h1 className="text-lg font-semibold text-fg">渠道管理</h1>
                             <p className="mt-1 max-w-3xl text-sm text-fg-muted">
-                                一个渠道是一个上游地址，下面可以加多把密钥；每把密钥单独配协议，并各自拉取/维护模型。用户模型按密钥里的模型顺序做失败切换；模型行的「默认」写入全站默认（新用户/访客继承）。「中转分组」用于用户绑定 MOAI 后的 BYOK 路由。
+                                一个渠道是一个上游地址，下面可以加多把密钥；每把密钥单独配协议，并各自拉取/维护模型。用户模型按密钥里的模型顺序做失败切换；模型行的「默认」写入全站默认（新用户/访客继承）。「中转分组」用于用户绑定 MOAI 后的 BYOK 路由。渠道只负责上游接入，点数统一在「用户模型」里配置。
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -556,7 +552,6 @@ export default function AdminChannelsPage() {
                                                         <span className="min-w-0 flex-1">模型名</span>
                                                         <span className="w-[238px] shrink-0">能力</span>
                                                         <span className="w-[148px] shrink-0">中转分组</span>
-                                                        <span className="w-[92px] shrink-0 text-right">点数</span>
                                                         <span className="w-[64px] shrink-0 text-center">启用</span>
                                                         <span className="w-[72px] shrink-0 text-center">默认</span>
                                                         <span className="w-[104px] shrink-0 text-right">操作</span>
@@ -602,12 +597,7 @@ export default function AdminChannelsPage() {
                                                                         onChange={(value) => void updateModel(credential, model, { relayGroup: value || "" })}
                                                                     />
                                                                 </div>
-                                                                <div className="flex w-[92px] shrink-0 items-center justify-end gap-1">
-                                                                    <div className="w-16">
-                                                                        <InlineNumber value={model.creditCost} min={0} step={0.01} precision={2} onCommit={(next) => void updateModel(credential, model, { creditCost: next })} />
-                                                                    </div>
-                                                                    <span className="text-[11px] text-fg-faint">点</span>
-                                                                </div>
+
                                                                 <div className="flex w-[64px] shrink-0 items-center justify-center">
                                                                     <Switch size="small" checked={model.enabled} onChange={(checked) => void updateModel(credential, model, { enabled: checked })} />
                                                                 </div>
@@ -748,14 +738,9 @@ export default function AdminChannelsPage() {
                         <Form.Item name="relayGroup" label="中转分组（MOAI）" extra="留空 = 用户绑定了 MOAI 时按价格自动选组；指定后失败不换组">
                             <Select allowClear showSearch placeholder="自动选组" options={relayGroups.map((group) => ({ value: group, label: group }))} />
                         </Form.Item>
-                        <div className="grid grid-cols-2 gap-3">
-                            <Form.Item name="creditCost" label="每次消耗点数">
-                                <InputNumber min={0} step={0.01} precision={2} className="w-full" />
-                            </Form.Item>
-                            <Form.Item name="sortOrder" label="排序">
-                                <InputNumber min={0} max={9999} className="w-full" />
-                            </Form.Item>
-                        </div>
+                        <Form.Item name="sortOrder" label="排序">
+                            <InputNumber min={0} max={9999} className="w-full" />
+                        </Form.Item>
                         <Form.Item name="enabled" label="启用" valuePropName="checked">
                             <Switch />
                         </Form.Item>
