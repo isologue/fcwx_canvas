@@ -4,7 +4,11 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
-- 修复外部审查发现的 P1/P2：
+- 修复快速创作音视频“转存失败仍算成功扣点”：
+  - 图片转存是后台行为，用户已经拿到上游图片，失败只影响站内持久化，所以不退款；音频/视频不同，转存失败时用户拿不到可播放结果，需要退款。
+  - 快速创作音频改用 `requestAudioGenerationWithCharge`，保存成功后才 settle success；保存失败用同一 chargeRequestId settle failed 并停止候选重试。
+  - 快速创作视频主流程和刷新恢复流程都改为 `deferChargeSettlement`，`storeGeneratedVideo` 成功后才结算；失败或异常会 settle failed，不会先锁定成功。
+  - 已验证：`npx tsc --noEmit`、Next build 通过，app 已重建部署；真实转存失败场景未消耗上游构造，按代码路径和幂等退款逻辑验证。- 修复外部审查发现的 P1/P2：
   - Gemini 把模型放在 URL 路径（`/models/<model>:generateContent`），现在会从目标 URL 解析模型并校验候选；无法识别模型的托管渠道写请求直接拒绝，不再退化为“密钥级校验”。
   - `seconds`/`duration` 与查询参数必须一致，冲突返回 400；时长限制 1–3600 秒，JSON 字符串/数字、multipart 都覆盖，扣点乘法有溢出保护。
   - 用户模型所属分组必须启用：计费查询和候选 SQL 都要求 `user_model_groups.enabled=true`，禁用分组后旧 `um` 无法继续调用。

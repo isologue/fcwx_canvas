@@ -24,7 +24,7 @@ import { referenceImageBytes, referenceImageFileError, referenceImagesError } fr
 import { isNonRetryableGenerationError, shortGenerationError } from "@/lib/generation-retry";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
 import { buildAiErrorResponseResult, buildReferenceAssetLogParams, reportAiCall } from "@/services/ai-call-log";
-import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
+import { requestAudioGenerationWithCharge, storeGeneratedAudio } from "@/services/api/audio";
 import { audioFormatLabel, audioFormatOptions, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
 import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, importEditableFileUrls, pollEditableFileTask } from "@/services/api/editable-files";
@@ -37,7 +37,7 @@ import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionName, selectableModelsByCapability, setActiveUserModelId, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { consumePendingGenerationCharges } from "@/services/ai-request-guard";
+import { consumePendingGenerationCharges, settleGenerationCharge } from "@/services/ai-request-guard";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
@@ -1320,11 +1320,11 @@ export default function QuickCreatePage() {
             }
             if (!task) throw new Error(lastVideoError || "视频任务创建失败");
             patchVideo({ task, resolvedModel: task.model || taskConfig.model });
-            let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
+            let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
             while (state.status === "pending") {
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task!)));
                 if (controller.signal.aborted) break;
-                state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal });
+                state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
             }
             if (controller.signal.aborted) {
                 await settleVideoTaskCredits(task, "failed", { errorMessage: "已取消生成", upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
@@ -1335,7 +1335,15 @@ export default function QuickCreatePage() {
             if (state.status !== "completed") throw new Error("视频任务未完成");
             const result: VideoGenerationResult = state.result;
             const upstreamSeconds = (Date.now() - startedAt) / 1000;
-            const stored = await storeGeneratedVideo(result, text.slice(0, 80));
+            let stored;
+            try {
+                stored = await storeGeneratedVideo(result, text.slice(0, 80));
+            } catch (storageError) {
+                const messageText = storageError instanceof Error ? storageError.message : "视频转存失败";
+                void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
+                throw storageError;
+            }
+            void settleGenerationCharge(task.chargeRequestId || "", "success");
             const localStartedAt = Date.now();
             patchVideo({ phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
             await settleVideoTaskCredits(task, "success", {
@@ -1346,6 +1354,7 @@ export default function QuickCreatePage() {
             patchVideo({ status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey });
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "视频生成失败";
+            if (task && !controller.signal.aborted) void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
             if (task) await settleVideoTaskCredits(task, "failed", { errorMessage, upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
             patchVideo({ status: "failed", error: errorMessage });
         } finally {
@@ -1481,8 +1490,16 @@ export default function QuickCreatePage() {
             for (const attemptModel of attempts) {
                 if (controller.signal.aborted) break;
                 try {
-                    const result = await requestAudioGeneration({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel }, text, { signal: controller.signal });
-                    const stored = await storeGeneratedAudio(result, format, text.slice(0, 80));
+                    const outcome = await requestAudioGenerationWithCharge({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel }, text, { signal: controller.signal });
+                    let stored;
+                    try {
+                        stored = await storeGeneratedAudio(outcome.result, format, text.slice(0, 80));
+                    } catch (storageError) {
+                        lastError = storageError instanceof Error ? storageError.message : "音频转存失败";
+                        void settleGenerationCharge(outcome.chargeRequestId, "failed", lastError);
+                        break;
+                    }
+                    void settleGenerationCharge(outcome.chargeRequestId, "success");
                     patchAudio({ status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
                     lastError = "";
                     break;
@@ -1519,16 +1536,26 @@ export default function QuickCreatePage() {
         activeMediaPolls.add(key);
         const config = buildVideoConfig({ ...effectiveConfig, model: resolvedModel, vquality: video.meta?.resolution || videoQualityValue }, resolvedModel);
         try {
-            let state = await pollVideoGenerationTask(config, task);
+            let state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
             while (state.status === "pending") {
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task)));
-                state = await pollVideoGenerationTask(config, task);
+                state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
             }
             if (state.status !== "completed") throw new Error(state.error || "视频任务未完成");
-            const stored = await storeGeneratedVideo(state.result, video.meta?.model || "");
+            let stored;
+            try {
+                stored = await storeGeneratedVideo(state.result, video.meta?.model || "");
+            } catch (storageError) {
+                const messageText = storageError instanceof Error ? storageError.message : "视频转存失败";
+                void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
+                throw storageError;
+            }
+            void settleGenerationCharge(task.chargeRequestId || "", "success");
             patchVideoById(video.id, { status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, error: undefined });
         } catch (error) {
-            patchVideoById(video.id, { status: "failed", error: error instanceof Error ? error.message : "视频任务恢复失败" });
+            const messageText = error instanceof Error ? error.message : "视频任务恢复失败";
+            void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
+            patchVideoById(video.id, { status: "failed", error: messageText });
         } finally {
             activeMediaPolls.delete(key);
         }

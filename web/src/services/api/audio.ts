@@ -74,11 +74,7 @@ export async function requestAudioGenerationWithCharge(config: AiConfig, prompt:
     }
 }
 
-export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob | string> {
-    const outcome = await requestAudioGenerationWithCharge(config, prompt, options);
-    void settleGenerationCharge(outcome.chargeRequestId, "success");
-    return outcome.result;
-}
+
 async function audioPluginResult(result: unknown, format: string): Promise<Blob | string> {
     if (result instanceof Blob) return audioResponseResult(result, format);
     const source = audioResultSource(result);
