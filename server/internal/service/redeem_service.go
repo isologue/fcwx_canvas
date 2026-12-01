@@ -284,18 +284,22 @@ func (s *RedeemService) List(input RedeemListInput) (*RedeemListResult, error) {
 	base := func() *gorm.DB {
 		return s.db.Model(&model.RedeemCode{})
 	}
-	applyFilters := func(tx *gorm.DB) *gorm.DB {
-		if input.Status == model.RedeemStatusUnused || input.Status == model.RedeemStatusUsed || input.Status == model.RedeemStatusRevoked {
-			tx = tx.Where("status = ?", input.Status)
-		}
+	// 批次/关键词筛选；统计「未使用」时也复用这两项，但不跟随状态筛选。
+	applySearch := func(tx *gorm.DB) *gorm.DB {
 		if input.BatchID != "" {
 			tx = tx.Where("batch_id = ?", input.BatchID)
 		}
 		if strings.TrimSpace(input.Keyword) != "" {
 			like := "%" + strings.TrimSpace(input.Keyword) + "%"
-			tx = tx.Where("code ILIKE ? OR note ILIKE ?", like, like)
+			tx = tx.Where("(code ILIKE ? OR note ILIKE ?)", like, like)
 		}
 		return tx
+	}
+	applyFilters := func(tx *gorm.DB) *gorm.DB {
+		if input.Status == model.RedeemStatusUnused || input.Status == model.RedeemStatusUsed || input.Status == model.RedeemStatusRevoked {
+			tx = tx.Where("status = ?", input.Status)
+		}
+		return applySearch(tx)
 	}
 
 	var total int64
@@ -314,7 +318,8 @@ func (s *RedeemService) List(input RedeemListInput) (*RedeemListResult, error) {
 		Total int64
 	}
 	var summary aggregate
-	if err := applyFilters(base()).
+	// 「未使用」统计必须只算 unused，否则列表全是已使用时也会显示还有额度。
+	if err := applySearch(base()).Where("status = ?", model.RedeemStatusUnused).
 		Select("COUNT(*) AS count, COALESCE(SUM(credits), 0) AS total").
 		Scan(&summary).Error; err != nil {
 		return nil, err
