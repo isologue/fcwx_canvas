@@ -438,7 +438,17 @@ export default function QuickCreatePage() {
          * 响应已经丢了，没法再续，直接标记成中断失败，避免一直显示生成中。
          */
         const normalizeMedia = (items: LogMediaResult[]) =>
-            items.map((item) => (item.status === "pending" && !item.task ? { ...item, status: "failed" as const, error: "生成已中断，请重试" } : item));
+            items.map((item) => {
+                const next = { ...item };
+                // 本次会话的 blob: 地址刷新/重进页面后就失效了，有 storageKey 时换回稳定地址。
+                if (next.storageKey && (!next.url || next.url.startsWith("blob:"))) next.url = storageFileUrl(next.storageKey);
+                if (next.zipStorageKey && (!next.zipUrl || next.zipUrl.startsWith("blob:"))) next.zipUrl = storageFileUrl(next.zipStorageKey);
+                if (next.status === "pending" && !next.task) {
+                    next.status = "failed";
+                    next.error = "生成已中断，请重试";
+                }
+                return next;
+            });
         const nextVideos = normalizeMedia(log.videos || []);
         const nextFiles = normalizeMedia(log.files || []);
         const nextAudios = normalizeMedia(log.audios || []);
@@ -1331,7 +1341,7 @@ export default function QuickCreatePage() {
                 upstreamDurationSeconds: upstreamSeconds,
                 localProcessingDurationSeconds: (Date.now() - localStartedAt) / 1000,
             });
-            patchVideo({ status: "success", url: stored.url });
+            patchVideo({ status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey });
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "视频生成失败";
             if (task) await settleVideoTaskCredits(task, "failed", { errorMessage, upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
@@ -1471,7 +1481,7 @@ export default function QuickCreatePage() {
                 try {
                     const result = await requestAudioGeneration({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel }, text, { signal: controller.signal });
                     const stored = await storeGeneratedAudio(result, format, text.slice(0, 80));
-                    patchAudio({ status: "success", url: stored.url, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
+                    patchAudio({ status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
                     lastError = "";
                     break;
                 } catch (error) {
@@ -1514,7 +1524,7 @@ export default function QuickCreatePage() {
             }
             if (state.status !== "completed") throw new Error(state.error || "视频任务未完成");
             const stored = await storeGeneratedVideo(state.result, video.meta?.model || "");
-            patchVideoById(video.id, { status: "success", url: stored.url, error: undefined });
+            patchVideoById(video.id, { status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, error: undefined });
         } catch (error) {
             patchVideoById(video.id, { status: "failed", error: error instanceof Error ? error.message : "视频任务恢复失败" });
         } finally {
