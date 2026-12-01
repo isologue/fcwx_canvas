@@ -164,7 +164,8 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		response.Abort(c, 400, 400, fmt.Sprintf("时长需要在 1-%d 秒之间", maxBillingSeconds))
 		return
 	}
-	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead, requestID)
+	billableWrite := c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, billableWrite, requestID)
 	if err != nil {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
@@ -208,6 +209,22 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	}
 	defer result.Body.Close()
 
+	// 任务创建响应很小：缓存 JSON 响应，记录上游任务 ID/轮询地址，供失败结算时服务端核实。
+	bodyReader := io.Reader(result.Body)
+	if billableWrite && requestID != "" && result.Status >= 200 && result.Status < 300 && strings.Contains(strings.ToLower(result.Header.Get("Content-Type")), "json") {
+		captured, readErr := io.ReadAll(io.LimitReader(result.Body, maxTaskCaptureBodyBytes+1))
+		if readErr == nil {
+			bodyReader = bytes.NewReader(captured)
+			if len(captured) <= maxTaskCaptureBodyBytes {
+				if taskID, pollURL := captureTaskFromResponse(targetURL, captured); taskID != "" {
+					if err := h.credits.SaveChargeTask(session.ID, requestID, taskID, pollURL); err != nil {
+						log.Printf("记录上游任务失败 user=%s request=%s: %v", session.ID, requestID, err)
+					}
+				}
+			}
+		}
+	}
+
 	// 上游明确返回失败（4xx/5xx）也退回点数；只认 2xx 为成功。
 	if result.Status < 200 || result.Status >= 300 {
 		h.refundAfterFailure(session, charge, requestID, "上游返回失败")
@@ -228,7 +245,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	c.Status(result.Status)
 	// 用 io.Copy 逐块转发，流式响应不会被整体缓冲，文本模型的逐字输出可以正常呈现。
 	copyErr := error(nil)
-	if _, err := io.Copy(c.Writer, result.Body); err != nil {
+	if _, err := io.Copy(c.Writer, bodyReader); err != nil {
 		copyErr = err
 	}
 	/*
@@ -274,16 +291,26 @@ func (h *ProxyHandler) Settle(c *gin.Context) {
 	}
 	_ = reason
 	/*
-	 * 客户端只拿到响应、并不掌握上游任务的真实终态，不能凭浏览器申报的 failed 退款：
-	 * 否则用户可以在成功生成后截住 success、改报 failed 套现。退款只由服务端确认的
-	 * 请求失败（转发失败/non-2xx）触发；异步任务失败目前需要管理员核实后退。
+	 * 客户端申报 failed 不能直接退款，但服务端已经记录创建响应里的上游任务 ID/轮询地址。
+	 * 由服务端自己查一次上游终态：确认失败、或已完成但结果源不可访问，才退款。
+	 * 查不到任务信息时保持不退款，避免成功生成后截获 success 改报 failed 套现。
 	 */
-	exists, err := h.credits.ChargeRequestExists(session.ID, requestID)
+	taskID, pollURL, credentialID, exists, err := h.credits.ChargeTask(session.ID, requestID)
 	if err != nil {
 		response.Fail(c, 500, "结算失败")
 		return
 	}
-	response.OK(c, gin.H{"settled": exists, "refunded": false})
+	refunded := false
+	if exists && pollURL != "" && h.verifyTaskFailed(taskID, pollURL, credentialID) {
+		if _, didRefund, refundErr := h.credits.RefundByRequestID(session.ID, requestID, reason); refundErr != nil {
+			log.Printf("生成失败退点失败 user=%s request=%s: %v", session.ID, requestID, refundErr)
+			response.Fail(c, 500, "退款失败")
+			return
+		} else {
+			refunded = didRefund
+		}
+	}
+	response.OK(c, gin.H{"settled": exists, "refunded": refunded})
 }
 
 // forwardBYOK 用用户自己的 MOAI API Key 转发请求：

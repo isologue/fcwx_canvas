@@ -169,6 +169,48 @@ func (s *CreditService) MarkChargeSettledSuccess(userID, requestID string) (bool
 	return res.RowsAffected > 0, res.Error
 }
 
+// SaveChargeTask 记录创建响应里的上游任务 ID 和轮询地址，供失败结算时服务端自行核实。
+func (s *CreditService) SaveChargeTask(userID, requestID, taskID, pollURL string) error {
+	requestID = strings.TrimSpace(requestID)
+	taskID = strings.TrimSpace(taskID)
+	pollURL = strings.TrimSpace(pollURL)
+	if requestID == "" || taskID == "" || pollURL == "" {
+		return nil
+	}
+	return s.db.Model(&model.CreditTransaction{}).
+		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
+		Updates(map[string]any{"upstream_task_id": taskID, "upstream_poll_url": pollURL}).Error
+}
+
+// ChargeTask 返回消费流水记录的上游任务信息。
+func (s *CreditService) ChargeTask(userID, requestID string) (taskID, pollURL, credentialID string, found bool, err error) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return "", "", "", false, nil
+	}
+	var charge model.CreditTransaction
+	err = s.db.Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).First(&charge).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", "", "", false, nil
+	}
+	if err != nil {
+		return "", "", "", false, err
+	}
+	taskID = ""
+	if charge.UpstreamTaskID != nil {
+		taskID = *charge.UpstreamTaskID
+	}
+	pollURL = ""
+	if charge.UpstreamPollURL != nil {
+		pollURL = *charge.UpstreamPollURL
+	}
+	credentialID = ""
+	if charge.ModelID != nil {
+		credentialID = *charge.ModelID
+	}
+	return taskID, pollURL, credentialID, true, nil
+}
+
 // RefundByRequestID 按 requestId 幂等退款；返回 (找到消费流水, 本次是否退款, error)。
 // 先条件更新 refunded 标记再退余额，重复/并发结算不会重复退款；服务重启后也能从数据库恢复。
 func (s *CreditService) RefundByRequestID(userID, requestID, reason string) (bool, bool, error) {

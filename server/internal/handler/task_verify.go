@@ -1,0 +1,268 @@
+package handler
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/infinite-canvas/server/internal/service"
+)
+
+const maxTaskCaptureBodyBytes = 2 << 20
+
+var taskVerifyClient = &http.Client{Timeout: 10 * time.Second}
+
+// captureTaskFromResponse 从创建响应里提取上游任务 ID / 状态轮询地址。
+// 图片任务响应自带 poll_url 时优先使用；其它协议按创建地址推导。
+func captureTaskFromResponse(targetURL string, body []byte) (string, string) {
+	var payload any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", ""
+	}
+	taskID := findTaskID(payload)
+	if taskID == "" {
+		return "", ""
+	}
+	if pollURL := findPollURL(payload); pollURL != "" {
+		return taskID, pollURL
+	}
+	return taskID, deriveTaskPollURL(targetURL, taskID)
+}
+
+func findTaskID(value any) string {
+	switch node := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"task_id", "taskId", "task", "id", "name", "operation"} {
+			if raw, ok := node[key]; ok {
+				if text := stringValue(raw); text != "" {
+					return text
+				}
+			}
+		}
+		for _, key := range []string{"data", "result", "response"} {
+			if raw, ok := node[key]; ok {
+				if text := findTaskID(raw); text != "" {
+					return text
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func findPollURL(value any) string {
+	switch node := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"poll_url", "pollUrl"} {
+			if raw, ok := node[key]; ok {
+				if text := stringValue(raw); strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+					return text
+				}
+			}
+		}
+		for _, key := range []string{"task", "data", "result", "response"} {
+			if raw, ok := node[key]; ok {
+				if text := findPollURL(raw); text != "" {
+					return text
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func stringValue(value any) string {
+	switch item := value.(type) {
+	case string:
+		return strings.TrimSpace(item)
+	case json.Number:
+		return item.String()
+	case float64:
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(jsonNumberString(item)), ".0"), "."))
+	}
+	return ""
+}
+
+func jsonNumberString(value float64) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
+}
+
+func deriveTaskPollURL(targetURL, taskID string) string {
+	parsed, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil || parsed.URL == nil {
+		return ""
+	}
+	url := parsed.URL
+	path := url.Path
+	switch {
+	case strings.Contains(path, ":predictLongRunning"):
+		base := path
+		if index := strings.Index(base, "/models/"); index >= 0 {
+			base = base[:index]
+		}
+		url.Path = strings.TrimRight(base, "/") + "/" + strings.TrimLeft(taskID, "/")
+	case strings.Contains(path, "/videos"):
+		base := path[:strings.Index(path, "/videos")]
+		url.Path = strings.TrimRight(base, "/") + "/videos/" + escapeTaskID(taskID)
+	case strings.Contains(path, "/images/"):
+		base := path[:strings.Index(path, "/images/")]
+		url.Path = strings.TrimRight(base, "/") + "/images/tasks/" + escapeTaskID(taskID)
+	case strings.HasPrefix(taskID, "operations/") || strings.HasPrefix(taskID, "v1beta/"):
+		base := strings.TrimSuffix(strings.TrimSuffix(path, "/"), "/v1beta")
+		base = strings.TrimSuffix(base, "/v1")
+		url.Path = strings.TrimRight(base, "/") + "/v1beta/" + strings.TrimLeft(taskID, "/")
+	default:
+		url.Path = strings.TrimRight(path, "/") + "/" + escapeTaskID(taskID)
+	}
+	url.RawQuery = ""
+	return url.String()
+}
+
+func escapeTaskID(taskID string) string {
+	return strings.ReplaceAll(strings.TrimSpace(taskID), " ", "%20")
+}
+
+// verifyTaskFailed 服务端自己查询上游终态；只有确认失败、或已完成但结果源不可访问时才退款。
+func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bool {
+	if taskID == "" || pollURL == "" {
+		return false
+	}
+	result, err := h.service.Do(service.ProxyRequest{
+		CredentialID: credentialID,
+		TargetURL:    pollURL,
+		Method:       http.MethodGet,
+		Header:       http.Header{},
+		UserIsAdmin:  true,
+	})
+	if err != nil {
+		return false
+	}
+	defer result.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(result.Body, maxTaskCaptureBodyBytes))
+	if err != nil {
+		return false
+	}
+	if result.Status == http.StatusNotFound || result.Status == http.StatusGone {
+		return true
+	}
+	if result.Status < 200 || result.Status >= 300 {
+		return false
+	}
+	var payload any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return false
+	}
+	status := findTaskStatus(payload)
+	switch status {
+	case "failed", "error", "cancelled", "canceled", "expired", "timeout", "timed_out":
+		return true
+	case "pending", "queued", "running", "processing", "in_progress", "created":
+		return false
+	case "completed", "complete", "succeeded", "success", "done":
+		for _, resultURL := range findResultURLs(payload) {
+			if !sourceURLReachable(resultURL) {
+				return true
+			}
+		}
+		return false
+	}
+	if hasPayloadError(payload) && findResultURLs(payload) == nil {
+		return true
+	}
+	return false
+}
+
+func findTaskStatus(value any) string {
+	switch node := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"status", "state", "outcome"} {
+			if raw, ok := node[key]; ok {
+				if text := stringValue(raw); text != "" {
+					return strings.ToLower(text)
+				}
+			}
+		}
+		if done, ok := node["done"].(bool); ok && done {
+			return "done"
+		}
+		for _, key := range []string{"task", "data", "result", "response"} {
+			if raw, ok := node[key]; ok {
+				if text := findTaskStatus(raw); text != "" {
+					return text
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func findResultURLs(value any) []string {
+	urls := make([]string, 0, 2)
+	var walk func(any)
+	walk = func(node any) {
+		switch item := node.(type) {
+		case map[string]any:
+			for _, key := range []string{"url", "video_url", "result_url", "uri", "object", "download_url", "output_url"} {
+				if raw, ok := item[key]; ok {
+					if text := stringValue(raw); strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+						urls = append(urls, text)
+					}
+				}
+			}
+			for _, key := range []string{"task", "data", "result", "response", "content", "images", "videos", "samples", "generatedSamples"} {
+				if raw, ok := item[key]; ok {
+					walk(raw)
+				}
+			}
+		case []any:
+			for _, entry := range item {
+				walk(entry)
+			}
+		}
+	}
+	walk(value)
+	return urls
+}
+
+func hasPayloadError(value any) bool {
+	switch node := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"error", "fail_reason", "message"} {
+			if raw, ok := node[key]; ok && stringValue(raw) != "" {
+				return true
+			}
+		}
+		for _, key := range []string{"task", "data", "result", "response"} {
+			if raw, ok := node[key]; ok && hasPayloadError(raw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sourceURLReachable(raw string) bool {
+	if strings.HasPrefix(raw, "data:") {
+		if index := strings.Index(raw, ";base64,"); index >= 0 {
+			decoded, err := base64.StdEncoding.DecodeString(raw[index+len(";base64,"):])
+			return err == nil && len(bytes.TrimSpace(decoded)) > 0
+		}
+		return false
+	}
+	request, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		return false
+	}
+	request.Header.Set("Range", "bytes=0-1023")
+	response, err := taskVerifyClient.Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	return response.StatusCode >= 200 && response.StatusCode < 400
+}
