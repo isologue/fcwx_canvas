@@ -85,5 +85,7 @@ services:
         max-size: "10m"
         max-file: "5"
 
+# Docker 默认会加「compose 项目名」前缀。升级时请保持同一部署目录/项目名，
+# 或把旧卷声明为 external 显式挂载，避免新卷为空。
 volumes:
   infinite-canvas-postgres-data:

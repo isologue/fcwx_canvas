@@ -38,6 +38,14 @@ cd web && bun install && bun run dev
 
 本地 compose 自带一个仅用于开发的默认 `ENCRYPTION_KEY`；如果继续用本地卷里的数据，不要换成另一个值。
 
+## 升级与数据卷
+
+- 命名卷不会被自动删除；`docker compose down` 不带 `-v`、正常更新镜像都不会动数据库卷。
+- 卷的实际名字带 compose 项目前缀（例如 `infinite-canvas_infinite-canvas-postgres-data`）。升级时保持同一部署目录/项目名，或修改 compose 使用 `external` 指向旧卷，否则会挂到一个新的空卷。
+- 升级前先备份：`pg_dump` + 数据卷打包；并在新环境继续使用原来的 `ENCRYPTION_KEY` 和 `POSTGRES_PASSWORD`。换 `ENCRYPTION_KEY` 会导致旧渠道密钥无法解密，换数据库密码会导致新容器连不上旧数据。
+- 启动时 Go 后端会执行结构迁移（旧渠道→密钥表、点数精度×100、补齐约束等），会修改旧库结构但不会删除数据卷；迁移失败时服务会启动失败，先恢复备份再排查。
+- 旧版本浏览器本地数据（画布/素材/记录）不受数据卷影响，但换域名会改变浏览器 origin，看起来像“数据丢了”，迁移前让用户导出或提前固定域名。
+
 ## 日志轮转
 
 两个 compose 文件都已给 `postgres`、`server`、`app` 配置 json-file 日志轮转：单文件 10MB、最多保留 5 个（约 50MB/容器）。
