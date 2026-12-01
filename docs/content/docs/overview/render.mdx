@@ -5,6 +5,8 @@ description: Deploy Fangcun with Render
 
 # Deploy on Render
 
+> 注意：仓库里的 `render.yaml` 仍是旧版单服务配置，只包含 Next 前端；当前版本还需要 Go 服务端和 PostgreSQL。直接点击下面的按钮会缺少服务端/数据库，请优先使用 `docker-compose.yml` 部署，Render 配置待更新。
+
 [Deploy to Render](https://render.com/deploy?repo=https://github.com/basketikun/infinite-canvas)
 
 1. Select **Deploy to Render**.
@@ -13,4 +15,4 @@ description: Deploy Fangcun with Render
 
 When deployment finishes, open the assigned `.onrender.com` domain.
 
-The default configuration uses Render's free Web Service. It sleeps after a period of inactivity and wakes on the next request. Application data is primarily stored in the browser, and prompt repositories are fetched by the frontend. The free tier is suitable for evaluation and demos; use Vercel or configure WebDAV for longer-term use.
+The default configuration uses Render's free Web Service. It sleeps after a period of inactivity and wakes on the next request. Application data is primarily stored in Postgres, while canvas projects and assets stay in the browser; prompt repositories are fetched by the frontend. The free tier is suitable for evaluation and demos; use Docker Compose for a complete self-host setup.

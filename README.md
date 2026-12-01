@@ -72,17 +72,21 @@ bun run dev
 
 ### Docker 运行
 
+需要 Docker Compose。当前架构会启动 Postgres、Go 服务端和 Next 前端三个容器：
+
 ```bash
 git clone git@github.com:basketikun/infinite-canvas.git
 cd infinite-canvas
-docker compose up -d
+cp .env.example .env
+# 编辑 .env：至少设置 ADMIN_PASSWORD、JWT_SECRET、ENCRYPTION_KEY
+docker compose up -d --build
 ```
 
-运行后默认端口3000，可访问 `http://localhost:3000`。
+运行后访问 `http://localhost:3003`。
 
-首次打开后进入右上角配置，填入自己的 OpenAI 兼容 `Base URL` 和 `API Key`。
+管理员登录后在「渠道管理」维护上游渠道，在「用户模型」维护用户可见的模型；中转站地址等运维配置在「默认配置 → 高级设置 → 中转站」。
 
-如果默认的OpenAI接口调用方式与您的API不同，可自定义生图/视频脚本调用。
+主要环境变量见 `.env.example`。`ENCRYPTION_KEY` 设置后不要更换，否则已保存的渠道密钥和用户中转站令牌将无法解密。
 
 ## 效果展示
 

@@ -1,3 +1,6 @@
+# 注意：这是旧版单服务 Render 配置。当前版本还需要 Go 服务端和 PostgreSQL，
+# 直接按本文件部署会缺少服务端与数据库；请优先使用 docker-compose.yml，
+# 如需 Render 部署，需要补充 Postgres 与 server 服务后再使用。
 services:
   - type: web
     name: infinite-canvas

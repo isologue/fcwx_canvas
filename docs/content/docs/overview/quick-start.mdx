@@ -5,44 +5,45 @@ description: 用最少步骤把方寸万象跑起来
 
 # 快速开始
 
-如果你只是想先把项目跑起来，优先部署或启动 `web/` 前端。
+当前架构需要三个部分：PostgreSQL、Go 服务端（`server/`）和 Next 前端（`web/`）。只部署 `web/` 无法使用生成与账户功能。
 
-## Vercel 部署
-
-在 Vercel 中导入仓库即可，根目录 `vercel.json` 会构建 `web/`。当前版本的 AI 请求由 Next.js 同源代理转发到管理员配置的 OpenAI 兼容地址，不需要额外配置服务端。
-
-## 本地启动
+## Docker Compose 启动（推荐）
 
 ```bash
 git clone git@github.com:basketikun/infinite-canvas.git
 cd infinite-canvas
-cd web
-bun install
-bun run dev
+cp .env.example .env
+# 编辑 .env：至少设置 ADMIN_PASSWORD、JWT_SECRET、ENCRYPTION_KEY
+docker compose up -d --build
 ```
 
 启动后访问：
 
 ```text
-http://localhost:3000
+http://localhost:3003
 ```
 
-## Docker 启动
-
-如果你需要基于当前源码构建镜像：
+## 本地开发启动
 
 ```bash
-docker build -t infinite-canvas .
-docker run --rm -p 3000:3000 infinite-canvas
+# 终端 1：Postgres + Go 服务端
+docker compose -f docker-compose.local.yml up -d postgres server
+
+# 终端 2：Next 前端
+cd web
+bun install
+bun run dev
 ```
+
+本地前端会把 `/go-api/*` 与 `/api/ai-proxy` 转发到 `GO_API_ORIGIN`（容器内默认 `http://server:8080`；直接在宿主机跑 Next 时可改成 `http://127.0.0.1:8080`）。
 
 ## 首次使用建议
 
-- 先打开右上角配置弹窗，填入自己的 `Base URL`、`API Key` 和模型名。
-- 如果需要提示词仓库内容，打开 `/prompts` 会由浏览器前端直连拉取并缓存到 IndexedDB。
-- 如果需要跨设备同步画布、素材和生成记录，可在配置弹窗中填写 WebDAV。
+- 管理员登录后台，在「渠道管理」配置上游渠道，在「用户模型」配置用户可见的模型。
+- 普通用户只选择模型与参数；管理员可以在「默认配置 → 高级设置 → 中转站」维护中转站地址与 BYOK 域名匹配。
+- 提示词库、画布与素材仍以浏览器本地存储为主；WebDAV 用于跨设备同步。
 
 ## 说明
 
-- 当前画布项目和“我的素材”主要保存在浏览器本地，WebDAV 同步需要用户自行配置。
-- AI 配置由管理员保存到 PostgreSQL，普通用户只读，请求通过 `/api/ai-proxy` 同源转发。
+- 画布项目和“我的素材”主要保存在浏览器本地，WebDAV 同步需要用户自行配置。
+- AI 配置、渠道密钥与用户账户保存在 PostgreSQL；生成请求通过 `/api/ai-proxy` 同源转发到 Go 服务端。

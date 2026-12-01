@@ -4,12 +4,10 @@ services:
     container_name: infinite-canvas-postgres
     security_opt:
       - seccomp:unconfined
-    ports:
-      - "5432:5432"
     environment:
       POSTGRES_DB: infinite_canvas
       POSTGRES_USER: infinite_canvas
-      POSTGRES_PASSWORD: infinite_canvas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infinite_canvas}
     volumes:
       - infinite-canvas-postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -19,24 +17,57 @@ services:
       retries: 10
     restart: unless-stopped
 
-  app:
-    image: milodk/infinite-canvas:latest
-    # build:
-    #   context: . 
-    #   dockerfile: Dockerfile
+  server:
+    image: infinite-canvas-server:latest
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: infinite-canvas-server
     depends_on:
       postgres:
+        condition: service_healthy
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://infinite_canvas:${POSTGRES_PASSWORD:-infinite_canvas}@postgres:5432/infinite_canvas?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-infinite-canvas}
+      JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      # 渠道密钥/用户中转令牌加密。生产必须设置且不要更换，否则旧密文无法解密。
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?请先在 .env 设置 ENCRYPTION_KEY}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3003,http://127.0.0.1:3003}
+      PUBLIC_DIR: /app/public
+    volumes:
+      - ./web/public:/app/public:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  app:
+    image: infinite-canvas:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: infinite-canvas-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      server:
         condition: service_healthy
     ports:
       - "3003:3000"
     environment:
-      DATABASE_URL: postgres://infinite_canvas:infinite_canvas@postgres:5432/infinite_canvas?sslmode=disable
+      DATABASE_URL: postgres://infinite_canvas:${POSTGRES_PASSWORD:-infinite_canvas}@postgres:5432/infinite_canvas?sslmode=disable
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       JWT_SECRET: ${JWT_SECRET:-infinite-canvas}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
-      LOCKED_CHANNEL_BASE_URLS: ${LOCKED_CHANNEL_BASE_URLS:-}
-      LOCKED_CHANNEL_BASE_URL: ${LOCKED_CHANNEL_BASE_URL:-https://moai.wiki}
+      # Next 把 /go-api/* 与 /api/ai-proxy 转发到 Go 服务端。
+      GO_API_ORIGIN: ${GO_API_ORIGIN:-http://server:8080}
     restart: unless-stopped
 
 volumes:
