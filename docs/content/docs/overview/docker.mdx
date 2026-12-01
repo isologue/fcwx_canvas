@@ -44,6 +44,26 @@ cd web && bun install && bun run dev
 
 如需调整，修改对应服务的 `logging.options.max-size` / `max-file` 即可；`docker compose logs` 仍可正常查看。
 
+## 发布与推送镜像
+
+当前有两个镜像要一起发布：
+
+- `app`：Next 前端（`APP_IMAGE`）
+- `server`：Go 服务端（`SERVER_IMAGE`）
+
+两个镜像建议使用**同一个版本号**：
+
+```bash
+export APP_IMAGE=milodk/infinite-canvas:v1.2.3
+export SERVER_IMAGE=milodk/infinite-canvas-server:v1.2.3
+docker compose -f docker-compose.yml build
+docker compose -f docker-compose.yml push
+```
+
+也可以把这两个变量写进 `.env`，部署端 `docker compose pull && docker compose up -d`。
+
+如果从旧版「单 app 镜像」升级，需要同时新增 `server` 容器和 Postgres；只更新 app 镜像会因缺少 Go 服务端而不可用。
+
 ## 文档站镜像
 
 文档站位于 `docs/` 目录，按带服务端能力的 Next.js standalone 应用单独构建，不打进主应用镜像。

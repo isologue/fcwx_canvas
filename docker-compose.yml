@@ -23,7 +23,7 @@ services:
         max-file: "5"
 
   server:
-    image: infinite-canvas-server:latest
+    image: ${SERVER_IMAGE:-milodk/infinite-canvas-server:latest}
     build:
       context: ./server
       dockerfile: Dockerfile
@@ -58,7 +58,7 @@ services:
         max-file: "5"
 
   app:
-    image: infinite-canvas:latest
+    image: ${APP_IMAGE:-milodk/infinite-canvas:latest}
     build:
       context: .
       dockerfile: Dockerfile
