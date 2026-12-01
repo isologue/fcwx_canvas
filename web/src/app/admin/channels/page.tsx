@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { App, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Switch, Tag, Tooltip } from "antd";
-import { KeyRound, Pencil, Plus, RefreshCw, Star, Trash2 } from "lucide-react";
+import { KeyRound, Download, Pencil, Plus, RefreshCw, Star, Trash2, Upload } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS, CapabilityPicker } from "@/app/admin/components/capability-picker";
 import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
+import { useConfigTransfer } from "@/hooks/use-config-transfer";
 import { FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
 import { fetchRelayGroups } from "@/services/api/wallet";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
@@ -154,6 +155,14 @@ export default function AdminChannelsPage() {
         void loadDefaults();
         void fetchRelayGroups().then(setRelayGroups).catch(() => setRelayGroups([]));
     }, []);
+
+    const transfer = useConfigTransfer({
+        title: "渠道配置",
+        exportPath: "/admin/config/channels/export",
+        importPath: "/admin/config/channels/import",
+        warning: "导入会按名称覆盖同名渠道、密钥和模型。文件里包含渠道 API Key 明文，请只用于自己的部署迁移，不要上传到公开仓库或发给他人。",
+        onImported: () => load(),
+    });
 
     const openChannel = (channel?: Channel) => {
         setEditingChannel(channel || null);
@@ -470,9 +479,18 @@ export default function AdminChannelsPage() {
                                 一个渠道是一个上游地址，下面可以加多把密钥；每把密钥单独配协议，并各自拉取/维护模型。用户模型按密钥里的模型顺序做失败切换；模型行的「默认」写入全站默认（新用户/访客继承）。「中转分组」用于用户绑定 MOAI 后的 BYOK 路由。
                             </p>
                         </div>
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openChannel()}>
-                            添加渠道
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input ref={transfer.inputRef} type="file" accept=".json,application/json" className="hidden" onChange={transfer.onFileChange} />
+                            <Button icon={<Download className="size-4" />} loading={transfer.exporting} onClick={transfer.exportConfig}>
+                                导出配置
+                            </Button>
+                            <Button icon={<Upload className="size-4" />} loading={transfer.importing} onClick={() => transfer.inputRef.current?.click()}>
+                                导入配置
+                            </Button>
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={() => openChannel()}>
+                                添加渠道
+                            </Button>
+                        </div>
                     </div>
 
                     {loading && !channels.length ? <div className="py-16 text-center text-sm text-fg-muted">加载中…</div> : null}

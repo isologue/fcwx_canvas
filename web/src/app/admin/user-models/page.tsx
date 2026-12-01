@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Select, Switch, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { GripVertical, Plus, Trash2 } from "lucide-react";
+import { GripVertical, Download, Plus, Trash2, Upload } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS } from "@/app/admin/components/capability-picker";
 import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
+import { useConfigTransfer } from "@/hooks/use-config-transfer";
 import { CandidateModal, type ChannelModelOption } from "./components/candidate-modal";
 import { BatchAddModelsModal, type BatchModelItem } from "./components/batch-add-models-modal";
 
@@ -104,6 +105,14 @@ export default function AdminUserModelsPage() {
     useEffect(() => {
         void load();
     }, []);
+
+    const transfer = useConfigTransfer({
+        title: "用户模型",
+        exportPath: "/admin/config/user-models/export",
+        importPath: "/admin/config/user-models/import",
+        warning: "导入会按分组名、模型名覆盖同名配置。候选渠道模型必须已经在线上存在，请先导入渠道配置再导入用户模型。",
+        onImported: () => load({ silent: true }),
+    });
 
     const channelModelNames = useMemo(() => new Map(channelModels.map((item) => [item.id, item])), [channelModels]);
 
@@ -466,16 +475,25 @@ export default function AdminUserModelsPage() {
         <AdminRequired>
             <main className="h-full overflow-auto bg-background text-fg">
                 <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-6 py-10">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                             <h1 className="text-lg font-semibold text-fg">用户模型</h1>
                             <p className="mt-1 text-sm text-fg-muted">
                                 用户看到的模型分组。每个模型可以绑定多个渠道模型，按顺序依次尝试，前面的失败自动换下一个。
                             </p>
                         </div>
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={addGroup}>
-                            新建分组
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input ref={transfer.inputRef} type="file" accept=".json,application/json" className="hidden" onChange={transfer.onFileChange} />
+                            <Button icon={<Download className="size-4" />} loading={transfer.exporting} onClick={transfer.exportConfig}>
+                                导出配置
+                            </Button>
+                            <Button icon={<Upload className="size-4" />} loading={transfer.importing} onClick={() => transfer.inputRef.current?.click()}>
+                                导入配置
+                            </Button>
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={addGroup}>
+                                新建分组
+                            </Button>
+                        </div>
                     </div>
 
                     {loading ? (

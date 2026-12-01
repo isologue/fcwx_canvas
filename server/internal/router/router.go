@@ -35,6 +35,8 @@ func Register(router *gin.Engine, deps Deps) {
 
 	userModelService := service.NewUserModelService(deps.DB)
 	userModelHandler := handler.NewUserModelHandler(userModelService)
+	configTransferService := service.NewConfigTransferService(deps.DB, deps.Cipher, userModelService)
+	configTransferHandler := handler.NewConfigTransferHandler(configTransferService)
 
 	creditService := service.NewCreditService(deps.DB)
 	creditHandler := handler.NewCreditHandler(creditService)
@@ -213,14 +215,20 @@ func Register(router *gin.Engine, deps Deps) {
 		admin.POST("/channels/credentials/:id/models/fetch", channelHandler.FetchModels)
 		admin.POST("/channels/models", channelHandler.SaveModel)
 		admin.DELETE("/channels/models/:id", channelHandler.DeleteModel)
+		// 渠道配置导入导出（导出包含密钥明文，仅管理员可访问）
+		admin.GET("/config/channels/export", configTransferHandler.ExportChannels)
+		admin.POST("/config/channels/import", configTransferHandler.ImportChannels)
 
 		admin.GET("/user-model-groups", userModelHandler.AdminList)
 		admin.POST("/user-model-groups", userModelHandler.SaveGroup)
 		admin.DELETE("/user-model-groups/:id", userModelHandler.DeleteGroup)
 		admin.POST("/user-models", userModelHandler.SaveModel)
-	admin.POST("/user-models/batch", userModelHandler.SaveBatch)
+		admin.POST("/user-models/batch", userModelHandler.SaveBatch)
 		admin.DELETE("/user-models/:id", userModelHandler.DeleteModel)
 		admin.POST("/user-models/:id/candidates", userModelHandler.SetCandidates)
+		// 用户模型导入导出（候选通过渠道/密钥/模型名称解析）
+		admin.GET("/config/user-models/export", configTransferHandler.ExportUserModels)
+		admin.POST("/config/user-models/import", configTransferHandler.ImportUserModels)
 
 		// 点数运营：给用户增减点数、查看某个用户的流水
 		admin.POST("/credits/adjust", adminCreditHandler.Adjust)
