@@ -112,7 +112,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	if querySeconds := parseSecondsValue(c.Query("seconds")); querySeconds > 0 {
 		seconds = querySeconds
 	}
-	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds)
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead)
 	if err == nil && charge.Cost > 0 && !charge.Skipped {
 		h.trackPendingCharge(c.GetHeader("X-Canvas-Request-Id"), session.ID, charge.Cost)
 	}
@@ -120,6 +120,10 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
 			response.Abort(c, 402, 402, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrUserModelRequired) || errors.Is(err, service.ErrUserModelUnavailable) || errors.Is(err, service.ErrUserModelMismatch) {
+			response.Abort(c, 403, 403, err.Error())
 			return
 		}
 		response.Abort(c, 500, 500, err.Error())
@@ -408,23 +412,41 @@ func extractModelName(raw []byte) string {
 	return strings.TrimSpace(payload.Model)
 }
 
-// chargeBeforeGenerate 按模型单价扣点。管理员与免费模型不扣。
-func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64) (service.ChargeResult, error) {
+// chargeBeforeGenerate 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
+func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, billableWrite bool) (service.ChargeResult, error) {
 	/*
 	 * 只有「创建生成任务」的请求才扣点：轮询任务状态（GET，无 body）也走这个代理，
 	 * 之前按 um 分支直接扣了，导致生成一张图会被扣两次。
 	 */
-	if modelName == "" {
+	if modelName == "" && !billableWrite {
 		return service.ChargeResult{Skipped: true}, nil
 	}
-	// 点数统一按用户模型配置；渠道模型只负责上游接入，不再配置价格。
-	// 没有 um 的请求（管理员切到渠道模型调试、旧客户端）不扣平台点数。
-	if userModelID == "" {
+	// 没有托管密钥的请求不走平台计费，只可能是外部地址直连/调试。
+	if credentialID == "" {
 		return service.ChargeResult{Skipped: true}, nil
+	}
+	if userModelID == "" {
+		// 管理员切到「渠道」模式调试时不扣点；普通用户不允许绕过用户模型直接白嫖托管渠道。
+		if session.Role == "admin" {
+			return service.ChargeResult{Skipped: true}, nil
+		}
+		return service.ChargeResult{}, service.ErrUserModelRequired
 	}
 	cost, displayName, err := h.credits.UserModelCost(userModelID, seconds)
 	if err != nil {
-		return service.ChargeResult{Skipped: true}, nil
+		return service.ChargeResult{}, service.ErrUserModelUnavailable
+	}
+	// 防止拿便宜的 um 搭配更贵的渠道模型：JSON 请求校验「密钥 + 模型」候选；multipart 至少校验密钥属于候选。
+	if billableWrite {
+		allowed := false
+		if modelName != "" {
+			allowed = h.credits.UserModelAllowsCandidate(userModelID, credentialID, modelName)
+		} else {
+			allowed = h.credits.UserModelAllowsCredential(userModelID, credentialID)
+		}
+		if !allowed {
+			return service.ChargeResult{}, service.ErrUserModelMismatch
+		}
 	}
 	if displayName != "" {
 		modelName = displayName

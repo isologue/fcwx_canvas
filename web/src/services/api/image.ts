@@ -3,7 +3,7 @@ import { assertModelAvailable } from "@/stores/use-config-store";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
 import axios from "axios";
 
-import { buildAiProxyUrl, buildApiUrl, inferModelApiFormat, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, inferModelApiFormat, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { dataUrlToFile, normalizeImageSource } from "@/lib/image-utils";
@@ -758,7 +758,7 @@ function withSystemPrompt(config: AiConfig, prompt: string) {
 }
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), config.userModelId);
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), proxyUserModelId(config));
 }
 
 async function requestImageTaskStatus(config: AiConfig, task: ImageGenerationTask, options?: RequestOptions) {

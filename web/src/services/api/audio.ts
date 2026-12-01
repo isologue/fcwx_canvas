@@ -5,12 +5,12 @@ import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, nor
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
 import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
-import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 type RequestOptions = { signal?: AbortSignal };
 
 function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), config.userModelId);
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), proxyUserModelId(config));
 }
 
 function aiHeaders(config: AiConfig) {

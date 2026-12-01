@@ -42,6 +42,43 @@ func (s *CreditService) Balance(userID string) (int64, error) {
 	return user.CreditBalance, nil
 }
 
+// ErrUserModelRequired 表示写请求没有带用户模型，不能按平台点数计费。
+var ErrUserModelRequired = errors.New("请先选择用户模型，无法计费")
+var ErrUserModelUnavailable = errors.New("用户模型不存在或已停用")
+var ErrUserModelMismatch = errors.New("请求的渠道模型不在该用户模型候选内")
+
+// UserModelAllowsCandidate 校验用户模型是否包含指定的「密钥 + 模型」候选，防止拿便宜用户模型调用昂贵渠道模型。
+func (s *CreditService) UserModelAllowsCandidate(userModelID, credentialID, modelName string) bool {
+	if userModelID == "" || credentialID == "" || modelName == "" {
+		return false
+	}
+	var count int64
+	err := s.db.Table("user_model_candidates AS umc").
+		Joins("JOIN channel_models cm ON cm.id = umc.channel_model_id").
+		Joins("JOIN channel_credentials cr ON cr.id = cm.credential_id").
+		Joins("JOIN channels c ON c.id = cr.channel_id").
+		Where("umc.user_model_id = ? AND cr.id = ? AND cm.model_name = ?", userModelID, credentialID, modelName).
+		Where("cm.enabled = ? AND cr.enabled = ? AND c.enabled = ?", true, true, true).
+		Count(&count).Error
+	return err == nil && count > 0
+}
+
+// UserModelAllowsCredential 校验 multipart 请求（暂时读不到 model 字段）的密钥是否属于该用户模型的候选。
+func (s *CreditService) UserModelAllowsCredential(userModelID, credentialID string) bool {
+	if userModelID == "" || credentialID == "" {
+		return false
+	}
+	var count int64
+	err := s.db.Table("user_model_candidates AS umc").
+		Joins("JOIN channel_models cm ON cm.id = umc.channel_model_id").
+		Joins("JOIN channel_credentials cr ON cr.id = cm.credential_id").
+		Joins("JOIN channels c ON c.id = cr.channel_id").
+		Where("umc.user_model_id = ? AND cr.id = ?", userModelID, credentialID).
+		Where("cm.enabled = ? AND cr.enabled = ? AND c.enabled = ?", true, true, true).
+		Count(&count).Error
+	return err == nil && count > 0
+}
+
 // UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
 func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64, string, error) {
 	var item model.UserModel

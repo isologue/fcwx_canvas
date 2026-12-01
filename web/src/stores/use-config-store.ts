@@ -5,7 +5,7 @@ import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import { useUserStore } from "@/stores/use-user-store";
-import { findUserModel, isUserModelValue, useUserModelStore } from "@/stores/use-user-model-store";
+import { findUserModel, isUserModelValue, userModelIdOf, useUserModelStore } from "@/stores/use-user-model-store";
 
 export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd" | "midjourney";
 export type ApiFormatMode = "auto" | "manual";
@@ -653,6 +653,12 @@ let activeUserModelId = "";
 
 export function setActiveUserModelId(userModelId: string) {
     activeUserModelId = userModelId;
+}
+
+// 代理计费用的用户模型 ID：显式字段优先，否则从 `um:` 模型值推导；两者都没有时留给全局 activeUserModelId。
+export function proxyUserModelId(config: Pick<AiConfig, "model" | "userModelId">): string | undefined {
+    if (config.userModelId !== undefined) return config.userModelId;
+    return isUserModelValue(config.model) ? userModelIdOf(config.model) : undefined;
 }
 
 export function buildAiProxyUrl(targetUrl: string, channelId?: string, userModelId?: string) {

@@ -11,7 +11,7 @@ import { ensurePublicMediaUrl, getMediaBlob, uploadMediaFile, type UploadedFile 
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, generationDurationSeconds, prepareAiLogValue, reportAiCall } from "@/services/ai-call-log";
 import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
-import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -40,7 +40,7 @@ export function videoTaskPollInterval(task: Pick<VideoGenerationTask, "provider"
 }
 
 function aiApiUrl(config: AiConfig, path: string, extraQuery?: Record<string, string>) {
-    const url = buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), config.userModelId);
+    const url = buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), proxyUserModelId(config));
     if (!extraQuery) return url;
     const query = new URLSearchParams(extraQuery).toString();
     return `${url}${url.includes("?") ? "&" : "?"}${query}`;
