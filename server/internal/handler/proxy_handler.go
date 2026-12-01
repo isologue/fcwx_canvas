@@ -219,7 +219,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		}
 		if readErr == nil && len(captured) <= maxTaskCaptureBodyBytes {
 			if taskID, pollURL := captureTaskFromResponse(targetURL, captured); taskID != "" {
-				if err := h.credits.SaveChargeTask(session.ID, requestID, taskID, pollURL); err != nil {
+				if err := h.credits.SaveChargeTask(session.ID, requestID, taskID, pollURL, targetURL, modelName); err != nil {
 					log.Printf("记录上游任务失败 user=%s request=%s: %v", session.ID, requestID, err)
 				}
 			}
@@ -296,13 +296,13 @@ func (h *ProxyHandler) Settle(c *gin.Context) {
 	 * 由服务端自己查一次上游终态：确认失败、或已完成但结果源不可访问，才退款。
 	 * 查不到任务信息时保持不退款，避免成功生成后截获 success 改报 failed 套现。
 	 */
-	taskID, pollURL, credentialID, exists, err := h.credits.ChargeTask(session.ID, requestID)
+	taskID, pollURL, pollPath, taskModel, credentialID, exists, err := h.credits.ChargeTask(session.ID, requestID)
 	if err != nil {
 		response.Fail(c, 500, "结算失败")
 		return
 	}
 	refunded := false
-	if exists && pollURL != "" && h.verifyTaskFailed(taskID, pollURL, credentialID) {
+	if exists && pollURL != "" && h.verifyTaskFailed(taskID, pollURL, pollPath, taskModel, credentialID) {
 		if _, didRefund, refundErr := h.credits.RefundByRequestID(session.ID, requestID, reason); refundErr != nil {
 			log.Printf("生成失败退点失败 user=%s request=%s: %v", session.ID, requestID, refundErr)
 			response.Fail(c, 500, "退款失败")

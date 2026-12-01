@@ -170,7 +170,7 @@ func (s *CreditService) MarkChargeSettledSuccess(userID, requestID string) (bool
 }
 
 // SaveChargeTask 记录创建响应里的上游任务 ID 和轮询地址，供失败结算时服务端自行核实。
-func (s *CreditService) SaveChargeTask(userID, requestID, taskID, pollURL string) error {
+func (s *CreditService) SaveChargeTask(userID, requestID, taskID, pollURL, pollPath, modelName string) error {
 	requestID = strings.TrimSpace(requestID)
 	taskID = strings.TrimSpace(taskID)
 	pollURL = strings.TrimSpace(pollURL)
@@ -179,22 +179,22 @@ func (s *CreditService) SaveChargeTask(userID, requestID, taskID, pollURL string
 	}
 	return s.db.Model(&model.CreditTransaction{}).
 		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
-		Updates(map[string]any{"upstream_task_id": taskID, "upstream_poll_url": pollURL}).Error
+		Updates(map[string]any{"upstream_task_id": taskID, "upstream_poll_url": pollURL, "upstream_poll_path": strings.TrimSpace(pollPath), "upstream_model": strings.TrimSpace(modelName)}).Error
 }
 
 // ChargeTask 返回消费流水记录的上游任务信息。
-func (s *CreditService) ChargeTask(userID, requestID string) (taskID, pollURL, credentialID string, found bool, err error) {
+func (s *CreditService) ChargeTask(userID, requestID string) (taskID, pollURL, pollPath, modelName, credentialID string, found bool, err error) {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
-		return "", "", "", false, nil
+		return "", "", "", "", "", false, nil
 	}
 	var charge model.CreditTransaction
 	err = s.db.Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).First(&charge).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", "", false, nil
+		return "", "", "", "", "", false, nil
 	}
 	if err != nil {
-		return "", "", "", false, err
+		return "", "", "", "", "", false, err
 	}
 	taskID = ""
 	if charge.UpstreamTaskID != nil {
@@ -204,11 +204,19 @@ func (s *CreditService) ChargeTask(userID, requestID string) (taskID, pollURL, c
 	if charge.UpstreamPollURL != nil {
 		pollURL = *charge.UpstreamPollURL
 	}
+	pollPath = ""
+	if charge.UpstreamPollPath != nil {
+		pollPath = *charge.UpstreamPollPath
+	}
+	modelName = ""
+	if charge.UpstreamModel != nil {
+		modelName = *charge.UpstreamModel
+	}
 	credentialID = ""
 	if charge.ModelID != nil {
 		credentialID = *charge.ModelID
 	}
-	return taskID, pollURL, credentialID, true, nil
+	return taskID, pollURL, pollPath, modelName, credentialID, true, nil
 }
 
 // RefundByRequestID 按 requestId 幂等退款；返回 (找到消费流水, 本次是否退款, error)。

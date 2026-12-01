@@ -2,8 +2,11 @@ package handler
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,13 +18,6 @@ import (
 )
 
 const maxTaskCaptureBodyBytes = 2 << 20
-
-var taskVerifyClient = &http.Client{
-	Timeout: 10 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
-}
 
 // captureTaskFromResponse 从创建响应里提取上游任务 ID / 状态轮询地址。
 // 图片任务响应自带 poll_url 时优先使用；其它协议按创建地址推导。
@@ -174,11 +170,11 @@ func escapeTaskID(taskID string) string {
 }
 
 // verifyTaskFailed 服务端自己查询上游终态；只有确认失败、或已完成但结果源不可访问时才退款。
-func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bool {
+func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, pollPath, modelName, credentialID string) bool {
 	if taskID == "" || pollURL == "" {
 		return false
 	}
-	fetch := func(method string, body []byte) (int, []byte, error) {
+	fetch := func(target, method string, body []byte) (int, []byte, error) {
 		var reader io.Reader
 		header := http.Header{}
 		if len(body) > 0 {
@@ -187,7 +183,7 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 		}
 		result, err := h.service.Do(service.ProxyRequest{
 			CredentialID: credentialID,
-			TargetURL:    pollURL,
+			TargetURL:    target,
 			Method:       method,
 			Header:       header,
 			Body:         reader,
@@ -200,14 +196,23 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 		payload, err := io.ReadAll(io.LimitReader(result.Body, maxTaskCaptureBodyBytes))
 		return result.Status, payload, err
 	}
-	statusCode, body, err := fetch(http.MethodGet, nil)
+	statusCode, body, err := fetch(pollURL, http.MethodGet, nil)
 	if err != nil {
 		return false
 	}
 	// 部分图片任务查询接口 GET 不支持，需要退回 POST；先模拟前端重试，避免把 404 误判成任务失败。
 	if statusCode == http.StatusBadRequest || statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed || statusCode == http.StatusUnsupportedMediaType || statusCode == http.StatusUnprocessableEntity {
-		fallbackBody, _ := json.Marshal(map[string]string{"task_id": taskID})
-		if retryStatus, retryPayload, retryErr := fetch(http.MethodPost, fallbackBody); retryErr == nil {
+		// 图片协议前端会回退到原始 pollPath，并带上 model/task_id 查询；服务端复用同一查询方式。
+		retryTarget := pollURL
+		payload := map[string]string{"task_id": taskID}
+		if strings.Contains(pollPath, "/images/") {
+			retryTarget = pollPath
+			if modelName != "" {
+				payload["model"] = modelName
+			}
+		}
+		fallbackBody, _ := json.Marshal(payload)
+		if retryStatus, retryPayload, retryErr := fetch(retryTarget, http.MethodPost, fallbackBody); retryErr == nil {
 			statusCode, body = retryStatus, retryPayload
 		}
 	}
@@ -229,17 +234,49 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, credentialID string) bo
 	case "pending", "queued", "running", "processing", "in_progress", "created":
 		return false
 	case "completed", "complete", "succeeded", "success", "done":
-		for _, resultURL := range findResultURLs(payload) {
-			if !sourceURLReachable(resultURL) {
-				return true
+		urls := findResultURLs(payload)
+		if len(urls) == 0 {
+			// OpenAI/MiniMax 的视频完成态只给 content 下载地址，没有 url 字段。
+			if contentURL := taskContentURL(pollURL); contentURL != "" && h.taskContentAvailable(credentialID, contentURL) {
+				return false
+			}
+			// 完成态没有任何可用结果数据，前端会判失败，服务端同样按失败退款。
+			return true
+		}
+		for _, resultURL := range urls {
+			if sourceURLReachable(resultURL) {
+				return false
 			}
 		}
-		return false
+		return true
 	}
 	if len(findResultURLs(payload)) == 0 && hasPayloadError(payload) {
 		return true
 	}
 	return false
+}
+func taskContentURL(pollURL string) string {
+	parsed, err := url.Parse(pollURL)
+	if err != nil || !strings.Contains(parsed.Path, "/videos/") {
+		return ""
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/content"
+	return parsed.String()
+}
+
+func (h *ProxyHandler) taskContentAvailable(credentialID, target string) bool {
+	result, err := h.service.Do(service.ProxyRequest{
+		CredentialID: credentialID,
+		TargetURL:    target,
+		Method:       http.MethodGet,
+		Header:       http.Header{},
+		UserIsAdmin:  false,
+	})
+	if err != nil {
+		return false
+	}
+	defer result.Body.Close()
+	return result.Status >= 200 && result.Status < 300
 }
 func findTaskStatus(value any) string {
 	switch node := value.(type) {
@@ -271,10 +308,17 @@ func findResultURLs(value any) []string {
 	walk = func(node any) {
 		switch item := node.(type) {
 		case map[string]any:
-			for _, key := range []string{"url", "video_url", "result_url", "uri", "object", "download_url", "output_url"} {
+			for _, key := range []string{"url", "video_url", "result_url", "uri", "object", "download_url", "output_url", "dataUrl"} {
 				if raw, ok := item[key]; ok {
-					if text := stringValue(raw); strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") {
+					if text := stringValue(raw); strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") || strings.HasPrefix(text, "data:") {
 						urls = append(urls, text)
+					}
+				}
+			}
+			for _, key := range []string{"b64_json", "b64"} {
+				if raw, ok := item[key]; ok {
+					if text := stringValue(raw); text != "" {
+						urls = append(urls, "data:application/octet-stream;base64,"+text)
 					}
 				}
 			}
@@ -333,15 +377,46 @@ func sourceURLReachable(raw string) bool {
 		}
 		return false
 	}
-	if !isPublicHTTPURL(raw) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
 		return false
 	}
-	request, err := http.NewRequest(http.MethodGet, raw, nil)
+	ips, err := resolvePublicIPs(parsed.Hostname())
+	if err != nil || len(ips) == 0 {
+		return false
+	}
+	// 固定校验通过的 IP 建连，避免校验和实际连接之间的 DNS 重绑定。
+	pinned := ips[0]
+	port := parsed.Port()
+	if port == "" {
+		if parsed.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, net.JoinHostPort(pinned.String(), port))
+		},
+		TLSClientConfig: &tls.Config{ServerName: parsed.Hostname()},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	request, err := http.NewRequest(http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return false
 	}
 	request.Header.Set("Range", "bytes=0-1023")
-	response, err := taskVerifyClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return false
 	}
@@ -349,24 +424,23 @@ func sourceURLReachable(raw string) bool {
 	return response.StatusCode >= 200 && response.StatusCode < 400
 }
 
-func isPublicHTTPURL(raw string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
-		return false
+func resolvePublicIPs(host string) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return nil, fmt.Errorf("非公网地址")
+		}
+		return []net.IP{ip}, nil
 	}
-	if ip := net.ParseIP(parsed.Hostname()); ip != nil {
-		return isPublicIP(ip)
-	}
-	ips, err := net.LookupIP(parsed.Hostname())
+	ips, err := net.LookupIP(host)
 	if err != nil || len(ips) == 0 {
-		return false
+		return nil, fmt.Errorf("域名解析失败")
 	}
 	for _, ip := range ips {
 		if !isPublicIP(ip) {
-			return false
+			return nil, fmt.Errorf("域名包含非公网地址")
 		}
 	}
-	return true
+	return ips, nil
 }
 
 func isPublicIP(ip net.IP) bool {

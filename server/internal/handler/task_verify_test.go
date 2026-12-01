@@ -1,6 +1,9 @@
 package handler
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCaptureTaskOnlyAsyncResponses(t *testing.T) {
 	target := "https://api.example.com/v1/images/generations"
@@ -28,5 +31,30 @@ func TestPayloadErrorDetection(t *testing.T) {
 	}
 	if len(findResultURLs(map[string]any{"status": "completed"})) != 0 {
 		t.Fatal("empty result URL should have zero length")
+	}
+}
+
+func TestTaskContentURL(t *testing.T) {
+	if got := taskContentURL("https://api.example.com/v1/videos/task-1"); got != "https://api.example.com/v1/videos/task-1/content" {
+		t.Fatalf("taskContentURL = %q", got)
+	}
+	if got := taskContentURL("https://api.example.com/v1/images/tasks/task-1"); got != "" {
+		t.Fatalf("image task should not have content URL: %q", got)
+	}
+}
+
+func TestCompletedResultDataDetection(t *testing.T) {
+	if urls := findResultURLs(map[string]any{"status": "completed"}); len(urls) != 0 {
+		t.Fatalf("expected no result, got %v", urls)
+	}
+	urls := findResultURLs(map[string]any{"status": "completed", "data": []any{map[string]any{"b64_json": "aGVsbG8="}}})
+	if len(urls) != 1 || !strings.HasPrefix(urls[0], "data:") {
+		t.Fatalf("b64 result not detected: %v", urls)
+	}
+	if !sourceURLReachable("data:image/png;base64,aGVsbG8=") {
+		t.Fatal("valid base64 data URL should be reachable")
+	}
+	if sourceURLReachable("data:image/png;base64,$$$") {
+		t.Fatal("invalid base64 data URL should be unavailable")
 	}
 }

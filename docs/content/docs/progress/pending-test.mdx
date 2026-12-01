@@ -4,6 +4,11 @@ description: 当前版本已实现但仍需人工验证的变更项
 ---
 
 # 待测试
+- 计费安全复核第三轮记录：
+  - 异步图片任务同时记录原始创建地址和模型参数；GET `/images/tasks/{id}` 不支持时，服务端按前端相同协议 POST 原始 `/images/generations` 或 `/images/edits` 查询，不再因查不到终态漏退款。
+  - 上游完成态没有结果数据时按失败退款；OpenAI/MiniMax 完成态无 URL 时会检查 `/videos/{id}/content` 是否可下载，有内容才不退款。
+  - 结果源探测先解析并固定公网 IP 再建连，禁止重定向和代理，避免 DNS 重绑定访问内网。
+  - 已用本地 mock 验证异步任务失败/完成无结果/结果源失效的退款路径；图片 GET 404 后 POST 原始 pollPath 的协议已按前端逻辑实现。
 - 计费安全复核第二轮记录：
   - 创建响应超过 2 MiB 时不再只转发前缀；已读内容与剩余响应一起转发，避免截断 base64/JSON。
   - 只从明确的异步任务响应（task_id/taskId/task/name、pending 状态、poll_url 等）记录任务 ID；同步响应里的普通 id 不再当任务。
