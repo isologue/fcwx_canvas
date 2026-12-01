@@ -93,7 +93,7 @@ GORM 在插入时会把 `bool` 的零值 `false` 当作「未设置」而套用 
 
 点数只由 `user_models.credit_cost` / `billing_mode` 决定，代理请求必须带 `um=<用户模型ID>` 按用户模型计费；`channel_models.credit_cost` 已不参与计费，渠道只负责上游接入。余额存在 `app_users.credit_balance`，变动记入 `credit_transactions`（`type` 取 `consume` / `refund` / `admin_adjust`，受既有 CHECK 约束限制）。
 
-扣费发生在 Go 代理层（`internal/handler/proxy_handler.go`）：从 `um` 查用户模型单价，转发上游前先扣点，上游返回非 2xx 或请求未能发出时自动退回。普通用户对托管渠道发起写请求必须带有效 `um`，缺失/停用/候选不匹配都会返回 403，不能靠省略 `um` 绕过扣点；没有 `um` 只允许管理员切到「渠道」模式调试，且不扣平台点数。
+扣费发生在 Go 代理层（`internal/handler/proxy_handler.go`）：从 `um` 查用户模型单价，转发上游前先扣点，上游返回非 2xx 或请求未能发出时自动退回。普通用户对托管渠道发起写请求必须带有效 `um`，缺失/停用/候选不匹配都会返回 403，不能靠省略 `um` 绕过扣点；multipart 请求会缓存到临时文件解析 `model` 后按同一规则校验（上限 512MB）。没有 `um` 只允许管理员切到「渠道」模式调试，且不扣平台点数。
 
 密钥由 `?credential=` 查询参数指定（兼容旧参数 `channel=` 以及 `X-Canvas-Credential` / `X-Canvas-Channel` 头）。Next 的 `/api/ai-proxy` 只负责把请求连同 Cookie 转发到 Go 的 `/api/ai-proxy`，所有鉴权、密钥校验、密钥注入与计费都在 Go 这一层完成；少了密钥参数就无法确定单价，于是既不注入密钥也不计费，直接返回 403。
 

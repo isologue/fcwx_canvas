@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,10 +78,11 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	var body io.Reader
 	var modelName string
 	var rawBody []byte
+	var multipartSeconds int64
+	contentType := strings.ToLower(c.GetHeader("Content-Type"))
 	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 		// 需要读出 model 才能算钱，因此把 JSON 体收进内存（限制大小，避免被超大请求打爆）。
-		// multipart（参考图/视频上传）不参与计费解析，直接流式转发。
-		contentType := strings.ToLower(c.GetHeader("Content-Type"))
+		// multipart 先流式交给后面；BYOK 不需要平台计费，普通请求再缓存解析 model。
 		if strings.HasPrefix(contentType, "application/json") {
 			raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBillableBodyBytes))
 			if err != nil {
@@ -107,8 +111,32 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		return
 	}
 
+	// multipart（参考图/视频）也要拿到 model 才能校验候选并按秒计费。
+	// BYOK 已在上方直接转发；这里只处理走平台点数的请求。管理员切到渠道模式且没有 um 时保持原样流式转发。
+	if strings.HasPrefix(contentType, "multipart/form-data") && credentialID != "" && (session.Role != "admin" || userModelID != "") {
+		file, fields, err := bufferMultipartBody(c)
+		if err != nil {
+			if errors.Is(err, errMultipartBodyTooLarge) {
+				response.Abort(c, 413, 413, "参考文件过大，无法计费校验")
+				return
+			}
+			response.Abort(c, 400, 400, "读取 multipart 请求失败")
+			return
+		}
+		defer func() {
+			_ = file.Close()
+			_ = os.Remove(file.Name())
+		}()
+		body = file
+		rawBody = nil
+		modelName = fields.Model
+		multipartSeconds = fields.Seconds
+	}
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
 	seconds := extractSeconds(rawBody)
+	if multipartSeconds > 0 {
+		seconds = multipartSeconds
+	}
 	if querySeconds := parseSecondsValue(c.Query("seconds")); querySeconds > 0 {
 		seconds = querySeconds
 	}
@@ -453,6 +481,82 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 	}
 	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
 	return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName)
+}
+
+var errMultipartBodyTooLarge = errors.New("multipart body too large")
+
+const maxMultipartBillableBodyBytes = 512 << 20 // 512 MiB
+
+type multipartBillingFields struct {
+	Model   string
+	Seconds int64
+}
+
+// bufferMultipartBody 把 multipart 请求体落到临时文件，解析 model/seconds/duration 后再从头转发。
+// 这样普通用户无法用「便宜用户模型 + multipart 里写更贵模型」绕过候选校验。
+func bufferMultipartBody(c *gin.Context) (*os.File, multipartBillingFields, error) {
+	header := c.GetHeader("Content-Type")
+	mediaType, params, err := mime.ParseMediaType(header)
+	if err != nil || !strings.EqualFold(mediaType, "multipart/form-data") || params["boundary"] == "" {
+		return nil, multipartBillingFields{}, errors.New("invalid multipart content-type")
+	}
+	file, err := os.CreateTemp("", "canvas-proxy-multipart-")
+	if err != nil {
+		return nil, multipartBillingFields{}, err
+	}
+	cleanup := func() {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+	}
+	written, err := io.Copy(file, io.LimitReader(c.Request.Body, maxMultipartBillableBodyBytes+1))
+	if err != nil {
+		cleanup()
+		return nil, multipartBillingFields{}, err
+	}
+	if written > maxMultipartBillableBodyBytes {
+		cleanup()
+		return nil, multipartBillingFields{}, errMultipartBodyTooLarge
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, multipartBillingFields{}, err
+	}
+
+	fields := multipartBillingFields{}
+	reader := multipart.NewReader(file, params["boundary"])
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			cleanup()
+			return nil, multipartBillingFields{}, err
+		}
+		switch part.FormName() {
+		case "model":
+			value, err := io.ReadAll(io.LimitReader(part, 4096))
+			if err != nil {
+				cleanup()
+				return nil, multipartBillingFields{}, err
+			}
+			fields.Model = strings.TrimSpace(string(value))
+		case "seconds", "duration":
+			value, err := io.ReadAll(io.LimitReader(part, 64))
+			if err != nil {
+				cleanup()
+				return nil, multipartBillingFields{}, err
+			}
+			if seconds := parseSecondsValue(strings.TrimSpace(string(value))); seconds > 0 && fields.Seconds == 0 {
+				fields.Seconds = seconds
+			}
+		}
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, multipartBillingFields{}, err
+	}
+	return file, fields, nil
 }
 
 // extractSeconds 从请求体里取时长，供按秒计费用；取不到按 1 秒算。
