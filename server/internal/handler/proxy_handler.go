@@ -8,9 +8,9 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -108,7 +108,11 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	}
 
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
-	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, extractSeconds(rawBody))
+	seconds := extractSeconds(rawBody)
+	if querySeconds := parseSecondsValue(c.Query("seconds")); querySeconds > 0 {
+		seconds = querySeconds
+	}
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds)
 	if err == nil && charge.Cost > 0 && !charge.Skipped {
 		h.trackPendingCharge(c.GetHeader("X-Canvas-Request-Id"), session.ID, charge.Cost)
 	}
@@ -124,11 +128,11 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 
 	result, err := h.service.Do(service.ProxyRequest{
 		CredentialID: credentialID,
-		TargetURL:   targetURL,
-		Method:      c.Request.Method,
-		Header:      c.Request.Header,
-		Body:        body,
-		UserIsAdmin: session.Role == "admin",
+		TargetURL:    targetURL,
+		Method:       c.Request.Method,
+		Header:       c.Request.Header,
+		Body:         body,
+		UserIsAdmin:  session.Role == "admin",
 	})
 	if err != nil {
 		// 请求根本没发出去，已扣的点数必须退回，否则用户会白扣一次。
@@ -442,19 +446,34 @@ func extractSeconds(raw []byte) int64 {
 		return 1
 	}
 	var payload struct {
-		Seconds  int64   `json:"seconds"`
-		Duration float64 `json:"duration"`
+		Seconds  json.RawMessage `json:"seconds"`
+		Duration json.RawMessage `json:"duration"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 1
 	}
-	if payload.Seconds > 0 {
-		return payload.Seconds
+	// 前端视频参数里 seconds 可能是字符串 "6" 也可能是数字 6，duration 同理。
+	if seconds := parseSecondsValue(string(payload.Seconds)); seconds > 0 {
+		return seconds
 	}
-	if payload.Duration > 0 {
-		return int64(payload.Duration + 0.5)
+	if duration := parseSecondsValue(string(payload.Duration)); duration > 0 {
+		return duration
 	}
 	return 1
+}
+
+// parseSecondsValue 解析 JSON 字段或查询参数里的秒数；支持数字和带引号的数字。
+func parseSecondsValue(value string) int64 {
+	text := strings.TrimSpace(value)
+	if text == "" || text == "null" {
+		return 0
+	}
+	text = strings.Trim(text, `"`)
+	seconds, err := strconv.ParseFloat(text, 64)
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return int64(seconds + 0.5)
 }
 
 // refundAfterFailure 在上游失败时退回已扣点数，退款失败只记录日志，不影响返回给前端的结果。

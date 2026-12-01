@@ -39,8 +39,16 @@ export function videoTaskPollInterval(task: Pick<VideoGenerationTask, "provider"
     return task.provider === "sd" ? 20_000 : 5_000;
 }
 
-function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
+function aiApiUrl(config: AiConfig, path: string, extraQuery?: Record<string, string>) {
+    const url = buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config));
+    if (!extraQuery) return url;
+    const query = new URLSearchParams(extraQuery).toString();
+    return `${url}${url.includes("?") ? "&" : "?"}${query}`;
+}
+
+// 创建视频任务的 URL 带上秒数，供 Go 端按秒计费；multipart 请求体里解析不到字段时也能用。
+function videoCreateUrl(config: AiConfig) {
+    return aiApiUrl(config, "/videos", { seconds: normalizeVideoSeconds(config.videoSeconds) });
 }
 
 function aiHeaders(config: AiConfig, contentType?: string) {
@@ -217,7 +225,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         };
         captureRequestParams?.(body);
         try {
-            const createdPayload = (await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
+            const createdPayload = (await axios.post<ApiVideoResponse>(videoCreateUrl(config), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
     const chargeRequestId = chargeRequestIdOf(createdPayload);
     const created = unwrapVideoResponse(createdPayload);
             if (!created.id) throw new Error("视频接口没有返回任务 ID");
@@ -249,7 +257,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     audioFiles.forEach((file) => body.append("reference_audios", file));
     captureRequestParams?.(formDataRequestParams(body));
     try {
-        const createdPayload = (await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data;
+        const createdPayload = (await axios.post<ApiVideoResponse>(videoCreateUrl(config), body, { headers: aiHeaders(config), signal: options?.signal })).data;
     const chargeRequestId = chargeRequestIdOf(createdPayload);
     const created = unwrapVideoResponse(createdPayload);
         if (!created.id) throw new Error("视频接口没有返回任务 ID");
@@ -304,7 +312,7 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
         };
         captureRequestParams?.(body);
         try {
-            const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal });
+            const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(videoCreateUrl(config), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal });
         const chargeRequestId = chargeRequestIdOf(response.data);
             const created = unwrapMiniMaxResponse(response.data);
             const id = miniMaxTaskId(created);
@@ -329,7 +337,7 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
     audioFiles.forEach((file) => body.append("reference_audios", file));
     captureRequestParams?.(formDataRequestParams(body));
     try {
-        const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal });
+        const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(videoCreateUrl(config), body, { headers: aiHeaders(config), signal: options?.signal });
         const chargeRequestId = chargeRequestIdOf(response.data);
         const created = unwrapMiniMaxResponse(response.data);
         const id = miniMaxTaskId(created);
@@ -363,7 +371,7 @@ async function createSdVideoTask(config: AiConfig, model: string, prompt: string
             },
         };
         captureRequestParams?.(body);
-        const createdPayload = (await axios.post<SdVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
+        const createdPayload = (await axios.post<SdVideoResponse>(videoCreateUrl(config), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
     const chargeRequestId = chargeRequestIdOf(createdPayload);
     const created = createdPayload;
         if (created.status?.toUpperCase().startsWith("FAILED")) throw videoResponseError(sdFailureMessage(created.status), created);
