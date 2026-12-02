@@ -6,7 +6,7 @@ import { App, Button, Image, Modal } from "antd";
 import { useRouter } from "next/navigation";
 
 import { fetchPrompts } from "@/services/api/prompts";
-import { fetchShowcase, fetchShowcaseSettings } from "@/services/api/showcase";
+import { fetchHomepagePrompts, fetchShowcase, fetchShowcaseSettings } from "@/services/api/showcase";
 import { cn } from "@/lib/utils";
 import { useSiteLogo } from "@/components/layout/site-logo-provider";
 import { DotMatrixLoader } from "@/views/create/components/dot-matrix-loader";
@@ -84,12 +84,23 @@ export default function IndexPage() {
                     setItems(showcase.map((item) => ({ id: item.id, title: item.title, description: item.description, imageUrl: item.imageUrl, mediaType: item.mediaType === "video" ? "video" : "image", tags: item.tags })));
                     return;
                 }
-                const prompts = await fetchPrompts({ pageSize: 120, hasImage: true, compact: true });
+                let pool: GalleryItem[] = [];
+                const publicPrompts = await fetchHomepagePrompts(120);
                 if (cancelled) return;
-                // 首页只展示有封面的提示词；图片失败的条目在提示词库用占位图，但不适合上首页。
-                const pool = prompts.items
-                    .filter((item) => item.coverUrl.trim())
-                    .map((item) => ({ id: item.id, title: item.title, description: "", imageUrl: item.coverUrl, thumbUrl: item.thumbUrl, mediaType: "image" as const, tags: [] as string[] }));
+                pool = publicPrompts
+                    .filter((item) => item.thumbUrl.trim())
+                    .map((item) => ({ id: item.id, title: item.title, description: "", imageUrl: item.thumbUrl, thumbUrl: item.thumbUrl, mediaType: "image" as const, tags: [] as string[] }));
+                if (!pool.length) {
+                    // 未开启公开展示时，登录用户仍回落到提示词库；游客的请求会 401，静默返回空。
+                    try {
+                        const prompts = await fetchPrompts({ pageSize: 120, hasImage: true, compact: true });
+                        pool = prompts.items
+                            .filter((item) => item.coverUrl.trim())
+                            .map((item) => ({ id: item.id, title: item.title, description: "", imageUrl: item.coverUrl, thumbUrl: item.thumbUrl, mediaType: "image" as const, tags: [] as string[] }));
+                    } catch {
+                        pool = [];
+                    }
+                }
                 setPromptPool(pool);
                 setItems(selectPromptBatch(pool, settings.promptBatchHours || 0, 0));
             } catch (error) {

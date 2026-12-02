@@ -16,7 +16,7 @@ export const PROMPT_SOURCE_INTERVALS = [0, 30, 60, 360, 1440];
 export type PromptListResponse = { items: Prompt[]; tags: string[]; categories: string[]; total: number };
 export type PromptSourceRefreshResult = PromptSourceStatus & { sourceName: string; success: boolean };
 export type PromptSourceRefreshSummary = { results: PromptSourceRefreshResult[]; total: number; successCount: number; failureCount: number };
-export type PromptSourceSettings = { sources: PromptSource[]; schedule: PromptSourceSchedule; statuses: Record<string, PromptSourceStatus> };
+export type PromptSourceSettings = { publicHomepage?: boolean; sources: PromptSource[]; schedule: PromptSourceSchedule; statuses: Record<string, PromptSourceStatus> };
 
 type ApiResponse<T> = { code: number; data?: T; msg?: string };
 
@@ -53,6 +53,10 @@ export async function savePromptSource(source: PromptSource) {
 export function replacePromptSourceSettings(settings: Pick<PromptSourceSettings, "sources" | "schedule">) {
     return api<PromptSourceSettings>("/go-api/admin/prompt-sources", { method: "POST", body: JSON.stringify({ settings }) });
 }
+export function updatePromptHomepageVisibility(publicHomepage: boolean) {
+    return api<PromptSourceSettings>("/go-api/admin/prompt-sources", { method: "PATCH", body: JSON.stringify({ publicHomepage }) });
+}
+
 export function togglePromptSource(id: string, enabled: boolean) {
     return api<PromptSourceSettings>("/go-api/admin/prompt-sources", { method: "PATCH", body: JSON.stringify({ id, enabled }) });
 }

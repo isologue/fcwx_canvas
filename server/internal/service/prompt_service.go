@@ -197,7 +197,7 @@ func (s *PromptService) List(input ListInput) (*ListResult, error) {
 		return nil, err
 	}
 
-	items, err := s.attachImages(rows, input.Compact)
+	items, err := s.attachImages(rows, input.Compact, false)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func (s *PromptService) List(input ListInput) (*ListResult, error) {
 //
 // 图片与提示词靠 (source_id, identity_key) 关联，一次批量查完再分组，
 // 避免每个提示词单独查一次。
-func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) ([]PromptListItem, error) {
+func (s *PromptService) attachImages(rows []model.PromptResource, compact bool, public bool) ([]PromptListItem, error) {
 	items := make([]PromptListItem, 0, len(rows))
 	if len(rows) == 0 {
 		return items, nil
@@ -274,12 +274,17 @@ func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) 
 		}
 		if image.ImageRole == model.PromptImageRoleCover {
 			if item.cover == "" {
-				item.cover = versionedPromptURL(promptContentURL(image.ID), image.ContentHash)
-				item.thumb = versionedPromptURL(promptThumbURL(image.ID), image.ContentHash)
+				if public {
+					item.cover = ""
+					item.thumb = promptPublicThumbURL(image.ID, image.ContentHash)
+				} else {
+					item.cover = versionedPromptURL(promptContentURL(image.ID), image.ContentHash)
+					item.thumb = versionedPromptURL(promptThumbURL(image.ID), image.ContentHash)
+				}
 			}
 			continue
 		}
-		if duplicate {
+		if public || duplicate {
 			continue
 		}
 		item.refs = append(item.refs, versionedPromptURL(promptContentURL(image.ID), image.ContentHash))
@@ -426,6 +431,83 @@ func imageHasAlpha(src image.Image) bool {
 		}
 	}
 	return false
+}
+
+// PublicHomepage 返回允许公开展示的提示词封面，仅包含标题和缩略图地址。
+func (s *PromptService) PublicHomepage(limit int) ([]PromptListItem, error) {
+	sources, public, err := s.publicHomepageSources()
+	if err != nil || !public {
+		return []PromptListItem{}, err
+	}
+	ids := make([]string, 0, len(sources))
+	for _, source := range sources {
+		ids = append(ids, source.ID)
+	}
+	if len(ids) == 0 {
+		return []PromptListItem{}, nil
+	}
+	if limit <= 0 {
+		limit = 120
+	}
+	if limit > 240 {
+		limit = 240
+	}
+	var rows []model.PromptResource
+	err = s.db.Model(&model.PromptResource{}).
+		Where("kind = ? AND status = ?", model.PromptKindPrompt, model.PromptStatusActive).
+		Where("source_id IN ?", ids).
+		Where(`EXISTS (SELECT 1 FROM prompt_resources cover WHERE cover.source_id = prompt_resources.source_id AND cover.identity_key = prompt_resources.identity_key AND cover.kind = 'image' AND cover.image_role = 'cover' AND cover.status <> 'admin_deleted')`).
+		Order("updated_at DESC").Order("title ASC").
+		Limit(limit).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return s.attachImages(rows, true, true)
+}
+
+// PublicThumbnail 校验图片属于允许公开的来源后返回缩略图。
+func (s *PromptService) PublicThumbnail(id string) (*PromptImage, error) {
+	sources, public, err := s.publicHomepageSources()
+	if err != nil {
+		return nil, err
+	}
+	if !public || len(sources) == 0 {
+		return nil, ErrPromptNotFound
+	}
+	ids := make([]string, 0, len(sources))
+	for _, source := range sources {
+		ids = append(ids, source.ID)
+	}
+	return s.Thumbnail(id, ids)
+}
+
+func (s *PromptService) publicHomepageSources() ([]model.PromptSource, bool, error) {
+	var raw string
+	if err := s.db.Raw(`SELECT config_json::text FROM shared_configs WHERE config_key = 'prompt_sources' LIMIT 1`).Scan(&raw).Error; err != nil {
+		return nil, false, err
+	}
+	if strings.TrimSpace(raw) == "" || raw == "null" {
+		return nil, false, nil
+	}
+	var settings model.PromptSourceSettings
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		return nil, false, fmt.Errorf("解析提示词来源配置失败: %w", err)
+	}
+	if !settings.PublicHomepage {
+		return nil, false, nil
+	}
+	sources := make([]model.PromptSource, 0, len(settings.Sources))
+	for _, source := range settings.Sources {
+		if source.Enabled {
+			sources = append(sources, source)
+		}
+	}
+	return sources, true, nil
+}
+
+func promptPublicThumbURL(id, hash string) string {
+	return versionedPromptURL("/go-api/showcase/prompts/images/"+id+"?thumb=1", hash)
 }
 
 func promptContentURL(id string) string {
@@ -575,7 +657,7 @@ func (s *PromptService) ListAdmin(input AdminListInput) (*AdminListResult, error
 		return nil, err
 	}
 
-	items, err := s.attachImages(rows, false)
+	items, err := s.attachImages(rows, false, false)
 	if err != nil {
 		return nil, err
 	}

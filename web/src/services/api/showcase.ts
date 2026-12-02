@@ -16,6 +16,12 @@ export type ShowcaseSettings = {
     promptBatchHours: number;
 };
 
+export type HomepagePrompt = {
+    id: string;
+    title: string;
+    thumbUrl: string;
+};
+
 type ApiResponse<T> = { code: number; data?: T; msg?: string };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -38,6 +44,12 @@ export function fetchShowcaseSettings(): Promise<ShowcaseSettings> {
 
 export function fetchAdminShowcaseSettings(): Promise<ShowcaseSettings> {
     return request<ShowcaseSettings>("/go-api/admin/showcase/settings");
+}
+
+/** 首页公开提示词：无需登录，只返回封面和标题。 */
+export async function fetchHomepagePrompts(limit = 120): Promise<HomepagePrompt[]> {
+    const data = await request<{ items?: HomepagePrompt[] }>(`/go-api/showcase/prompts?limit=${limit}`);
+    return data.items || [];
 }
 
 export function saveShowcaseSettings(settings: ShowcaseSettings): Promise<ShowcaseSettings> {

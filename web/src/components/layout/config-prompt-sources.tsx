@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { PromptSourceEditorDrawer } from "./prompt-source-editor-drawer";
 import { PromptSourceContentModal } from "./prompt-source-content-modal";
-import { deletePromptSource, fetchPromptSourceSettings, PROMPT_SOURCE_INTERVALS, refreshAllSources, refreshSource, savePromptSource, togglePromptSource, updatePromptSourceSchedule } from "@/services/api/prompts";
+import { deletePromptSource, fetchPromptSourceSettings, PROMPT_SOURCE_INTERVALS, refreshAllSources, refreshSource, savePromptSource, togglePromptSource, updatePromptHomepageVisibility, updatePromptSourceSchedule } from "@/services/api/prompts";
 import { createPromptSource, type PromptSource } from "@/services/api/prompt-source-presets";
 
 const SETTINGS_QUERY_KEY = ["prompt-source-settings"];
@@ -24,6 +24,7 @@ export function ConfigPromptSources() {
     const [viewingId, setViewingId] = useState("");
     const [refreshingId, setRefreshingId] = useState("");
     const [refreshingAll, setRefreshingAll] = useState(false);
+    const [savingPublicHomepage, setSavingPublicHomepage] = useState(false);
     const viewingSource = sources.find((item) => item.id === viewingId) || null;
     const intervalOptions = PROMPT_SOURCE_INTERVALS.map((value) => ({ value, label: t(`config.promptSources.intervals.${intervalKey(value)}`) }));
 
@@ -92,7 +93,30 @@ export function ConfigPromptSources() {
 
     return (
         <div>
-            <div className="mb-4 flex flex-wrap items-center justify-end gap-3">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                    <Switch
+                        size="small"
+                        checked={Boolean(settings?.publicHomepage)}
+                        loading={savingPublicHomepage}
+                        onChange={async (checked) => {
+                            setSavingPublicHomepage(true);
+                            try {
+                                await updatePromptHomepageVisibility(checked);
+                                await invalidateAll();
+                                message.success(checked ? "已允许游客在首页看到提示词封面" : "已关闭首页公开展示");
+                            } catch (error) {
+                                message.error(error instanceof Error ? error.message : "保存失败");
+                            } finally {
+                                setSavingPublicHomepage(false);
+                            }
+                        }}
+                    />
+                    <div>
+                        <div className="text-sm font-medium">允许首页公开展示</div>
+                        <div className="text-xs text-fg-muted">开启后，未登录访客也能在首页看到启用来源的提示词封面；正文仍需登录查看。</div>
+                    </div>
+                </div>
                 <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setEditingSource(createPromptSource())}>{t("config.promptSources.add")}</Button>
             </div>
             <div className="space-y-2">

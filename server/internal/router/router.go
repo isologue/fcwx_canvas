@@ -120,6 +120,8 @@ func Register(router *gin.Engine, deps Deps) {
 	// 首页作品展示，访客可见
 	api.GET("/showcase", showcaseHandler.Public)
 	api.GET("/showcase/settings", showcaseHandler.PublicSettings)
+	api.GET("/showcase/prompts", promptHandler.PublicHomepage)
+	api.GET("/showcase/prompts/images/:id", promptHandler.PublicImage)
 	api.GET("/showcase/images/:key", showcaseHandler.Image)
 	// 站点外观（Logo），访客可见
 	api.GET("/site", siteHandler.Public)

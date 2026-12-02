@@ -87,7 +87,8 @@ type PromptSourceSchedule struct {
 
 // PromptSourceSettings 对应 shared_configs.config_json 的完整结构。
 type PromptSourceSettings struct {
-	Sources  []PromptSource                `json:"sources"`
-	Schedule PromptSourceSchedule          `json:"schedule"`
-	Statuses map[string]PromptSourceStatus `json:"statuses"`
+	Sources        []PromptSource                `json:"sources"`
+	Schedule       PromptSourceSchedule          `json:"schedule"`
+	Statuses       map[string]PromptSourceStatus `json:"statuses"`
+	PublicHomepage bool                          `json:"publicHomepage"`
 }

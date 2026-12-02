@@ -70,6 +70,7 @@ func (h *PromptSourceAdminHandler) Update(c *gin.Context) {
 	var input struct {
 		ID              string `json:"id"`
 		Enabled         *bool  `json:"enabled"`
+		PublicHomepage  *bool  `json:"publicHomepage"`
 		IntervalMinutes *int   `json:"intervalMinutes"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -78,6 +79,15 @@ func (h *PromptSourceAdminHandler) Update(c *gin.Context) {
 	}
 	if input.IntervalMinutes != nil {
 		settings, err := h.service.UpdateSchedule(*input.IntervalMinutes)
+		if err != nil {
+			h.writeSourceError(c, err)
+			return
+		}
+		response.OK(c, settings)
+		return
+	}
+	if input.PublicHomepage != nil {
+		settings, err := h.service.UpdatePublicHomepage(*input.PublicHomepage)
 		if err != nil {
 			h.writeSourceError(c, err)
 			return

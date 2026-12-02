@@ -224,6 +224,14 @@ func (s *PromptSourceAdminService) UpdateSchedule(intervalMinutes int) (*model.P
 	})
 }
 
+// UpdatePublicHomepage 控制是否允许未登录访客在首页看到提示词封面。
+func (s *PromptSourceAdminService) UpdatePublicHomepage(public bool) (*model.PromptSourceSettings, error) {
+	return s.mutate(func(settings *model.PromptSourceSettings) error {
+		settings.PublicHomepage = public
+		return nil
+	})
+}
+
 // mutate 在事务里读改写整份配置。
 func (s *PromptSourceAdminService) mutate(mutator func(settings *model.PromptSourceSettings) error) (*model.PromptSourceSettings, error) {
 	var result *model.PromptSourceSettings

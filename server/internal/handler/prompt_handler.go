@@ -64,6 +64,35 @@ func (h *PromptHandler) Sources(c *gin.Context) {
 	response.OK(c, gin.H{"sources": sources})
 }
 
+// PublicHomepage 返回允许公开展示的提示词封面。
+func (h *PromptHandler) PublicHomepage(c *gin.Context) {
+	items, err := h.service.PublicHomepage(atoiDefault(c.Query("limit"), 120))
+	if err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"items": items})
+}
+
+// PublicImage 返回公开展示的提示词封面缩略图，不返回原图。
+func (h *PromptHandler) PublicImage(c *gin.Context) {
+	image, err := h.service.PublicThumbnail(c.Param("id"))
+	if err != nil {
+		if errors.Is(err, service.ErrPromptNotFound) {
+			c.String(404, "Not found")
+			return
+		}
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	c.Header("Content-Type", image.MimeType)
+	c.Header("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400")
+	if image.ETag != "" {
+		c.Header("ETag", `"`+image.ETag+`"`)
+	}
+	c.Data(200, image.MimeType, image.Content)
+}
+
 // Content 输出提示词配图。
 //
 // 图片由 <img> 直接加载，浏览器会带上会话 Cookie，因此仍按登录态校验来源可见性。
