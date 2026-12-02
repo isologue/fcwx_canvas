@@ -9,6 +9,7 @@ import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { dataUrlToFile, normalizeImageSource } from "@/lib/image-utils";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDurationSeconds, prepareAiLogValue, reportAiCall, type AiCallLogKind } from "@/services/ai-call-log";
+import { formDataToCurl } from "@/lib/formdata-curl";
 import type { ReferenceImage } from "@/types/image";
 
 export type AiTextMessage = {
@@ -1278,7 +1279,7 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
             config,
             syncOnly: isMidjourney,
             create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/edits"), createBody(asyncMode), { headers: aiHeaders(config), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
-            requestParams: (asyncMode) => formDataRequestParams(createBody(asyncMode)),
+            requestParams: (asyncMode) => formDataToCurl(createBody(asyncMode), { url: aiApiUrl(config, "/images/edits"), headers: { Authorization: "Bearer ***" } }),
             parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
             pollPath: "/images/edits",
         });
@@ -1317,17 +1318,6 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
         parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
         pollPath: "/images/edits",
     });
-}
-
-function formDataRequestParams(formData: FormData) {
-    const params: Record<string, unknown> = {};
-    for (const [key, value] of formData.entries()) {
-        const item = value instanceof File ? { name: value.name, type: value.type, bytes: value.size } : value;
-        if (!(key in params)) params[key] = item;
-        else if (Array.isArray(params[key])) (params[key] as unknown[]).push(item);
-        else params[key] = [params[key], item];
-    }
-    return params;
 }
 
 async function requestOpenAiEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask: ReferenceImage | undefined, n: number, options?: RequestOptions) {

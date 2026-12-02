@@ -10,6 +10,7 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { ensurePublicMediaUrl, getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, generationDurationSeconds, prepareAiLogValue, reportAiCall } from "@/services/ai-call-log";
+import { formDataToCurl } from "@/lib/formdata-curl";
 import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
@@ -255,7 +256,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     videoFiles.forEach((file) => body.append("reference_videos", file));
     const audioFiles = await Promise.all(audioReferences.slice(0, 3).map((audio) => referenceMediaFile(audio.storageKey, audio.url, audio.name, audio.type)));
     audioFiles.forEach((file) => body.append("reference_audios", file));
-    captureRequestParams?.(formDataRequestParams(body));
+    captureRequestParams?.(formDataToCurl(body, { url: videoCreateUrl(config), headers: { Authorization: "Bearer ***" } }));
     try {
         const createdPayload = (await axios.post<ApiVideoResponse>(videoCreateUrl(config), body, { headers: aiHeaders(config), signal: options?.signal })).data;
     const chargeRequestId = chargeRequestIdOf(createdPayload);
@@ -265,16 +266,6 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     } catch (error) {
         throw videoResponseError(readAxiosError(error, "视频任务创建失败"), buildAiErrorResponseResult(error));
     }
-}
-
-function formDataRequestParams(formData: FormData) {
-    const params: Record<string, unknown> = {};
-    for (const [key, value] of formData.entries()) {
-        if (!(key in params)) params[key] = value;
-        else if (Array.isArray(params[key])) (params[key] as unknown[]).push(value);
-        else params[key] = [params[key], value];
-    }
-    return params;
 }
 
 async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, captureRequestParams?: CaptureRequestParams, requestFormat = config.referenceImageRequestFormat): Promise<VideoGenerationTaskHandle> {
@@ -335,7 +326,7 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
     videoFiles.forEach((file) => body.append("reference_videos", file));
     const audioFiles = await Promise.all(audioReferences.slice(0, 3).map((audio) => referenceMediaFile(audio.storageKey, audio.url, audio.name, audio.type)));
     audioFiles.forEach((file) => body.append("reference_audios", file));
-    captureRequestParams?.(formDataRequestParams(body));
+    captureRequestParams?.(formDataToCurl(body, { url: videoCreateUrl(config), headers: { Authorization: "Bearer ***" } }));
     try {
         const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(videoCreateUrl(config), body, { headers: aiHeaders(config), signal: options?.signal });
         const chargeRequestId = chargeRequestIdOf(response.data);

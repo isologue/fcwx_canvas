@@ -283,13 +283,16 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 function DetailBlock({ label, value }: { label: string; value: unknown }) {
     const [expanded, setExpanded] = useState(false);
     if (value === null || value === undefined) return null;
-    const text = JSON.stringify(value, null, 2) ?? String(value);
+    const curl = value && typeof value === "object" && (value as { __format?: unknown }).__format === "curl" && typeof (value as { command?: unknown }).command === "string"
+        ? (value as { command: string }).command
+        : "";
+    const text = curl || (JSON.stringify(value, null, 2) ?? String(value));
     const canExpand = text.length > 4000;
     const displayed = canExpand && !expanded ? `${text.slice(0, 4000)}\n...` : text;
     return (
         <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-3">
-                <div className="text-fg-muted">{label}</div>
+                <div className="text-fg-muted">{label}{curl ? "（curl）" : ""}</div>
                 {canExpand ? (
                     <Button type="text" size="small" icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />} onClick={() => setExpanded((current) => !current)}>
                         {expanded ? "收起" : "展开全部"}
