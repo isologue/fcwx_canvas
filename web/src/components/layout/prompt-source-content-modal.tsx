@@ -49,7 +49,7 @@ export function PromptSourceContentModal({ source, onClose }: { source: PromptSo
             <Modal
                 open={Boolean(source)}
                 onCancel={onClose}
-                width={980}
+                width={860}
                 footer={null}
                 title={
                     <div className="flex flex-wrap items-center justify-between gap-2 pr-6">

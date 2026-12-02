@@ -133,7 +133,16 @@ export default function PromptsPage() {
 
             <PromptDetailDialog prompt={selectedPrompt} onClose={() => setSelectedPrompt(null)} onCopy={(prompt) => copyText(prompt, t("common.promptCopied"))} onSaveAsset={savePromptAsset} onUploadCover={isAdmin ? uploadCover : undefined} />
 
-            <Modal open={sourceConfigOpen} onCancel={() => setSourceConfigOpen(false)} footer={null} width={980} title="提示词来源" destroyOnHidden>
+            <Modal
+                open={sourceConfigOpen}
+                onCancel={() => setSourceConfigOpen(false)}
+                footer={null}
+                width={760}
+                centered
+                title="提示词来源"
+                destroyOnHidden
+                styles={{ body: { maxHeight: "68vh", overflowY: "auto", paddingTop: 8 } }}
+            >
                 <ConfigPromptSources />
             </Modal>
         </div>

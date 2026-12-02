@@ -74,21 +74,25 @@ export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset, onUpl
                             {prompt.description ? <p className="rounded-lg bg-subtle p-3 text-xs leading-6 text-fg-muted">{prompt.description}</p> : null}
                             <div className="whitespace-pre-wrap text-xs leading-6 text-fg">{prompt.prompt}</div>
                         </div>
-                        <div className="flex items-center gap-2">
-                            <Button type="primary" className="!flex-1" icon={<Copy className="size-4" />} onClick={() => onCopy(prompt.prompt)}>
+                        <div className="space-y-2">
+                            <Button type="primary" block icon={<Copy className="size-4" />} onClick={() => onCopy(prompt.prompt)}>
                                 {t("common.copyPrompt")}
                             </Button>
-                            {onSaveAsset ? (
-                                <Button icon={<FolderPlus className="size-4" />} onClick={() => onSaveAsset(prompt)}>
-                                    {t("common.addToAssets")}
-                                </Button>
-                            ) : null}
-                            {onUploadCover ? (
-                                <Upload accept="image/*" showUploadList={false} beforeUpload={(file) => { void handleUploadCover(file); return false; }}>
-                                    <Button icon={<ImagePlus className="size-4" />} loading={uploading}>
-                                        上传封面
-                                    </Button>
-                                </Upload>
+                            {onSaveAsset || onUploadCover ? (
+                                <div className="flex gap-2">
+                                    {onSaveAsset ? (
+                                        <Button className="!flex-1" icon={<FolderPlus className="size-4" />} onClick={() => onSaveAsset(prompt)}>
+                                            {t("common.addToAssets")}
+                                        </Button>
+                                    ) : null}
+                                    {onUploadCover ? (
+                                        <Upload className="min-w-0 flex-1" accept="image/*" showUploadList={false} beforeUpload={(file) => { void handleUploadCover(file); return false; }}>
+                                            <Button block icon={<ImagePlus className="size-4" />} loading={uploading}>
+                                                上传封面
+                                            </Button>
+                                        </Upload>
+                                    ) : null}
+                                </div>
                             ) : null}
                         </div>
                     </div>

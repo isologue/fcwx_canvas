@@ -137,7 +137,7 @@ export function ConfigPromptSources() {
                 open={Boolean(failureSource)}
                 onCancel={() => setFailureSource(null)}
                 footer={null}
-                width={760}
+                width={620}
                 title={failureSource ? `${failureSource.name} · 失败记录` : "失败记录"}
             >
                 <div className="thin-scrollbar max-h-[65vh] space-y-2 overflow-y-auto pr-1">
