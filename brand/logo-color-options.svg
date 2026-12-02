@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1180" viewBox="0 0 1600 1180">
+  <defs>
+    <linearGradient id="p1" x1="86" y1="108" x2="214" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4f6bff"/><stop offset=".5" stop-color="#00b8ff"/><stop offset="1" stop-color="#25dfc5"/>
+    </linearGradient>
+    <linearGradient id="p2" x1="86" y1="108" x2="214" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#007fa3"/><stop offset=".55" stop-color="#28c8d8"/><stop offset="1" stop-color="#b6f3e8"/>
+    </linearGradient>
+    <linearGradient id="p3" x1="86" y1="108" x2="214" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2f7d5a"/><stop offset=".55" stop-color="#6ccb84"/><stop offset="1" stop-color="#d8f0b0"/>
+    </linearGradient>
+    <linearGradient id="p4" x1="86" y1="108" x2="214" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6c4dff"/><stop offset=".55" stop-color="#c15cff"/><stop offset="1" stop-color="#ff8acb"/>
+    </linearGradient>
+    <linearGradient id="p5" x1="86" y1="108" x2="214" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#c94b32"/><stop offset=".55" stop-color="#f08c5a"/><stop offset="1" stop-color="#f6c86e"/>
+    </linearGradient>
+    <linearGradient id="p6" x1="86" y1="108" x2="214" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b6ff3b"/><stop offset=".55" stop-color="#3bffd0"/><stop offset="1" stop-color="#7a5cff"/>
+    </linearGradient>
+    <symbol id="brk" viewBox="0 0 300 300">
+      <path d="M108 38H58C45.8497 38 36 47.8497 36 60V112" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/>
+      <path d="M192 262H242C254.15 262 264 252.15 264 240V188" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="loop" viewBox="0 0 300 300">
+      <path d="M86 150C86 108 140 108 150 150C160 192 214 192 214 150C214 108 160 108 150 150C140 192 86 192 86 150Z" fill="none" stroke-width="19" stroke-linecap="round"/>
+    </symbol>
+    <pattern id="gridp" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#d7ccba"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="1180" fill="#f2ede3"/>
+  <rect width="1600" height="1180" fill="url(#gridp)" opacity=".5"/>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="70" y="78" fill="#181a18" font-size="23" font-weight="700" letter-spacing="10">FCWX</text>
+    <text x="70" y="108" fill="#8d8375" font-size="12" letter-spacing="4">COLOR DIRECTIONS / 06</text>
+    <text x="1530" y="78" fill="#8d8375" font-size="12" text-anchor="end" letter-spacing="2">方寸万象 · 配色方向</text>
+    <text x="1530" y="108" fill="#b3a997" font-size="11" text-anchor="end" letter-spacing="2">MARK COLOR EXPLORATION</text>
+  </g>
+
+  <!-- Card 1 current -->
+  <g transform="translate(70 160)">
+    <rect width="460" height="420" rx="26" fill="#fbf8f2" stroke="#d8cbb7"/>
+    <rect x="24" y="16" width="412" height="5" rx="2.5" fill="url(#p1)"/>
+    <g style="color:#101820" transform="translate(34 50) scale(.43)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p1)"/><circle cx="150" cy="150" r="10.5" fill="#ff6a3d"/>
+    </g>
+    <rect x="310" y="42" width="116" height="116" rx="28" fill="#111820"/>
+    <g style="color:#eef6f4" transform="translate(330 62) scale(.32)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p1)"/><circle cx="150" cy="150" r="10.5" fill="#ff6a3d"/>
+    </g>
+    <text x="34" y="250" fill="#181a18" font-size="30" font-weight="700">极夜蓝</text>
+    <text x="34" y="276" fill="#8d8375" font-size="11" letter-spacing="3">CURRENT / ARCTIC BLUE</text>
+    <g transform="translate(34 306)">
+      <rect width="74" height="44" rx="8" fill="#101820"/><rect x="82" width="74" height="44" rx="8" fill="#4f6bff"/><rect x="164" width="74" height="44" rx="8" fill="#25dfc5"/><rect x="246" width="74" height="44" rx="8" fill="#ff6a3d"/>
+      <text y="62" fill="#8d8375" font-size="9" letter-spacing=".5">#101820  #4F6BFF  #25DFC5  #FF6A3D</text>
+    </g>
+    <text x="34" y="398" fill="#b3a997" font-size="10" letter-spacing="1">冷静、AI、当前默认</text>
+  </g>
+
+  <!-- Card 2 ocean -->
+  <g transform="translate(570 160)">
+    <rect width="460" height="420" rx="26" fill="#fbf8f2" stroke="#d8cbb7"/>
+    <rect x="24" y="16" width="412" height="5" rx="2.5" fill="url(#p2)"/>
+    <g style="color:#0b3a46" transform="translate(34 50) scale(.43)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p2)"/><circle cx="150" cy="150" r="10.5" fill="#ff8a4c"/>
+    </g>
+    <rect x="310" y="42" width="116" height="116" rx="28" fill="#0b3a46"/>
+    <g style="color:#ecfaf7" transform="translate(330 62) scale(.32)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p2)"/><circle cx="150" cy="150" r="10.5" fill="#ff8a4c"/>
+    </g>
+    <text x="34" y="250" fill="#181a18" font-size="30" font-weight="700">海盐青</text>
+    <text x="34" y="276" fill="#8d8375" font-size="11" letter-spacing="3">SEA GLASS / OCEAN</text>
+    <g transform="translate(34 306)">
+      <rect width="74" height="44" rx="8" fill="#0b3a46"/><rect x="82" width="74" height="44" rx="8" fill="#007fa3"/><rect x="164" width="74" height="44" rx="8" fill="#b6f3e8"/><rect x="246" width="74" height="44" rx="8" fill="#ff8a4c"/>
+      <text y="62" fill="#8d8375" font-size="9" letter-spacing=".5">#0B3A46  #007FA3  #B6F3E8  #FF8A4C</text>
+    </g>
+    <text x="34" y="398" fill="#b3a997" font-size="10" letter-spacing="1">清爽、通透、偏产品感</text>
+  </g>
+
+  <!-- Card 3 forest -->
+  <g transform="translate(1070 160)">
+    <rect width="460" height="420" rx="26" fill="#fbf8f2" stroke="#d8cbb7"/>
+    <rect x="24" y="16" width="412" height="5" rx="2.5" fill="url(#p3)"/>
+    <g style="color:#1f3d2e" transform="translate(34 50) scale(.43)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p3)"/><circle cx="150" cy="150" r="10.5" fill="#f2b84b"/>
+    </g>
+    <rect x="310" y="42" width="116" height="116" rx="28" fill="#1f3d2e"/>
+    <g style="color:#f0f8e8" transform="translate(330 62) scale(.32)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p3)"/><circle cx="150" cy="150" r="10.5" fill="#f2b84b"/>
+    </g>
+    <text x="34" y="250" fill="#181a18" font-size="30" font-weight="700">森野绿</text>
+    <text x="34" y="276" fill="#8d8375" font-size="11" letter-spacing="3">FOREST / BOTANIC</text>
+    <g transform="translate(34 306)">
+      <rect width="74" height="44" rx="8" fill="#1f3d2e"/><rect x="82" width="74" height="44" rx="8" fill="#2f7d5a"/><rect x="164" width="74" height="44" rx="8" fill="#d8f0b0"/><rect x="246" width="74" height="44" rx="8" fill="#f2b84b"/>
+      <text y="62" fill="#8d8375" font-size="9" letter-spacing=".5">#1F3D2E  #2F7D5A  #D8F0B0  #F2B84B</text>
+    </g>
+    <text x="34" y="398" fill="#b3a997" font-size="10" letter-spacing="1">自然、生长、偏创作工具</text>
+  </g>
+
+  <!-- Card 4 violet -->
+  <g transform="translate(70 600)">
+    <rect width="460" height="420" rx="26" fill="#fbf8f2" stroke="#d8cbb7"/>
+    <rect x="24" y="16" width="412" height="5" rx="2.5" fill="url(#p4)"/>
+    <g style="color:#2d1b4e" transform="translate(34 50) scale(.43)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p4)"/><circle cx="150" cy="150" r="10.5" fill="#ffb84d"/>
+    </g>
+    <rect x="310" y="42" width="116" height="116" rx="28" fill="#2d1b4e"/>
+    <g style="color:#f7efff" transform="translate(330 62) scale(.32)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p4)"/><circle cx="150" cy="150" r="10.5" fill="#ffb84d"/>
+    </g>
+    <text x="34" y="250" fill="#181a18" font-size="30" font-weight="700">紫夜</text>
+    <text x="34" y="276" fill="#8d8375" font-size="11" letter-spacing="3">VIOLET NIGHT / CREATIVE</text>
+    <g transform="translate(34 306)">
+      <rect width="74" height="44" rx="8" fill="#2d1b4e"/><rect x="82" width="74" height="44" rx="8" fill="#6c4dff"/><rect x="164" width="74" height="44" rx="8" fill="#ff8acb"/><rect x="246" width="74" height="44" rx="8" fill="#ffb84d"/>
+      <text y="62" fill="#8d8375" font-size="9" letter-spacing=".5">#2D1B4E  #6C4DFF  #FF8ACB  #FFB84D</text>
+    </g>
+    <text x="34" y="398" fill="#b3a997" font-size="10" letter-spacing="1">大胆、创意、偏生成艺术</text>
+  </g>
+
+  <!-- Card 5 terracotta -->
+  <g transform="translate(570 600)">
+    <rect width="460" height="420" rx="26" fill="#fbf8f2" stroke="#d8cbb7"/>
+    <rect x="24" y="16" width="412" height="5" rx="2.5" fill="url(#p5)"/>
+    <g style="color:#3b2318" transform="translate(34 50) scale(.43)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p5)"/><circle cx="150" cy="150" r="10.5" fill="#2d7c7a"/>
+    </g>
+    <rect x="310" y="42" width="116" height="116" rx="28" fill="#3b2318"/>
+    <g style="color:#fff1e5" transform="translate(330 62) scale(.32)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p5)"/><circle cx="150" cy="150" r="10.5" fill="#2d7c7a"/>
+    </g>
+    <text x="34" y="250" fill="#181a18" font-size="30" font-weight="700">赤陶</text>
+    <text x="34" y="276" fill="#8d8375" font-size="11" letter-spacing="3">TERRACOTTA / WARM</text>
+    <g transform="translate(34 306)">
+      <rect width="74" height="44" rx="8" fill="#3b2318"/><rect x="82" width="74" height="44" rx="8" fill="#c94b32"/><rect x="164" width="74" height="44" rx="8" fill="#f6c86e"/><rect x="246" width="74" height="44" rx="8" fill="#2d7c7a"/>
+      <text y="62" fill="#8d8375" font-size="9" letter-spacing=".5">#3B2318  #C94B32  #F6C86E  #2D7C7A</text>
+    </g>
+    <text x="34" y="398" fill="#b3a997" font-size="10" letter-spacing="1">温暖、东方、偏品牌化</text>
+  </g>
+
+  <!-- Card 6 neon -->
+  <g transform="translate(1070 600)">
+    <rect width="460" height="420" rx="26" fill="#fbf8f2" stroke="#d8cbb7"/>
+    <rect x="24" y="16" width="412" height="5" rx="2.5" fill="url(#p6)"/>
+    <g style="color:#111111" transform="translate(34 50) scale(.43)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p6)"/><circle cx="150" cy="150" r="10.5" fill="#ff5a5a"/>
+    </g>
+    <rect x="310" y="42" width="116" height="116" rx="28" fill="#111111"/>
+    <g style="color:#f2fff0" transform="translate(330 62) scale(.32)">
+      <use href="#brk" width="300" height="300"/><use href="#loop" width="300" height="300" stroke="url(#p6)"/><circle cx="150" cy="150" r="10.5" fill="#ff5a5a"/>
+    </g>
+    <text x="34" y="250" fill="#181a18" font-size="30" font-weight="700">石墨荧光</text>
+    <text x="34" y="276" fill="#8d8375" font-size="11" letter-spacing="3">GRAPHITE / NEON</text>
+    <g transform="translate(34 306)">
+      <rect width="74" height="44" rx="8" fill="#111111"/><rect x="82" width="74" height="44" rx="8" fill="#b6ff3b"/><rect x="164" width="74" height="44" rx="8" fill="#3bffd0"/><rect x="246" width="74" height="44" rx="8" fill="#ff5a5a"/>
+      <text y="62" fill="#8d8375" font-size="9" letter-spacing=".5">#111111  #B6FF3B  #3BFFD0  #FF5A5A</text>
+    </g>
+    <text x="34" y="398" fill="#b3a997" font-size="10" letter-spacing="1">前卫、开发者、偏 AI 工具</text>
+  </g>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="70" y="1080" fill="#8d8375" font-size="11" letter-spacing="2">CURRENT = 极夜蓝 · 其它为可选方向，主标记形状不变，只换色。</text>
+    <text x="1530" y="1080" fill="#8d8375" font-size="11" text-anchor="end" letter-spacing="2">方寸之间 · 万象生长</text>
+  </g>
+</svg>
