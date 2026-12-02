@@ -70,7 +70,7 @@ export default function IndexPage() {
                     {/* 左侧：品牌 + 入口 */}
                     <div>
                         <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.32em] text-fg-faint">
-                            <img src={logoUrl || "/app-icon.svg"} alt="方寸万象" className="size-9 shrink-0 rounded-[10px] object-contain" />
+                            <img src={logoUrl || "/logo-mark-color.svg"} alt="方寸万象" className="size-10 shrink-0 object-contain" />
                             <span>FANGCUN</span>
                             <span className="h-px w-8 bg-line-strong" />
                             <span>AI STUDIO</span>

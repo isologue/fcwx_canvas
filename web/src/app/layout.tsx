@@ -18,11 +18,11 @@ export async function generateMetadata(): Promise<Metadata> {
             ? { icon: logo, apple: logo, shortcut: logo }
             : {
                   icon: [
-                      { url: "/favicon.ico?v=2", sizes: "any" },
-                      { url: "/favicon.svg?v=2", type: "image/svg+xml" },
+                      { url: "/favicon.ico?v=3", sizes: "any" },
+                      { url: "/favicon.svg?v=3", type: "image/svg+xml" },
                   ],
                   apple: "/app-icon-192.png",
-                  shortcut: "/favicon.ico?v=2",
+                  shortcut: "/favicon.ico?v=3",
               },
     };
 }

@@ -1,16 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="30 30 240 240" fill="none">
   <defs>
-    <linearGradient id="fav-loop" x1="18" y1="24" x2="46" y2="40" gradientUnits="userSpaceOnUse">
+    <linearGradient id="fcwx-fav-loop" x1="86" y1="112" x2="214" y2="188" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#4f6bff"/>
       <stop offset="0.5" stop-color="#00b8ff"/>
       <stop offset="1" stop-color="#25dfc5"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="14" fill="#f5efe3"/>
-  <g transform="translate(7 7) scale(0.1667)">
-    <path d="M108 38H58C45.8497 38 36 47.8497 36 60V112" fill="none" stroke="#111820" stroke-width="16" stroke-linecap="round"/>
-    <path d="M192 262H242C254.15 262 264 252.15 264 240V188" fill="none" stroke="#111820" stroke-width="16" stroke-linecap="round"/>
-    <path d="M86 150C86 108 140 108 150 150C160 192 214 192 214 150C214 108 160 108 150 150C140 192 86 192 86 150Z" fill="none" stroke="url(#fav-loop)" stroke-width="19" stroke-linecap="round"/>
-    <circle cx="150" cy="150" r="10.5" fill="#ff6a3d"/>
-  </g>
+  <path d="M108 38H58C45.8497 38 36 47.8497 36 60V112" stroke="#3b4bff" stroke-width="16" stroke-linecap="round"/>
+  <path d="M192 262H242C254.15 262 264 252.15 264 240V188" stroke="#3b4bff" stroke-width="16" stroke-linecap="round"/>
+  <path d="M86 150C86 108 140 108 150 150C160 192 214 192 214 150C214 108 160 108 150 150C140 192 86 192 86 150Z" stroke="url(#fcwx-fav-loop)" stroke-width="19" stroke-linecap="round"/>
+  <circle cx="150" cy="150" r="10.5" fill="#ff6a3d"/>
 </svg>
