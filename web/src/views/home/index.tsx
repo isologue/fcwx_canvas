@@ -50,9 +50,15 @@ export default function IndexPage() {
                     setItems(showcase.map((item) => ({ id: item.id, title: item.title, description: item.description, imageUrl: item.imageUrl, mediaType: item.mediaType === "video" ? "video" : "image", tags: item.tags })));
                     return;
                 }
-                const prompts = await fetchPrompts({ pageSize: 12 });
+                const prompts = await fetchPrompts({ pageSize: 60 });
                 if (cancelled) return;
-                setItems(prompts.items.map((item) => ({ id: item.id, title: item.title, description: item.prompt, imageUrl: item.coverUrl, mediaType: "image" as const, tags: item.tags })));
+                // 首页只展示有封面的提示词；图片失败的条目在提示词库用占位图，但不适合上首页。
+                setItems(
+                    prompts.items
+                        .filter((item) => item.coverUrl.trim())
+                        .slice(0, 12)
+                        .map((item) => ({ id: item.id, title: item.title, description: item.prompt, imageUrl: item.coverUrl, mediaType: "image" as const, tags: item.tags })),
+                );
             } catch (error) {
                 if (!cancelled) message.error(error instanceof Error ? error.message : "获取作品失败");
             }
