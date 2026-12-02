@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
   <defs>
     <linearGradient id="fcwx-app-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#111820"/>
-      <stop offset="1" stop-color="#1a2a2f"/>
+      <stop offset="0" stop-color="#2d1b4e"/>
+      <stop offset="1" stop-color="#171129"/>
     </linearGradient>
     <linearGradient id="fcwx-app-loop" x1="86" y1="112" x2="214" y2="188" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#4f6bff"/>
-      <stop offset="0.5" stop-color="#00b8ff"/>
-      <stop offset="1" stop-color="#25dfc5"/>
+      <stop offset="0" stop-color="#6c4dff"/>
+      <stop offset="0.5" stop-color="#c15cff"/>
+      <stop offset="1" stop-color="#ff8acb"/>
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#fcwx-app-bg)"/>
@@ -15,6 +15,6 @@
     <path d="M108 38H58C45.8497 38 36 47.8497 36 60V112" stroke="#f0f7f5" stroke-width="16" stroke-linecap="round"/>
     <path d="M192 262H242C254.15 262 264 252.15 264 240V188" stroke="#f0f7f5" stroke-width="16" stroke-linecap="round"/>
     <path d="M86 150C86 108 140 108 150 150C160 192 214 192 214 150C214 108 160 108 150 150C140 192 86 192 86 150Z" stroke="url(#fcwx-app-loop)" stroke-width="19" stroke-linecap="round"/>
-    <circle cx="150" cy="150" r="10.5" fill="#ff6a3d"/>
+    <circle cx="150" cy="150" r="10.5" fill="#ffb84d"/>
   </g>
 </svg>
