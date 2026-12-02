@@ -27,14 +27,17 @@ var allowedPromptSourceIntervals = map[int]bool{0: true, 30: true, 60: true, 360
 
 // defaultPromptSources 是空库首次打开提示词配置时的内置来源。
 func defaultPromptSources() []model.PromptSource {
-	return []model.PromptSource{{
-		ID:       "tigerowo-gpt-image-2-prompts",
-		Name:     "Tigerowo GPT Image 2",
-		URL:      "/prompts/tigerowo-gpt-image-2-prompts.json",
-		Homepage: "https://github.com/tigerowo/awesome-gpt-image-2-prompts",
-		Enabled:  true,
-		BuiltIn:  true,
-	}}
+	const registryBase = "https://raw.githubusercontent.com/yukkcat/image-prompts/main/dist/sources/"
+	return []model.PromptSource{
+		{ID: "tigerowo-gpt-image-2-prompts", Name: "Tigerowo GPT Image 2", URL: "/prompts/tigerowo-gpt-image-2-prompts.json", Homepage: "https://github.com/tigerowo/awesome-gpt-image-2-prompts", Enabled: true, BuiltIn: true},
+		{ID: "banana-prompt-quicker", Name: "Banana Prompt Quicker", URL: registryBase + "banana-prompt-quicker.json", Homepage: "https://glidea.github.io/banana-prompt-quicker/", Enabled: true, BuiltIn: true},
+		{ID: "davidwu-gpt-image2-prompts", Name: "DavidWu GPT Image 2", URL: registryBase + "davidwu-gpt-image2-prompts.json", Homepage: "https://github.com/davidwuw0811-boop/awesome-gpt-image2-prompts", Enabled: true, BuiltIn: true},
+		{ID: "freestylefly-gpt-image-2", Name: "Freestylefly GPT Image 2", URL: registryBase + "freestylefly-gpt-image-2.json", Homepage: "https://github.com/freestylefly/awesome-gpt-image-2", Enabled: true, BuiltIn: true},
+		{ID: "awesome-gpt-image", Name: "Awesome GPT Image", URL: registryBase + "awesome-gpt-image.json", Homepage: "https://github.com/ZeroLu/awesome-gpt-image", Enabled: true, BuiltIn: true},
+		{ID: "awesome-gpt4o-image-prompts", Name: "Awesome GPT-4o", URL: registryBase + "awesome-gpt4o-image-prompts.json", Homepage: "https://github.com/ImgEdify/Awesome-GPT4o-Image-Prompts", Enabled: true, BuiltIn: true},
+		{ID: "youmind-gpt-image-2", Name: "YouMind GPT Image 2", URL: registryBase + "youmind-gpt-image-2.json", Homepage: "https://github.com/YouMind-OpenLab/awesome-gpt-image-2", Enabled: true, BuiltIn: true},
+		{ID: "youmind-nano-banana-pro", Name: "YouMind Nano Banana Pro", URL: registryBase + "youmind-nano-banana-pro.json", Homepage: "https://github.com/YouMind-OpenLab/awesome-nano-banana-pro-prompts", Enabled: true, BuiltIn: true},
+	}
 }
 
 // PromptSourceAdminService 维护提示词来源配置。
