@@ -37,6 +37,10 @@ func (h *PromptHandler) List(c *gin.Context) {
 		PageSize: atoiDefault(c.Query("pageSize"), 20),
 		IsAdmin:  session.Role == "admin",
 	}
+	if raw := c.Query("hasImage"); raw == "1" || raw == "0" {
+		hasImage := raw == "1"
+		input.HasImage = &hasImage
+	}
 	result, err := h.service.List(input)
 	if err != nil {
 		response.Fail(c, 500, err.Error())

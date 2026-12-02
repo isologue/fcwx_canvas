@@ -81,6 +81,7 @@ type ListInput struct {
 	Tags     []string
 	SourceID string
 	Category string
+	HasImage *bool
 	Page     int
 	PageSize int
 	IsAdmin  bool
@@ -161,6 +162,14 @@ func (s *PromptService) List(input ListInput) (*ListResult, error) {
 				`EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(data_json->'tags', '[]'::jsonb)) tag WHERE tag IN ?)`,
 				input.Tags,
 			)
+		}
+		if input.HasImage != nil {
+			const coverExists = `EXISTS (SELECT 1 FROM prompt_resources cover WHERE cover.source_id = prompt_resources.source_id AND cover.identity_key = prompt_resources.identity_key AND cover.kind = 'image' AND cover.image_role = 'cover' AND cover.status <> 'admin_deleted')`
+			if *input.HasImage {
+				tx = tx.Where(coverExists)
+			} else {
+				tx = tx.Where("NOT " + coverExists)
+			}
 		}
 		return tx
 	}

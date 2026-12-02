@@ -67,7 +67,7 @@ export default function IndexPage() {
                     setItems(showcase.map((item) => ({ id: item.id, title: item.title, description: item.description, imageUrl: item.imageUrl, mediaType: item.mediaType === "video" ? "video" : "image", tags: item.tags })));
                     return;
                 }
-                const prompts = await fetchPrompts({ pageSize: 120 });
+                const prompts = await fetchPrompts({ pageSize: 120, hasImage: true });
                 if (cancelled) return;
                 // 首页只展示有封面的提示词；图片失败的条目在提示词库用占位图，但不适合上首页。
                 const pool = prompts.items

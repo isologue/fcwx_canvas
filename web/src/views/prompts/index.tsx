@@ -22,12 +22,13 @@ export default function PromptsPage() {
     const [titleKeyword, setTitleKeyword] = useState("");
     const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [selectedCategory, setSelectedCategory] = useState(ALL_PROMPTS_OPTION);
+    const [hasImage, setHasImage] = useState(true);
     const [sourceConfigOpen, setSourceConfigOpen] = useState(false);
     const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const addAsset = useAssetStore((state) => state.addAsset);
     const isAdmin = useUserStore((state) => state.user?.role === "admin");
     const copyText = useCopyText();
-    const { query, items: promptItems, tags: promptTags, categories: promptCategoryOptions, total: totalPrompts } = usePromptList({ keyword: titleKeyword, tags: selectedTags, category: selectedCategory });
+    const { query, items: promptItems, tags: promptTags, categories: promptCategoryOptions, total: totalPrompts } = usePromptList({ keyword: titleKeyword, tags: selectedTags, category: selectedCategory, hasImage });
 
     const uploadCover = async (file: File) => {
         if (!selectedPrompt) return;
@@ -93,6 +94,14 @@ export default function PromptsPage() {
                                     {option === ALL_PROMPTS_OPTION ? t("common.all") : option}
                                 </Tag.CheckableTag>
                             ))}
+                        </FilterRow>
+                        <FilterRow label="图片">
+                            <Tag.CheckableTag checked={hasImage} className="prompt-filter-tag" onChange={() => setHasImage(true)}>
+                                有图
+                            </Tag.CheckableTag>
+                            <Tag.CheckableTag checked={!hasImage} className="prompt-filter-tag" onChange={() => setHasImage(false)}>
+                                无图
+                            </Tag.CheckableTag>
                         </FilterRow>
                         <FilterRow label={t("prompts.tags")}>
                             {promptTags.map((tag) => {
