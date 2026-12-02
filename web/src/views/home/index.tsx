@@ -70,7 +70,14 @@ export default function IndexPage() {
                     {/* 左侧：品牌 + 入口 */}
                     <div>
                         <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.32em] text-fg-faint">
-                            <img src={logoUrl || "/logo-mark-color.svg"} alt="方寸万象" className="size-10 shrink-0 object-contain" />
+                            {logoUrl ? (
+                                <img src={logoUrl} alt="方寸万象" className="size-10 shrink-0 object-contain" />
+                            ) : (
+                                <>
+                                    <img src="/logo-mark-color.svg" alt="方寸万象" className="size-10 shrink-0 object-contain dark:hidden" />
+                                    <img src="/logo-mark-color-dark.svg" alt="" aria-hidden className="hidden size-10 shrink-0 object-contain dark:block" />
+                                </>
+                            )}
                             <span>FANGCUN</span>
                             <span className="h-px w-8 bg-line-strong" />
                             <span>AI STUDIO</span>
