@@ -10,12 +10,20 @@ import React from "react";
 
 export async function generateMetadata(): Promise<Metadata> {
     const logo = await readSiteLogo();
-    const icon = logo || "/logo.svg";
     return {
         title: "方寸万象",
         description: "一个 AI 创作画布工具",
-        // favicon 跟随站点 Logo；没配置时用内置 logo.svg。
-        icons: { icon, apple: icon, shortcut: icon },
+        // 管理员配置站点 Logo 时优先使用；默认使用 fcwx 内置图标。
+        icons: logo
+            ? { icon: logo, apple: logo, shortcut: logo }
+            : {
+                  icon: [
+                      { url: "/favicon.ico", sizes: "any" },
+                      { url: "/app-icon.svg", type: "image/svg+xml" },
+                  ],
+                  apple: "/app-icon-192.png",
+                  shortcut: "/favicon.ico",
+              },
     };
 }
 
