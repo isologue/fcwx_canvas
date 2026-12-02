@@ -1,6 +1,8 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -291,6 +293,39 @@ func (s *PromptService) attachImages(rows []model.PromptResource) ([]PromptListI
 
 func promptContentURL(id string) string {
 	return "/api/prompts/resources/" + id + "/content"
+}
+
+// SetCover 允许管理员为提示词上传自定义封面；source_url=custom 用于同步时保留该图。
+func (s *PromptService) SetCover(sourceID, promptID string, content []byte, mimeType string) (string, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	promptID = strings.TrimSpace(promptID)
+	if sourceID == "" || promptID == "" || len(content) == 0 {
+		return "", ErrPromptNotFound
+	}
+	var prompt model.PromptResource
+	if err := s.db.Where("source_id = ? AND prompt_id = ? AND kind = ? AND status <> ?",
+		sourceID, promptID, model.PromptKindPrompt, model.PromptStatusAdminDel).
+		First(&prompt).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrPromptNotFound
+		}
+		return "", err
+	}
+	digest := sha256.Sum256(content)
+	hash := hex.EncodeToString(digest[:])
+	id := promptResourceID(sourceID, prompt.IdentityKey, model.PromptKindImage, model.PromptImageRoleCover, 0)
+	if err := s.db.Exec(`INSERT INTO prompt_resources
+		(id, source_id, source_name, prompt_id, identity_key, kind, image_role, image_index, status, title, source_url, mime_type, bytes, content, content_hash, last_seen_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'image', ?, 0, ?, ?, 'custom', ?, ?, ?, ?, NOW(), NOW())
+		ON CONFLICT (source_id, identity_key, kind, image_role, image_index) DO UPDATE SET
+			status = EXCLUDED.status, title = EXCLUDED.title, source_url = 'custom',
+			mime_type = EXCLUDED.mime_type, bytes = EXCLUDED.bytes, content = EXCLUDED.content,
+			content_hash = EXCLUDED.content_hash, last_seen_at = NOW(), updated_at = NOW()`,
+		id, sourceID, prompt.SourceName, promptID, prompt.IdentityKey, model.PromptImageRoleCover,
+		model.PromptStatusActive, prompt.Title, mimeType, len(content), content, hash).Error; err != nil {
+		return "", err
+	}
+	return promptContentURL(id), nil
 }
 
 // PromptImage 是图片二进制与响应头需要的信息。

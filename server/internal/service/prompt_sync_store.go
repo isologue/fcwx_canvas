@@ -116,11 +116,22 @@ func (s *PromptSyncService) upsertPromptBundle(input promptBundleInput) error {
 			return err
 		}
 
-		if err := tx.Exec(`DELETE FROM prompt_resources WHERE source_id = ? AND identity_key = ? AND kind = 'image'`,
+		var customCover int
+		if err := tx.Raw(`SELECT count(*) FROM prompt_resources
+			WHERE source_id = ? AND identity_key = ? AND kind = 'image' AND image_role = ? AND source_url = 'custom'`,
+			input.SourceID, input.IdentityKey, model.PromptImageRoleCover).Scan(&customCover).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Exec(`DELETE FROM prompt_resources WHERE source_id = ? AND identity_key = ? AND kind = 'image' AND source_url <> 'custom'`,
 			input.SourceID, input.IdentityKey).Error; err != nil {
 			return err
 		}
 		for _, image := range input.Images {
+			// 用户上传的封面优先，后续同步不覆盖。
+			if customCover > 0 && image.Role == model.PromptImageRoleCover {
+				continue
+			}
 			if err := tx.Exec(`INSERT INTO prompt_resources
 				(id, source_id, source_name, prompt_id, identity_key, kind, image_role, image_index, status, title, source_url, mime_type, bytes, content, content_hash, last_seen_at)
 				VALUES (?, ?, ?, ?, ?, 'image', ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,

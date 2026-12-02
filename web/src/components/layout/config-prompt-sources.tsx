@@ -97,13 +97,14 @@ export function ConfigPromptSources() {
             <div className="space-y-2">
                 {sources.map((source) => {
                     const status = settings?.statuses[source.id];
+                    const partial = Boolean(status?.lastError && (status.failedCount || 0) > 0 && (status.totalCount || 0) > 0);
                     return (
                         <div key={source.id} className="rounded-lg border border-line p-3">
                             <div className="flex flex-wrap items-start justify-between gap-3">
                                 <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-2"><span className="truncate font-medium">{source.name}</span>{status?.lastError ? <Tag color="error" className="m-0">同步失败</Tag> : status?.lastSuccessAt ? <Tag color="success" className="m-0">已同步</Tag> : <Tag className="m-0">未同步</Tag>}</div>
+                                    <div className="flex items-center gap-2"><span className="truncate font-medium">{source.name}</span>{status?.lastError ? <Tag color={partial ? "warning" : "error"} className="m-0">{partial ? "部分失败" : "同步失败"}</Tag> : status?.lastSuccessAt ? <Tag color="success" className="m-0">已同步</Tag> : <Tag className="m-0">未同步</Tag>}</div>
                                     <div className="mt-1 truncate text-xs text-fg-muted">{source.url}</div>
-                                    <div className="mt-1 text-xs text-fg-muted">{status ? `${status.count} 条 · ${status.lastSuccessAt ? new Date(status.lastSuccessAt).toLocaleString(i18n.language) : "暂无成功同步"}` : "暂无同步记录"}</div>
+                                    <div className="mt-1 text-xs text-fg-muted">{status ? `${status.count} 条${status.failedCount ? ` · 失败 ${status.failedCount} 项` : ""} · ${status.lastSuccessAt ? new Date(status.lastSuccessAt).toLocaleString(i18n.language) : "暂无成功同步"}` : "暂无同步记录"}</div>
                                     {status?.lastError ? <div className="mt-1 line-clamp-2 text-xs text-red-500">{status.lastError}</div> : null}
                                 </div>
                                 <Switch checked={source.enabled} onChange={async (enabled) => { try { await togglePromptSource(source.id, enabled); await invalidateAll(); } catch (error) { message.error(error instanceof Error ? error.message : "保存失败"); } }} />

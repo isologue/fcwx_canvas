@@ -74,6 +74,17 @@ export function refreshDueSources() {
     return api<PromptSourceRefreshSummary>("/go-api/admin/prompt-sources/sync-due", { method: "POST" });
 }
 
+export async function uploadPromptCover(sourceId: string, promptId: string, file: File): Promise<string> {
+    const body = new FormData();
+    body.set("sourceId", sourceId);
+    body.set("promptId", promptId);
+    body.set("file", file);
+    const response = await fetch("/go-api/admin/prompt-resources/cover", { method: "POST", body });
+    const payload = (await response.json().catch(() => null)) as ApiResponse<{ coverUrl: string }> | null;
+    if (!response.ok || payload?.code !== 0) throw new Error(payload?.msg || "上传封面失败");
+    return payload?.data?.coverUrl || "";
+}
+
 export function formatPromptDate(value: string, locale?: string) {
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit" }).format(date);

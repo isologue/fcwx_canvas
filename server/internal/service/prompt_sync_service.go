@@ -204,14 +204,9 @@ func (s *PromptSyncService) syncOne(source model.PromptSource, settings *model.P
 			continue
 		}
 
-		images, imageErr := s.downloadPromptImages(item)
-		if imageErr != nil {
-			// 单条失败不影响其它条目，但要保留旧数据并记录原因。
-			if existing != nil {
-				_ = s.touchStoredPrompt(source.ID, identityKey, source.Name)
-			}
-			failures = append(failures, fmt.Sprintf("%s: %v", item.Title, imageErr))
-			continue
+		images, imageFailures := s.downloadPromptImages(item)
+		for _, imageFailure := range imageFailures {
+			failures = append(failures, fmt.Sprintf("%s: %s", item.Title, imageFailure))
 		}
 
 		sourceURL := source.Homepage
@@ -251,6 +246,8 @@ func (s *PromptSyncService) syncOne(source model.PromptSource, settings *model.P
 	status := model.PromptSourceStatus{
 		SourceID:      source.ID,
 		Count:         count,
+		TotalCount:    len(items),
+		FailedCount:   len(failures),
 		LastSuccessAt: lastSuccessAt,
 		LastSyncAt:    syncAt,
 		LastError:     strings.Join(head(failures, 5), "；"),
@@ -275,6 +272,8 @@ func (s *PromptSyncService) recordFailure(source model.PromptSource, settings *m
 	status := model.PromptSourceStatus{
 		SourceID:      source.ID,
 		Count:         previous.Count,
+		TotalCount:    0,
+		FailedCount:   0,
 		LastSuccessAt: previous.LastSuccessAt,
 		LastSyncAt:    syncAt,
 		LastError:     cause.Error(),
@@ -366,8 +365,8 @@ type promptImageInput struct {
 	ContentHash string
 }
 
-// downloadPromptImages 下载封面与参考图。
-func (s *PromptSyncService) downloadPromptImages(item RawPrompt) ([]promptImageInput, error) {
+// downloadPromptImages 下载封面与参考图。单张失败只记入 failures，提示词本身仍会入库。
+func (s *PromptSyncService) downloadPromptImages(item RawPrompt) ([]promptImageInput, []string) {
 	inputs := make([]promptImageInput, 0, 1+len(item.ReferenceImageURLs))
 	if item.CoverURL != "" {
 		inputs = append(inputs, promptImageInput{Role: model.PromptImageRoleCover, Index: 0, SourceURL: item.CoverURL})
@@ -377,6 +376,7 @@ func (s *PromptSyncService) downloadPromptImages(item RawPrompt) ([]promptImageI
 	}
 
 	out := make([]promptImageInput, 0, len(inputs))
+	failures := make([]string, 0)
 	seenURL := map[string]bool{}
 	seenHash := map[string]bool{}
 	for _, input := range inputs {
@@ -386,7 +386,8 @@ func (s *PromptSyncService) downloadPromptImages(item RawPrompt) ([]promptImageI
 		}
 		content, mimeType, err := s.loadPromptImage(input.SourceURL)
 		if err != nil {
-			return nil, err
+			failures = append(failures, err.Error())
+			continue
 		}
 		digest := sha256.Sum256(content)
 		hash := hex.EncodeToString(digest[:])
@@ -400,7 +401,7 @@ func (s *PromptSyncService) downloadPromptImages(item RawPrompt) ([]promptImageI
 		input.ContentHash = hash
 		out = append(out, input)
 	}
-	return out, nil
+	return out, failures
 }
 
 // loadPromptImage 读取站内图片或下载远程图片，并校验类型与大小。

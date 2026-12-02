@@ -1,6 +1,6 @@
-import { Copy, FolderPlus } from "lucide-react";
+import { Copy, FolderPlus, ImagePlus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, Modal, Tag } from "antd";
+import { Button, Modal, Tag, Upload } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { PromptCover } from "@/components/prompts/prompt-cover";
@@ -10,15 +10,25 @@ import { formatPromptDate, type Prompt } from "@/services/api/prompts";
  * 提示词详情：左边大图，右边标题/标签/提示词正文和操作按钮。
  * 以图为主，正文放在可滚动区域里，不撑高弹窗。
  */
-export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset }: { prompt: Prompt | null; onClose: () => void; onCopy: (prompt: string) => void; onSaveAsset?: (prompt: Prompt) => void }) {
+export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset, onUploadCover }: { prompt: Prompt | null; onClose: () => void; onCopy: (prompt: string) => void; onSaveAsset?: (prompt: Prompt) => void; onUploadCover?: (file: File) => Promise<void> | void }) {
     const { i18n, t } = useTranslation();
     // 有多张参考图时可以点缩略图切换主图，默认显示封面。
     const [activeImage, setActiveImage] = useState("");
+    const [uploading, setUploading] = useState(false);
     useEffect(() => {
         setActiveImage(prompt?.coverUrl || "");
     }, [prompt]);
     const images = prompt ? Array.from(new Set([prompt.coverUrl, ...prompt.referenceImageUrls].filter(Boolean))) : [];
     const references = images.slice(0, 8);
+    const handleUploadCover = async (file: File) => {
+        if (!onUploadCover) return;
+        setUploading(true);
+        try {
+            await onUploadCover(file);
+        } finally {
+            setUploading(false);
+        }
+    };
 
     return (
         <Modal open={Boolean(prompt)} onCancel={onClose} footer={null} width={1080} centered title={null} styles={{ body: { padding: 0 } }} destroyOnHidden>
@@ -72,6 +82,13 @@ export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset }: { p
                                 <Button icon={<FolderPlus className="size-4" />} onClick={() => onSaveAsset(prompt)}>
                                     {t("common.addToAssets")}
                                 </Button>
+                            ) : null}
+                            {onUploadCover ? (
+                                <Upload accept="image/*" showUploadList={false} beforeUpload={(file) => { void handleUploadCover(file); return false; }}>
+                                    <Button icon={<ImagePlus className="size-4" />} loading={uploading}>
+                                        上传封面
+                                    </Button>
+                                </Upload>
                             ) : null}
                         </div>
                     </div>

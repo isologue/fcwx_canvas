@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 
@@ -145,6 +146,52 @@ func (h *PromptHandler) AdminDelete(c *gin.Context) {
 		return
 	}
 	response.OK(c, gin.H{"count": count})
+}
+
+// UploadCover 为提示词上传自定义封面。仅管理员可调用。
+func (h *PromptHandler) UploadCover(c *gin.Context) {
+	const maxCoverBytes = 25 << 20
+	sourceID := strings.TrimSpace(c.PostForm("sourceId"))
+	promptID := strings.TrimSpace(c.PostForm("promptId"))
+	fileHeader, err := c.FormFile("file")
+	if err != nil || sourceID == "" || promptID == "" {
+		response.Abort(c, 400, 400, "请选择提示词和图片")
+		return
+	}
+	if fileHeader.Size > maxCoverBytes {
+		response.Abort(c, 400, 400, "图片不能超过 25MB")
+		return
+	}
+	file, err := fileHeader.Open()
+	if err != nil {
+		response.Abort(c, 400, 400, "读取图片失败")
+		return
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, maxCoverBytes+1))
+	if err != nil {
+		response.Abort(c, 400, 400, "读取图片失败")
+		return
+	}
+	if len(content) == 0 || len(content) > maxCoverBytes {
+		response.Abort(c, 400, 400, "图片不能为空且不能超过 25MB")
+		return
+	}
+	mimeType := service.ResolveImageMime(content, "")
+	if !strings.HasPrefix(mimeType, "image/") {
+		response.Abort(c, 400, 400, "请上传图片文件")
+		return
+	}
+	coverURL, err := h.service.SetCover(sourceID, promptID, content, mimeType)
+	if err != nil {
+		if errors.Is(err, service.ErrPromptNotFound) {
+			response.Abort(c, 404, 404, "提示词不存在")
+			return
+		}
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"coverUrl": coverURL})
 }
 
 func atoiDefault(raw string, fallback int) int {

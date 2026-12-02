@@ -237,6 +237,7 @@ func Register(router *gin.Engine, deps Deps) {
 		// 提示词库管理：查看全部来源、标记删除
 		admin.GET("/prompt-resources", promptHandler.AdminList)
 		admin.DELETE("/prompt-resources", promptHandler.AdminDelete)
+		admin.POST("/prompt-resources/cover", promptHandler.UploadCover)
 
 		// WebDAV 存储连通性测试
 		admin.POST("/storage/webdav/test", storageHandler.WebdavTest)

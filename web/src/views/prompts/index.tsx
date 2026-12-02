@@ -8,7 +8,8 @@ import { usePromptList } from "@/components/prompts/use-prompt-list";
 import { PromptDetailDialog } from "./components/prompt-detail-dialog";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { ALL_PROMPTS_OPTION, type Prompt } from "@/services/api/prompts";
+import { useUserStore } from "@/stores/use-user-store";
+import { ALL_PROMPTS_OPTION, uploadPromptCover, type Prompt } from "@/services/api/prompts";
 
 /*
  * 提示词库：以图为主。
@@ -22,8 +23,21 @@ export default function PromptsPage() {
     const [selectedCategory, setSelectedCategory] = useState(ALL_PROMPTS_OPTION);
     const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const addAsset = useAssetStore((state) => state.addAsset);
+    const isAdmin = useUserStore((state) => state.user?.role === "admin");
     const copyText = useCopyText();
     const { query, items: promptItems, tags: promptTags, categories: promptCategoryOptions, total: totalPrompts } = usePromptList({ keyword: titleKeyword, tags: selectedTags, category: selectedCategory });
+
+    const uploadCover = async (file: File) => {
+        if (!selectedPrompt) return;
+        try {
+            const coverUrl = await uploadPromptCover(selectedPrompt.sourceId, selectedPrompt.id, file);
+            setSelectedPrompt((current) => (current ? { ...current, coverUrl } : current));
+            await query.refetch();
+            message.success("封面已更新");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "上传封面失败");
+        }
+    };
 
     useEffect(() => {
         if (query.isError) message.error(query.error instanceof Error ? query.error.message : t("prompts.loadFailed"));
@@ -108,7 +122,7 @@ export default function PromptsPage() {
                 </div>
             </main>
 
-            <PromptDetailDialog prompt={selectedPrompt} onClose={() => setSelectedPrompt(null)} onCopy={(prompt) => copyText(prompt, t("common.promptCopied"))} onSaveAsset={savePromptAsset} />
+            <PromptDetailDialog prompt={selectedPrompt} onClose={() => setSelectedPrompt(null)} onCopy={(prompt) => copyText(prompt, t("common.promptCopied"))} onSaveAsset={savePromptAsset} onUploadCover={isAdmin ? uploadCover : undefined} />
         </div>
     );
 }

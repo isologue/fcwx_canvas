@@ -18,6 +18,8 @@ export type PromptSourceSchedule = {
 export type PromptSourceStatus = {
     sourceId: string;
     count: number;
+    totalCount?: number;
+    failedCount?: number;
     lastSuccessAt: string;
     lastSyncAt: string;
     lastError: string;

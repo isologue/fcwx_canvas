@@ -60,6 +60,8 @@ type PromptSource struct {
 type PromptSourceStatus struct {
 	SourceID      string `json:"sourceId"`
 	Count         int    `json:"count"`
+	TotalCount    int    `json:"totalCount"`
+	FailedCount   int    `json:"failedCount"`
 	LastSuccessAt string `json:"lastSuccessAt"`
 	LastSyncAt    string `json:"lastSyncAt"`
 	LastError     string `json:"lastError"`
