@@ -51,10 +51,10 @@ func NewProxyService(channels *ChannelService) *ProxyService {
 type ProxyRequest struct {
 	// CredentialID 是渠道下的某把密钥（接入点），服务端据此注入真实密钥与协议。
 	CredentialID string
-	TargetURL string
-	Method    string
-	Header    http.Header
-	Body      io.Reader
+	TargetURL    string
+	Method       string
+	Header       http.Header
+	Body         io.Reader
 	// UserIsAdmin 允许访问任意 https 地址；普通用户只能访问渠道 baseUrl 之下的地址。
 	UserIsAdmin bool
 	// OverrideKey 不为空时用它替代渠道密钥（用户绑定 MOAI 后的 BYOK 路径）。
@@ -66,6 +66,15 @@ type ProxyResponse struct {
 	Status int
 	Header http.Header
 	Body   io.ReadCloser
+}
+
+// CredentialKey 返回渠道密钥明文，仅供服务端核实托管渠道自己的结果资源使用。
+func (s *ProxyService) CredentialKey(credentialID string) (string, error) {
+	if credentialID == "" {
+		return "", ErrCredentialNotFound
+	}
+	_, _, plain, err := s.channels.ResolveKey(credentialID)
+	return plain, err
 }
 
 // Do 执行转发：解析渠道密钥、校验地址、注入鉴权头后请求上游。

@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -236,20 +237,45 @@ func (h *ProxyHandler) verifyTaskFailed(taskID, pollURL, pollPath, modelName, cr
 		urls := findResultURLs(payload)
 		if len(urls) == 0 {
 			// OpenAI/MiniMax 的视频完成态只给 content 下载地址，没有 url 字段。
-			if contentURL := taskContentURL(pollURL); contentURL != "" && h.taskContentAvailable(credentialID, contentURL) {
-				return false
+			if contentURL := taskContentURL(pollURL); contentURL != "" {
+				if probe := h.taskContentProbe(credentialID, contentURL); probe != mediaUnavailable {
+					return false
+				}
 			}
 			// 完成态没有任何可用结果数据，前端会判失败，服务端同样按失败退款。
 			return true
 		}
+		inconclusive := false
 		for _, resultURL := range urls {
-			// Gemini 视频 URI 由前端追加 key 后播放，服务端无 key 时探测会 401，不能据此退款。
+			headers := http.Header{}
+			// Gemini 结果 URI 需要渠道 key；只对精确匹配的 Gemini files 路径带 key。
+			probeURL := resultURL
 			if resultKind == "video" && isGeminiResultURL(resultURL) {
-				return false
+				key, err := h.service.CredentialKey(credentialID)
+				if err != nil || key == "" {
+					inconclusive = true
+					continue
+				}
+				headers.Set("x-goog-api-key", key)
+				if parsed, parseErr := url.Parse(resultURL); parseErr == nil {
+					query := parsed.Query()
+					if query.Get("key") == "" {
+						query.Set("key", key)
+						parsed.RawQuery = query.Encode()
+						probeURL = parsed.String()
+					}
+				}
 			}
-			if sourceURLReachable(resultURL, resultKind) {
+			switch sourceURLProbe(probeURL, resultKind, headers) {
+			case mediaAvailable:
 				return false
+			case mediaInconclusive:
+				inconclusive = true
 			}
+		}
+		// 有结果但无法完成媒体校验时不能按失败退款，避免误退成功结果。
+		if inconclusive {
+			return false
 		}
 		return true
 	}
@@ -267,9 +293,9 @@ func taskContentURL(pollURL string) string {
 	return parsed.String()
 }
 
-func (h *ProxyHandler) taskContentAvailable(credentialID, target string) bool {
+func (h *ProxyHandler) taskContentProbe(credentialID, target string) mediaProbe {
 	header := http.Header{}
-	header.Set("Range", "bytes=0-65535")
+	header.Set("Range", "bytes=0-1048575")
 	result, err := h.service.Do(service.ProxyRequest{
 		CredentialID: credentialID,
 		TargetURL:    target,
@@ -278,17 +304,26 @@ func (h *ProxyHandler) taskContentAvailable(credentialID, target string) bool {
 		UserIsAdmin:  false,
 	})
 	if err != nil {
-		return false
+		return mediaUnavailable
 	}
 	defer result.Body.Close()
 	if result.Status < 200 || result.Status >= 300 {
-		return false
+		return mediaUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(result.Body, 1<<20))
 	if err != nil {
-		return false
+		return mediaUnavailable
 	}
-	return validMediaBytes(data, "video", result.Header.Get("Content-Type"))
+	if validMediaBytes(data, "video", result.Header.Get("Content-Type")) {
+		return mediaAvailable
+	}
+	if definitelyNotMedia(data, result.Header.Get("Content-Type")) {
+		return mediaUnavailable
+	}
+	if responseLooksTruncated(result.Status, result.Header.Get("Content-Range"), result.Header.Get("Content-Length"), int64(len(data))) {
+		return mediaInconclusive
+	}
+	return mediaUnavailable
 }
 func taskRetryRequest(pollURL, pollPath, modelName, taskID string) (string, []byte) {
 	target := pollURL
@@ -411,12 +446,21 @@ func hasPayloadError(value any) bool {
 	return false
 }
 
+type mediaProbe int
+
+const (
+	mediaUnavailable mediaProbe = iota
+	mediaAvailable
+	mediaInconclusive
+)
+
 func isGeminiResultURL(raw string) bool {
 	parsed, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || !strings.EqualFold(parsed.Hostname(), "generativelanguage.googleapis.com") {
 		return false
 	}
-	return strings.Contains(strings.ToLower(parsed.Hostname()), "generativelanguage.googleapis.com") || strings.Contains(strings.ToLower(parsed.Path), "/files/")
+	path := strings.ToLower(parsed.Path)
+	return strings.HasPrefix(path, "/v1beta/files/") || strings.HasPrefix(path, "/v1/files/")
 }
 func mediaKindForTask(pollURL, pollPath, modelName string) string {
 	value := strings.ToLower(pollURL + " " + pollPath + " " + modelName)
@@ -595,20 +639,26 @@ func minInt(a, b int) int {
 	return b
 }
 func sourceURLReachable(raw, kind string) bool {
+	return sourceURLProbe(raw, kind, nil) == mediaAvailable
+}
+
+func sourceURLProbe(raw, kind string, headers http.Header) mediaProbe {
 	if strings.HasPrefix(raw, "data:") {
 		if index := strings.Index(raw, ";base64,"); index >= 0 {
 			decoded, err := base64.StdEncoding.DecodeString(raw[index+len(";base64,"):])
-			return err == nil && validMediaBytes(decoded, kind, raw[:index])
+			if err == nil && validMediaBytes(decoded, kind, raw[:index]) {
+				return mediaAvailable
+			}
 		}
-		return false
+		return mediaUnavailable
 	}
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
-		return false
+		return mediaUnavailable
 	}
 	ips, err := resolvePublicIPs(parsed.Hostname())
 	if err != nil || len(ips) == 0 {
-		return false
+		return mediaUnavailable
 	}
 	port := parsed.Port()
 	if port == "" {
@@ -618,13 +668,20 @@ func sourceURLReachable(raw, kind string) bool {
 			port = "80"
 		}
 	}
+	inconclusive := false
 	// 多 IP 时逐个尝试；每个 IP 都来自同一次公网校验，建连不再二次解析。
 	for _, ip := range ips {
-		if probeURLWithIP(parsed, ip, port, kind) {
-			return true
+		switch probeURLWithIP(parsed, ip, port, kind, headers) {
+		case mediaAvailable:
+			return mediaAvailable
+		case mediaInconclusive:
+			inconclusive = true
 		}
 	}
-	return false
+	if inconclusive {
+		return mediaInconclusive
+	}
+	return mediaUnavailable
 }
 
 func probeReadLimit(kind string) int64 {
@@ -633,7 +690,8 @@ func probeReadLimit(kind string) int64 {
 	}
 	return 1 << 20
 }
-func probeURLWithIP(target *url.URL, ip net.IP, port, kind string) bool {
+
+func probeURLWithIP(target *url.URL, ip net.IP, port, kind string, headers http.Header) mediaProbe {
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	transport := &http.Transport{
 		Proxy: nil,
@@ -652,23 +710,69 @@ func probeURLWithIP(target *url.URL, ip net.IP, port, kind string) bool {
 	}
 	request, err := http.NewRequest(http.MethodGet, target.String(), nil)
 	if err != nil {
-		return false
+		return mediaUnavailable
 	}
 	limit := probeReadLimit(kind)
+	for key, values := range headers {
+		for _, value := range values {
+			request.Header.Add(key, value)
+		}
+	}
 	request.Header.Set("Range", fmt.Sprintf("bytes=0-%d", limit-1))
 	response, err := client.Do(request)
 	if err != nil {
-		return false
+		return mediaUnavailable
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return false
+		return mediaUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit))
 	if err != nil {
-		return false
+		return mediaUnavailable
 	}
-	return validMediaBytes(data, kind, response.Header.Get("Content-Type"))
+	if validMediaBytes(data, kind, response.Header.Get("Content-Type")) {
+		return mediaAvailable
+	}
+	if definitelyNotMedia(data, response.Header.Get("Content-Type")) {
+		return mediaUnavailable
+	}
+	if responseLooksTruncated(response.StatusCode, response.Header.Get("Content-Range"), response.Header.Get("Content-Length"), int64(len(data))) {
+		return mediaInconclusive
+	}
+	return mediaUnavailable
+}
+
+func definitelyNotMedia(data []byte, contentType string) bool {
+	if parsed, _, err := mime.ParseMediaType(strings.TrimSpace(contentType)); err == nil {
+		switch strings.ToLower(parsed) {
+		case "text/html", "application/json", "text/plain", "application/xml", "text/xml":
+			return true
+		}
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return true
+	}
+	switch trimmed[0] {
+	case '<', '{', '[':
+		return true
+	}
+	return false
+}
+func responseLooksTruncated(status int, contentRange, contentLength string, read int64) bool {
+	if status == http.StatusPartialContent {
+		if slash := strings.LastIndex(contentRange, "/"); slash >= 0 {
+			if total, err := strconv.ParseInt(strings.TrimSpace(contentRange[slash+1:]), 10, 64); err == nil {
+				return total > read
+			}
+		}
+		return true
+	}
+	if total, err := strconv.ParseInt(strings.TrimSpace(contentLength), 10, 64); err == nil {
+		return total > read
+	}
+	return false
 }
 func resolvePublicIPs(host string) ([]net.IP, error) {
 	if ip := net.ParseIP(host); ip != nil {

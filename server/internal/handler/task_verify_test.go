@@ -151,3 +151,39 @@ func TestGeminiResultsExtraction(t *testing.T) {
 		t.Fatalf("Gemini video uri not recognized: %v", urls)
 	}
 }
+
+func TestGeminiResultURLTrust(t *testing.T) {
+	if !isGeminiResultURL("https://generativelanguage.googleapis.com/v1beta/files/abc") {
+		t.Fatal("valid Gemini file URL rejected")
+	}
+	if isGeminiResultURL("https://evil.example/files/expired.mp4") {
+		t.Fatal("external /files/ URL trusted")
+	}
+	if isGeminiResultURL("https://generativelanguage.googleapis.com/v1beta/other/abc") {
+		t.Fatal("Gemini non-file path trusted")
+	}
+}
+
+func TestResponseLooksTruncated(t *testing.T) {
+	if !responseLooksTruncated(206, "bytes 0-15/100", "", 16) {
+		t.Fatal("partial content not recognized as truncated")
+	}
+	if !responseLooksTruncated(200, "", "100", 16) {
+		t.Fatal("content-length mismatch not recognized as truncated")
+	}
+	if responseLooksTruncated(200, "", "16", 16) {
+		t.Fatal("complete response marked truncated")
+	}
+}
+
+func TestDefinitelyNotMedia(t *testing.T) {
+	if !definitelyNotMedia([]byte("<html>error</html>"), "text/html") {
+		t.Fatal("HTML should be definitely not media")
+	}
+	if !definitelyNotMedia([]byte("{\"error\":\"x\"}"), "application/json") {
+		t.Fatal("JSON should be definitely not media")
+	}
+	if definitelyNotMedia([]byte("\x89PNG\r\n\x1a\n"), "image/png") {
+		t.Fatal("PNG magic should not be classified as non-media")
+	}
+}
