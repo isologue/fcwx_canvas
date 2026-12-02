@@ -468,6 +468,17 @@ export default function QuickCreatePage() {
         }
         mediaLogIdRef.current = log.videos?.length || log.files?.length || log.audios?.length ? activeLogId : null;
     }, [activeLogId, logs]);
+    // 旧页面卸载后，视频/文件/音频请求会继续在后台跑；监听它们写回的最新记录，避免新页面一直停在生成中。
+    useEffect(() => {
+        const onMediaLogUpdated = (event: Event) => {
+            const log = (event as CustomEvent<GenerationLog>).detail;
+            if (!log?.id || log.id !== activeLogId) return;
+            // 只合并媒体数组，避免旧实例的整份日志覆盖当前页面刚追加的图片结果。
+            setLogState(logsRef.current.map((entry) => (entry.id === log.id ? finalizeImageLog({ ...entry, videos: log.videos, files: log.files, audios: log.audios }) : entry)));
+        };
+        window.addEventListener("fcwx:media-log-updated", onMediaLogUpdated);
+        return () => window.removeEventListener("fcwx:media-log-updated", onMediaLogUpdated);
+    }, [activeLogId, setLogState]);
     const repairingRef = useRef(new Set<string>());
     const repairedRef = useRef(new Set<string>());
     const repairLogImages = useCallback(
@@ -1629,11 +1640,11 @@ export default function QuickCreatePage() {
     };
 
     useEffect(() => {
-        if (!activeLogId) return;
+        if (!activeLogId || !configLoaded) return;
         videos.filter((video) => video.status === "pending" && video.task).forEach((video) => void resumeVideoTask(video));
         files.filter((file) => file.status === "pending" && file.task).forEach((file) => void resumeFileTask(file));
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeLogId, videos, files]);
+    }, [activeLogId, configLoaded, videos, files]);
 
     /** 取消单条视频/文件/音频任务（主动取消不退款）。 */
     const cancelMediaItem = (id: string) => {
