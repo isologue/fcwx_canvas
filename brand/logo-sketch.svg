@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <defs>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff4d00"/>
+      <stop offset="1" stop-color="#ffab2e"/>
+    </linearGradient>
+    <pattern id="dots" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.15" fill="#d8cfbf"/>
+    </pattern>
+    <symbol id="mark" viewBox="0 0 280 280">
+      <path d="M250 30 H30 V250 H250 V70 H70 V210 H210 V110 H110 V170 H170"
+            fill="none" stroke="currentColor" stroke-width="16"
+            stroke-linecap="square" stroke-linejoin="round"/>
+      <path d="M110 170 H170" fill="none" stroke="url(#accent)" stroke-width="16" stroke-linecap="round"/>
+      <circle cx="170" cy="170" r="11" fill="url(#accent)"/>
+    </symbol>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#f4efe6"/>
+  <rect width="1600" height="1000" fill="url(#dots)" opacity="0.55"/>
+
+  <!-- header -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="76" fill="#171717" font-size="22" font-weight="700" letter-spacing="9">FCWX</text>
+    <text x="90" y="104" fill="#8b8274" font-size="12" letter-spacing="4">BRAND MARK / SKETCH 01</text>
+    <text x="1510" y="76" fill="#8b8274" font-size="12" text-anchor="end" letter-spacing="2">方寸万象 · AI CANVAS</text>
+    <text x="1510" y="100" fill="#b1a797" font-size="11" text-anchor="end" letter-spacing="2">CONCEPT / 2026</text>
+  </g>
+
+  <!-- primary mark card -->
+  <rect x="90" y="160" width="470" height="470" rx="34" fill="#fbf8f2" stroke="#d9d0c1"/>
+  <g style="color:#171717" transform="translate(175 245) scale(1.03)">
+    <use href="#mark" width="300" height="300"/>
+  </g>
+  <text x="118" y="596" fill="#8b8274" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="12" letter-spacing="2">PRIMARY MARK</text>
+  <text x="118" y="620" fill="#b1a797" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="11" letter-spacing="1">方寸为框 / 递归生长</text>
+
+  <!-- primary wordmark lockup -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <g style="color:#171717" transform="translate(650 235) scale(0.26)">
+      <use href="#mark" width="280" height="280"/>
+    </g>
+    <text x="742" y="300" fill="#171717" font-size="92" font-weight="800" letter-spacing="3">方寸万象</text>
+    <text x="748" y="352" fill="#171717" font-size="24" font-weight="600" letter-spacing="12">FCWX</text>
+    <line x1="748" y1="380" x2="1110" y2="380" stroke="#d9d0c1" stroke-width="1"/>
+    <text x="748" y="409" fill="#8b8274" font-size="12" letter-spacing="3">INFINITE CANVAS · AI CREATIVE SPACE</text>
+  </g>
+
+  <!-- concept notes -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" fill="#8b8274" font-size="13">
+    <text x="1120" y="222" fill="#171717" font-size="14" font-weight="700" letter-spacing="2">IDEA</text>
+    <text x="1120" y="254">一个不断向内的方框，</text>
+    <text x="1120" y="278">代表方寸之间可以展开万象。</text>
+    <text x="1120" y="318">最后一笔用暖色收尾，</text>
+    <text x="1120" y="342">像点亮画布上的生成节点。</text>
+  </g>
+
+  <!-- secondary lockups -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="700" fill="#8b8274" font-size="12" letter-spacing="3">SECONDARY LOCKUPS</text>
+
+    <!-- horizontal light -->
+    <rect x="90" y="726" width="430" height="160" rx="24" fill="#fbf8f2" stroke="#d9d0c1"/>
+    <g style="color:#171717" transform="translate(120 758) scale(0.38)">
+      <use href="#mark" width="280" height="280"/>
+    </g>
+    <text x="248" y="802" fill="#171717" font-size="40" font-weight="800" letter-spacing="2">方寸万象</text>
+    <text x="250" y="833" fill="#8b8274" font-size="12" letter-spacing="6">FCWX · AI CANVAS</text>
+
+    <!-- horizontal dark -->
+    <rect x="545" y="726" width="430" height="160" rx="24" fill="#171717"/>
+    <g style="color:#fbf8f2" transform="translate(575 758) scale(0.38)">
+      <use href="#mark" width="280" height="280"/>
+    </g>
+    <text x="703" y="802" fill="#fbf8f2" font-size="40" font-weight="800" letter-spacing="2">方寸万象</text>
+    <text x="705" y="833" fill="#a79d8e" font-size="12" letter-spacing="6">FCWX · AI CANVAS</text>
+
+    <!-- icon variants -->
+    <rect x="1000" y="726" width="250" height="160" rx="24" fill="#fbf8f2" stroke="#d9d0c1"/>
+    <g style="color:#171717" transform="translate(1058 768) scale(0.28)">
+      <use href="#mark" width="280" height="280"/>
+    </g>
+    <text x="1080" y="866" fill="#8b8274" font-size="11" text-anchor="middle" letter-spacing="2">MONO</text>
+
+    <rect x="1275" y="726" width="250" height="160" rx="24" fill="#ff5a1f"/>
+    <g style="color:#fff7ec" transform="translate(1333 768) scale(0.28)">
+      <use href="#mark" width="280" height="280"/>
+    </g>
+    <text x="1355" y="866" fill="#fff1df" font-size="11" text-anchor="middle" letter-spacing="2">ACCENT</text>
+  </g>
+
+  <!-- footer -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <line x1="90" y1="932" x2="1510" y2="932" stroke="#d9d0c1" stroke-width="1"/>
+    <text x="90" y="960" fill="#8b8274" font-size="11" letter-spacing="2">FANG CUN WAN XIANG</text>
+    <text x="1510" y="960" fill="#8b8274" font-size="11" text-anchor="end" letter-spacing="2">方寸之间 · 万象生长</text>
+  </g>
+</svg>
