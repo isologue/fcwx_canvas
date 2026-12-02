@@ -1356,6 +1356,7 @@ export default function QuickCreatePage() {
             patchVideo({ task, resolvedModel: task.model || taskConfig.model });
             let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
             while (state.status === "pending") {
+                if (typeof state.progress === "number") patchVideo({ progress: state.progress });
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task!)));
                 if (controller.signal.aborted) break;
                 state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
@@ -1369,6 +1370,9 @@ export default function QuickCreatePage() {
             if (state.status !== "completed") throw new Error("视频任务未完成");
             const result: VideoGenerationResult = state.result;
             const upstreamSeconds = (Date.now() - startedAt) / 1000;
+            // 上游已完成，从这里开始算本地转存/校验时间；先切到渲染态让 UI 看到本地处理计时。
+            const localStartedAt = Date.now();
+            patchVideo({ phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
             let stored: Awaited<ReturnType<typeof storeGeneratedVideo>> | null = null;
             let storageFailure = "";
             try {
@@ -1376,6 +1380,7 @@ export default function QuickCreatePage() {
             } catch (storageError) {
                 storageFailure = storageError instanceof Error ? storageError.message : "视频转存失败";
             }
+            const localDurationMs = Math.max(0, Date.now() - localStartedAt);
             const playbackUrl = stored ? storageFileUrl(stored.storageKey) : result.blob ? URL.createObjectURL(result.blob) : result.url || "";
             if (!playbackUrl) {
                 const messageText = storageFailure || "视频接口没有返回可播放的视频";
@@ -1388,14 +1393,12 @@ export default function QuickCreatePage() {
             }
             if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
             void settleGenerationCharge(task.chargeRequestId || "", "success");
-            const localStartedAt = Date.now();
-            patchVideo({ phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
             await settleVideoTaskCredits(task, "success", {
                 result: stored
-                    ? { upstreamResponse: result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes } }
+                    ? { upstreamResponse: result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes, durationMs: localDurationMs } }
                     : { upstreamResponse: result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` },
                 upstreamDurationSeconds: upstreamSeconds,
-                localProcessingDurationSeconds: (Date.now() - localStartedAt) / 1000,
+                localProcessingDurationSeconds: localDurationMs / 1000,
             });
             patchVideo({ status: "success", url: playbackUrl, storageKey: stored?.storageKey });
         } catch (error) {
@@ -1588,10 +1591,13 @@ export default function QuickCreatePage() {
         try {
             let state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
             while (state.status === "pending") {
+                if (typeof state.progress === "number") patchVideoById(video.id, { progress: state.progress });
                 await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task)));
                 state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
             }
             if (state.status !== "completed") throw new Error(state.error || "视频任务未完成");
+            const localStartedAt = Date.now();
+            patchVideoById(video.id, { phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
             let stored: Awaited<ReturnType<typeof storeGeneratedVideo>> | null = null;
             let storageFailure = "";
             try {
@@ -1599,6 +1605,7 @@ export default function QuickCreatePage() {
             } catch (storageError) {
                 storageFailure = storageError instanceof Error ? storageError.message : "视频转存失败";
             }
+            const localDurationMs = Math.max(0, Date.now() - localStartedAt);
             const playbackUrl = stored ? storageFileUrl(stored.storageKey) : state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
             if (!playbackUrl) {
                 const messageText = storageFailure || "视频接口没有返回可播放的视频";
@@ -1611,10 +1618,18 @@ export default function QuickCreatePage() {
             }
             if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
             void settleGenerationCharge(task.chargeRequestId || "", "success");
+            await settleVideoTaskCredits(task, "success", {
+                result: stored
+                    ? { upstreamResponse: state.result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes, durationMs: localDurationMs } }
+                    : { upstreamResponse: state.result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` },
+                upstreamDurationSeconds: Math.max(0, localStartedAt - task.createdAt) / 1000,
+                localProcessingDurationSeconds: localDurationMs / 1000,
+            });
             patchVideoById(video.id, { status: "success", url: playbackUrl, storageKey: stored?.storageKey, error: undefined });
         } catch (error) {
             const messageText = error instanceof Error ? error.message : "视频任务恢复失败";
             void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
+            await settleVideoTaskCredits(task, "failed", { errorMessage: messageText, upstreamDurationSeconds: Math.max(0, Date.now() - task.createdAt) / 1000 });
             patchVideoById(video.id, { status: "failed", error: messageText });
         } finally {
             activeMediaPolls.delete(key);
