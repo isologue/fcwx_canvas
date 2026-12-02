@@ -80,7 +80,9 @@ const DRAFT_KEY = "quick-create-draft";
 type QuickCreateDraft = {
     userId: string;
     mode: "image" | "video" | "file" | "audio";
-    prompt: string;
+    prompts: Record<"image" | "video" | "file" | "audio", string>;
+    /** 旧版单模式草稿兼容字段。 */
+    prompt?: string;
     references: ReferenceImage[];
     videoRefs: ReferenceVideo[];
     audioRefs: ReferenceAudio[];
@@ -94,10 +96,18 @@ function readStoredDraft(): QuickCreateDraft | null {
         if (!raw) return null;
         const parsed = JSON.parse(raw) as Partial<QuickCreateDraft>;
         if (!parsed.userId || !parsed.mode) return null;
+        const legacyPrompt = typeof parsed.prompt === "string" ? parsed.prompt : "";
+        const prompts = {
+            image: typeof parsed.prompts?.image === "string" ? parsed.prompts.image : "",
+            video: typeof parsed.prompts?.video === "string" ? parsed.prompts.video : "",
+            file: typeof parsed.prompts?.file === "string" ? parsed.prompts.file : "",
+            audio: typeof parsed.prompts?.audio === "string" ? parsed.prompts.audio : "",
+        };
+        if (!parsed.prompts && legacyPrompt) prompts[parsed.mode] = legacyPrompt;
         return {
             userId: parsed.userId,
             mode: parsed.mode,
-            prompt: typeof parsed.prompt === "string" ? parsed.prompt : "",
+            prompts,
             references: Array.isArray(parsed.references) ? parsed.references : [],
             videoRefs: Array.isArray(parsed.videoRefs) ? parsed.videoRefs : [],
             audioRefs: Array.isArray(parsed.audioRefs) ? parsed.audioRefs : [],
@@ -214,7 +224,10 @@ export default function QuickCreatePage() {
     const scrollRef = useRef<HTMLDivElement>(null);
     const abortRef = useRef<AbortController | null>(null);
     const [mode, setMode] = useState<CreateMode>("image");
-    const [prompt, setPrompt] = useState("");
+    const [promptsByMode, setPromptsByMode] = useState<Record<CreateMode, string>>({ image: "", video: "", file: "", audio: "" });
+    const prompt = promptsByMode[mode];
+    const setPrompt = (value: string) => setPromptsByMode((current) => ({ ...current, [mode]: value }));
+    const setPromptForMode = (value: string, targetMode: CreateMode) => setPromptsByMode((current) => ({ ...current, [targetMode]: value }));
     const [references, setReferences] = useState<ReferenceImage[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const logsRef = useRef<GenerationLog[]>([]);
@@ -648,9 +661,9 @@ export default function QuickCreatePage() {
             setMode(draft.mode);
             setFileKind(draft.fileKind);
             // 草稿里有内容才覆盖；空草稿不要清掉历史记录刚还原出来的参考图。
-            const hasContent = Boolean(draft.prompt.trim() || draft.references.length || draft.videoRefs.length || draft.audioRefs.length);
+            const hasContent = Boolean(Object.values(draft.prompts).some((value) => value.trim()) || draft.references.length || draft.videoRefs.length || draft.audioRefs.length);
             if (hasContent) {
-                setPrompt(draft.prompt);
+                setPromptsByMode(draft.prompts);
                 setReferences(draft.references);
                 setVideoRefs(draft.videoRefs);
                 setAudioRefs(draft.audioRefs);
@@ -670,7 +683,7 @@ export default function QuickCreatePage() {
                 JSON.stringify({
                     userId,
                     mode,
-                    prompt,
+                    prompts: promptsByMode,
                     references: persistableReferences,
                     videoRefs,
                     audioRefs,
@@ -679,7 +692,7 @@ export default function QuickCreatePage() {
             );
         }, 300);
         return () => window.clearTimeout(timer);
-    }, [draftReady, userId, mode, prompt, references, videoRefs, audioRefs, fileKind]);
+    }, [draftReady, userId, mode, promptsByMode, references, videoRefs, audioRefs, fileKind]);
     // 选中变化就记下来；「新建」后清空。
     useEffect(() => {
         if (!restoreReady || !userId) return;
@@ -1702,14 +1715,14 @@ export default function QuickCreatePage() {
         if (imageCommand && agentConsumedRef.current.image !== imageCommand.nonce) {
             agentConsumedRef.current.image = imageCommand.nonce;
             setMode("image");
-            if (imageCommand.prompt) setPrompt(imageCommand.prompt);
+            if (imageCommand.prompt) setPromptForMode(imageCommand.prompt, "image");
             store.clearImageCommand();
             if (imageCommand.run && imageCommand.prompt) void runAgent("image", imageCommand);
         }
         if (videoCommand && agentConsumedRef.current.video !== videoCommand.nonce) {
             agentConsumedRef.current.video = videoCommand.nonce;
             setMode("video");
-            if (videoCommand.prompt) setPrompt(videoCommand.prompt);
+            if (videoCommand.prompt) setPromptForMode(videoCommand.prompt, "video");
             store.clearVideoCommand();
             if (videoCommand.run && videoCommand.prompt) void runAgent("video", videoCommand);
         }
@@ -1727,7 +1740,7 @@ export default function QuickCreatePage() {
         setVideos([]);
         setFiles([]);
         setAudios([]);
-        setPrompt("");
+        setPromptsByMode({ image: "", video: "", file: "", audio: "" });
         setReferences([]);
         setVideoRefs([]);
         setAudioRefs([]);
