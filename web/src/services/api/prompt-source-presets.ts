@@ -15,6 +15,15 @@ export type PromptSourceSchedule = {
     lastFetchedAt: string;
 };
 
+export type PromptSyncFailure = {
+    promptId: string;
+    identityKey: string;
+    title: string;
+    kind: "image" | "prompt" | string;
+    error: string;
+    updatedAt: string;
+};
+
 export type PromptSourceStatus = {
     sourceId: string;
     count: number;
@@ -23,6 +32,7 @@ export type PromptSourceStatus = {
     lastSuccessAt: string;
     lastSyncAt: string;
     lastError: string;
+    failures?: PromptSyncFailure[];
 };
 
 export const PROMPT_REGISTRY_HOMEPAGE = "https://github.com/yukkcat/image-prompts";

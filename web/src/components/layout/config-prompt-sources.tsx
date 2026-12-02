@@ -1,6 +1,6 @@
-import { App, Button, Select, Switch, Tag } from "antd";
+import { App, Button, Modal, Select, Switch, Tag } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Eye, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -20,6 +20,7 @@ export function ConfigPromptSources() {
     const sources = settings?.sources || [];
     const schedule = settings?.schedule || { intervalMinutes: 30, lastFetchedAt: "" };
     const [editingSource, setEditingSource] = useState<PromptSource | null>(null);
+    const [failureSource, setFailureSource] = useState<PromptSource | null>(null);
     const [viewingId, setViewingId] = useState("");
     const [refreshingId, setRefreshingId] = useState("");
     const [refreshingAll, setRefreshingAll] = useState(false);
@@ -111,6 +112,7 @@ export function ConfigPromptSources() {
                             </div>
                             <div className="mt-3 flex flex-wrap justify-end gap-2">
                                 <Button size="small" icon={<Eye className="size-3.5" />} onClick={() => setViewingId(source.id)}>{t("config.promptSources.view")}</Button>
+                                {status?.failures?.length ? <Button size="small" icon={<AlertTriangle className="size-3.5" />} onClick={() => setFailureSource(source)}>失败记录 {status.failures.length}</Button> : null}
                                 <Button size="small" icon={<RefreshCw className="size-3.5" />} loading={refreshingId === source.id} onClick={() => void handleRefreshOne(source)}>{t("config.promptSources.refresh")}</Button>
                                 <Button size="small" icon={<Pencil className="size-3.5" />} onClick={() => setEditingSource(source)}>{t("config.promptSources.edit")}</Button>
                                 <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => handleDelete(source)}>{t("common.delete")}</Button>
@@ -131,6 +133,29 @@ export function ConfigPromptSources() {
             </div>
             <PromptSourceEditorDrawer open={Boolean(editingSource)} source={editingSource} onSave={handleSave} onClose={() => setEditingSource(null)} />
             <PromptSourceContentModal source={viewingSource} onClose={() => setViewingId("")} />
+            <Modal
+                open={Boolean(failureSource)}
+                onCancel={() => setFailureSource(null)}
+                footer={null}
+                width={760}
+                title={failureSource ? `${failureSource.name} · 失败记录` : "失败记录"}
+            >
+                <div className="thin-scrollbar max-h-[65vh] space-y-2 overflow-y-auto pr-1">
+                    {(failureSource ? settings?.statuses[failureSource.id]?.failures || [] : []).map((failure) => (
+                        <div key={`${failure.identityKey}-${failure.kind}`} className="rounded-lg border border-line p-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Tag color={failure.kind === "image" ? "warning" : "error"} className="m-0">
+                                    {failure.kind === "image" ? "图片失败（提示词已导入）" : "提示词失败"}
+                                </Tag>
+                                <span className="font-medium text-fg">{failure.title || failure.promptId}</span>
+                            </div>
+                            <div className="mt-1 break-all text-xs text-fg-muted">{failure.error}</div>
+                            <div className="mt-1 text-[11px] text-fg-faint">{failure.promptId}{failure.updatedAt ? ` · ${new Date(failure.updatedAt).toLocaleString(i18n.language)}` : ""}</div>
+                        </div>
+                    ))}
+                    {!(failureSource && settings?.statuses[failureSource.id]?.failures?.length) ? <div className="py-10 text-center text-sm text-fg-faint">暂无失败记录</div> : null}
+                </div>
+            </Modal>
         </div>
     );
 }

@@ -56,15 +56,26 @@ type PromptSource struct {
 	Homepage string `json:"homepage"`
 }
 
+// PromptSyncFailure 是同步中失败的单条提示词记录。
+type PromptSyncFailure struct {
+	PromptID    string `json:"promptId"`
+	IdentityKey string `json:"identityKey"`
+	Title       string `json:"title"`
+	Kind        string `json:"kind"`
+	Error       string `json:"error"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
 // PromptSourceStatus 记录单个来源最近一次同步的结果。
 type PromptSourceStatus struct {
-	SourceID      string `json:"sourceId"`
-	Count         int    `json:"count"`
-	TotalCount    int    `json:"totalCount"`
-	FailedCount   int    `json:"failedCount"`
-	LastSuccessAt string `json:"lastSuccessAt"`
-	LastSyncAt    string `json:"lastSyncAt"`
-	LastError     string `json:"lastError"`
+	SourceID      string              `json:"sourceId"`
+	Count         int                 `json:"count"`
+	TotalCount    int                 `json:"totalCount"`
+	FailedCount   int                 `json:"failedCount"`
+	LastSuccessAt string              `json:"lastSuccessAt"`
+	LastSyncAt    string              `json:"lastSyncAt"`
+	LastError     string              `json:"lastError"`
+	Failures      []PromptSyncFailure `json:"failures,omitempty"`
 }
 
 // PromptSourceSchedule 是自动同步的间隔与上次拉取时间。

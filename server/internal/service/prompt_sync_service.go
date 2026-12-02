@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -165,6 +166,12 @@ func (s *PromptSyncService) syncOne(source model.PromptSource, settings *model.P
 	defer release()
 
 	syncAt := time.Now().UTC().Format(time.RFC3339)
+	failureMap := map[string]model.PromptSyncFailure{}
+	if previous, ok := settings.Statuses[source.ID]; ok {
+		for _, failure := range previous.Failures {
+			failureMap[failure.IdentityKey] = failure
+		}
+	}
 
 	data, fetchErr := s.fetchSourceJSON(source)
 	if fetchErr != nil {
@@ -213,7 +220,7 @@ func (s *PromptSyncService) syncOne(source model.PromptSource, settings *model.P
 		if item.SourceURL != nil {
 			sourceURL = *item.SourceURL
 		}
-		if err := s.upsertPromptBundle(promptBundleInput{
+		upsertErr := s.upsertPromptBundle(promptBundleInput{
 			SourceID:    source.ID,
 			SourceName:  source.Name,
 			PromptID:    item.ID,
@@ -223,8 +230,33 @@ func (s *PromptSyncService) syncOne(source model.PromptSource, settings *model.P
 			Data:        normalized,
 			ContentHash: contentHash,
 			Images:      images,
-		}); err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", item.Title, err))
+		})
+		if upsertErr != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", item.Title, upsertErr))
+		}
+
+		itemFailure := model.PromptSyncFailure{
+			PromptID:    item.ID,
+			IdentityKey: identityKey,
+			Title:       item.Title,
+			UpdatedAt:   syncAt,
+		}
+		if len(imageFailures) > 0 {
+			itemFailure.Kind = "image"
+			itemFailure.Error = strings.Join(imageFailures, "；")
+		}
+		if upsertErr != nil {
+			itemFailure.Kind = "prompt"
+			if itemFailure.Error != "" {
+				itemFailure.Error = itemFailure.Error + "；" + upsertErr.Error()
+			} else {
+				itemFailure.Error = upsertErr.Error()
+			}
+		}
+		if itemFailure.Error != "" {
+			failureMap[identityKey] = itemFailure
+		} else {
+			delete(failureMap, identityKey)
 		}
 	}
 
@@ -236,21 +268,32 @@ func (s *PromptSyncService) syncOne(source model.PromptSource, settings *model.P
 		return nil, err
 	}
 
+	failureList := make([]model.PromptSyncFailure, 0, len(failureMap))
+	for _, failure := range failureMap {
+		failureList = append(failureList, failure)
+	}
+	sort.Slice(failureList, func(i, j int) bool { return failureList[i].Title < failureList[j].Title })
+
 	lastSuccessAt := syncAt
-	if len(failures) > 0 {
+	if len(failureList) > 0 {
 		// 有失败时保留上次成功时间，避免把「部分失败」当成「从未成功」。
 		if previous, ok := settings.Statuses[source.ID]; ok {
 			lastSuccessAt = previous.LastSuccessAt
 		}
 	}
+	lastError := strings.Join(head(failures, 5), "；")
+	if lastError == "" && len(failureList) > 0 {
+		lastError = fmt.Sprintf("仍有 %d 条失败记录", len(failureList))
+	}
 	status := model.PromptSourceStatus{
 		SourceID:      source.ID,
 		Count:         count,
 		TotalCount:    len(items),
-		FailedCount:   len(failures),
+		FailedCount:   len(failureList),
 		LastSuccessAt: lastSuccessAt,
 		LastSyncAt:    syncAt,
-		LastError:     strings.Join(head(failures, 5), "；"),
+		LastError:     lastError,
+		Failures:      failureList,
 	}
 	if err := s.admin.UpdateStatus(status, true); err != nil {
 		return nil, err
@@ -262,7 +305,7 @@ func (s *PromptSyncService) syncOne(source model.PromptSource, settings *model.P
 		LastSuccessAt: status.LastSuccessAt,
 		LastSyncAt:    status.LastSyncAt,
 		LastError:     status.LastError,
-		Success:       len(failures) == 0,
+		Success:       len(failureList) == 0,
 	}, nil
 }
 
@@ -277,6 +320,7 @@ func (s *PromptSyncService) recordFailure(source model.PromptSource, settings *m
 		LastSuccessAt: previous.LastSuccessAt,
 		LastSyncAt:    syncAt,
 		LastError:     cause.Error(),
+		Failures:      previous.Failures,
 	}
 	_ = s.admin.UpdateStatus(status, true)
 	return &PromptSyncResult{
