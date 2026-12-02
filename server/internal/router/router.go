@@ -119,6 +119,7 @@ func Register(router *gin.Engine, deps Deps) {
 	api.GET("/auth/session", middleware.OptionalSession(deps.Sessions), authHandler.Session)
 	// 首页作品展示，访客可见
 	api.GET("/showcase", showcaseHandler.Public)
+	api.GET("/showcase/settings", showcaseHandler.PublicSettings)
 	api.GET("/showcase/images/:key", showcaseHandler.Image)
 	// 站点外观（Logo），访客可见
 	api.GET("/site", siteHandler.Public)
@@ -204,6 +205,8 @@ func Register(router *gin.Engine, deps Deps) {
 	{
 		admin.PUT("/site", siteHandler.Save)
 		admin.GET("/showcase", showcaseHandler.AdminList)
+		admin.GET("/showcase/settings", showcaseHandler.AdminSettings)
+		admin.PUT("/showcase/settings", showcaseHandler.SaveSettings)
 		admin.POST("/showcase", showcaseHandler.Save)
 		admin.POST("/showcase/reorder", showcaseHandler.Reorder)
 		admin.DELETE("/showcase/:id", showcaseHandler.Delete)

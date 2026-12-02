@@ -27,6 +27,36 @@ func (h *ShowcaseHandler) Public(c *gin.Context) {
 	response.OK(c, gin.H{"items": items})
 }
 
+// PublicSettings 返回首页作品轮换配置。
+func (h *ShowcaseHandler) PublicSettings(c *gin.Context) {
+	settings, err := h.service.Settings()
+	if err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}
+
+// AdminSettings 返回管理员作品轮换配置。
+func (h *ShowcaseHandler) AdminSettings(c *gin.Context) {
+	h.PublicSettings(c)
+}
+
+// SaveSettings 保存作品轮换配置。
+func (h *ShowcaseHandler) SaveSettings(c *gin.Context) {
+	var input service.ShowcaseSettings
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Fail(c, 400, "请求参数格式错误")
+		return
+	}
+	settings, err := h.service.SaveSettings(input)
+	if err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}
+
 // Image 返回首页作品图片，无需登录。
 func (h *ShowcaseHandler) Image(c *gin.Context) {
 	file, err := h.service.Image(c.Param("key"))

@@ -1,12 +1,12 @@
 "use client";
 
-import { ArrowRight, ImageOff } from "lucide-react";
+import { ArrowRight, ImageOff, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Image, Modal } from "antd";
 import { useRouter } from "next/navigation";
 
 import { fetchPrompts } from "@/services/api/prompts";
-import { fetchShowcase } from "@/services/api/showcase";
+import { fetchShowcase, fetchShowcaseSettings } from "@/services/api/showcase";
 import { cn } from "@/lib/utils";
 import { useSiteLogo } from "@/components/layout/site-logo-provider";
 
@@ -19,11 +19,24 @@ type GalleryItem = {
     tags: string[];
 };
 
+const PROMPT_BATCH_SIZE = 12;
+
+function selectPromptBatch(pool: GalleryItem[], hours: number, offset: number) {
+    if (!pool.length) return [];
+    const batchCount = Math.ceil(pool.length / PROMPT_BATCH_SIZE);
+    const timeSlot = hours > 0 ? Math.floor(Date.now() / (hours * 3600 * 1000)) : 0;
+    const batch = ((timeSlot + offset) % batchCount + batchCount) % batchCount;
+    return pool.slice(batch * PROMPT_BATCH_SIZE, (batch + 1) * PROMPT_BATCH_SIZE);
+}
+
 export default function IndexPage() {
     const { message } = App.useApp();
     const router = useRouter();
     const { logoUrl } = useSiteLogo();
     const [items, setItems] = useState<GalleryItem[]>([]);
+    const [promptPool, setPromptPool] = useState<GalleryItem[]>([]);
+    const [batchHours, setBatchHours] = useState(0);
+    const [batchOffset, setBatchOffset] = useState(0);
     const [previewOpen, setPreviewOpen] = useState(false);
     const [previewIndex, setPreviewIndex] = useState(0);
     // 视频单独用自己的预览弹窗；图片仍走 antd 的图片预览（可缩放）。
@@ -44,21 +57,24 @@ export default function IndexPage() {
         const load = async () => {
             try {
                 // 优先用管理员在后台配置的作品；没配置时回落到提示词库，避免首页空着。
-                const showcase = await fetchShowcase();
+                const [showcase, settings] = await Promise.all([
+                    fetchShowcase(),
+                    fetchShowcaseSettings().catch(() => ({ promptBatchHours: 0 })),
+                ]);
                 if (cancelled) return;
+                setBatchHours(settings.promptBatchHours || 0);
                 if (showcase.length) {
                     setItems(showcase.map((item) => ({ id: item.id, title: item.title, description: item.description, imageUrl: item.imageUrl, mediaType: item.mediaType === "video" ? "video" : "image", tags: item.tags })));
                     return;
                 }
-                const prompts = await fetchPrompts({ pageSize: 60 });
+                const prompts = await fetchPrompts({ pageSize: 120 });
                 if (cancelled) return;
                 // 首页只展示有封面的提示词；图片失败的条目在提示词库用占位图，但不适合上首页。
-                setItems(
-                    prompts.items
-                        .filter((item) => item.coverUrl.trim())
-                        .slice(0, 12)
-                        .map((item) => ({ id: item.id, title: item.title, description: item.prompt, imageUrl: item.coverUrl, mediaType: "image" as const, tags: item.tags })),
-                );
+                const pool = prompts.items
+                    .filter((item) => item.coverUrl.trim())
+                    .map((item) => ({ id: item.id, title: item.title, description: item.prompt, imageUrl: item.coverUrl, mediaType: "image" as const, tags: item.tags }));
+                setPromptPool(pool);
+                setItems(selectPromptBatch(pool, settings.promptBatchHours || 0, 0));
             } catch (error) {
                 if (!cancelled) message.error(error instanceof Error ? error.message : "获取作品失败");
             }
@@ -68,6 +84,19 @@ export default function IndexPage() {
             cancelled = true;
         };
     }, [message]);
+
+    // 自动轮换按时间片计算；每小时检查一次，只有跨过配置的时间片才会换内容。
+    useEffect(() => {
+        if (!promptPool.length || batchHours <= 0) return;
+        const timer = window.setInterval(() => setItems(selectPromptBatch(promptPool, batchHours, batchOffset)), 60_000);
+        return () => window.clearInterval(timer);
+    }, [batchHours, batchOffset, promptPool]);
+
+    const rotatePrompts = () => {
+        const next = batchOffset + 1;
+        setBatchOffset(next);
+        setItems(selectPromptBatch(promptPool, batchHours, next));
+    };
 
     return (
         <main className="relative h-full overflow-y-auto bg-background text-fg lg:overflow-hidden">
@@ -111,16 +140,23 @@ export default function IndexPage() {
                     </div>
 
                     {/* 右侧：堆叠卡片轮播 */}
-                    {items.length ? (
-                        <ShowcaseStage items={items} onOpen={openItem} />
-                    ) : (
-                        <div className="flex aspect-[4/3] items-center justify-center rounded-3xl border border-dashed border-line text-fg-faint">
-                            <div className="flex flex-col items-center gap-2">
-                                <ImageOff className="size-7" />
-                                <span className="text-xs">暂无展示作品</span>
+                    <div className="relative">
+                        {items.length ? (
+                            <ShowcaseStage items={items} onOpen={openItem} />
+                        ) : (
+                            <div className="flex aspect-[4/3] items-center justify-center rounded-3xl border border-dashed border-line text-fg-faint">
+                                <div className="flex flex-col items-center gap-2">
+                                    <ImageOff className="size-7" />
+                                    <span className="text-xs">暂无展示作品</span>
+                                </div>
                             </div>
-                        </div>
-                    )}
+                        )}
+                        {promptPool.length > PROMPT_BATCH_SIZE ? (
+                            <Button size="small" icon={<RefreshCw className="size-3.5" />} onClick={rotatePrompts} className="absolute right-2 top-2 z-30 shadow-sm">
+                                换一批
+                            </Button>
+                        ) : null}
+                    </div>
                 </div>
                 <div className="mt-10 flex items-center justify-between text-[10px] uppercase tracking-[0.24em] text-fg-faint">
                     <span>© 2026 FANGCUN STUDIO</span>

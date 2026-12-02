@@ -16,6 +16,9 @@ description: 当前版本已实现但仍需人工验证的变更项
   - 生产 `docker-compose.yml` 对 `JWT_SECRET`、`ADMIN_PASSWORD`、`POSTGRES_PASSWORD`、`ENCRYPTION_KEY` 全部 fail-closed，未在 `.env` 设置会直接启动失败，不再使用固定默认密码。
   - 已用临时空库验证：26 张表创建、admin 自动创建、登录成功。
   - `.env.example` 中的管理员密码、JWT、加密密钥、数据库密码改为空值；原样复制后生产 Compose 会直接拒绝启动，不再接受“请改成…”占位字符串。
+- 首页提示词轮换：
+  - 首页未配置自定义作品时，从提示词库有封面的内容中分批展示，支持「换一批」。
+  - 管理后台「作品展示」新增提示词轮换间隔，按 N 小时自动切换一批；0 表示关闭自动切换。
 - fcwx 全量命名切换与全新部署初始化：
   - Compose 项目名改为 `fcwx`，容器改为 `fcwx-postgres` / `fcwx-server` / `fcwx-app`，数据卷改为显式 `fcwx-postgres-data`。
   - 镜像改为 `fcwx:local` / `fcwx-server:local`，Docker Hub 发布名改为 `milodk/fcwx:latest` / `milodk/fcwx-server:latest`。

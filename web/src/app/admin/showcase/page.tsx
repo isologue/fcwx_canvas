@@ -3,13 +3,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { App, Button, Form, Input, InputNumber, Modal, Select, Switch, Tag, Tooltip, Upload } from "antd";
 import type { UploadProps } from "antd";
-import { ArrowDown, ArrowUp, Check, ImagePlus, Images, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ImagePlus, Images, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { uploadResourceFile } from "@/services/api/resource-upload";
-import { deleteShowcase, fetchAdminShowcase, reorderShowcase, saveShowcase, type ShowcaseItem } from "@/services/api/showcase";
+import { deleteShowcase, fetchAdminShowcase, fetchAdminShowcaseSettings, reorderShowcase, saveShowcase, saveShowcaseSettings, type ShowcaseItem } from "@/services/api/showcase";
 import { saveSiteSettings } from "@/services/api/site";
 import { useSiteLogo } from "@/components/layout/site-logo-provider";
 
@@ -41,6 +41,8 @@ export default function AdminShowcasePage() {
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const { logoUrl: siteLogo, setLogoUrl: setSiteLogo } = useSiteLogo();
     const [logoUploading, setLogoUploading] = useState(false);
+    const [batchHours, setBatchHours] = useState(0);
+    const [savingBatchHours, setSavingBatchHours] = useState(false);
 
     const load = async () => {
         setLoading(true);
@@ -55,8 +57,24 @@ export default function AdminShowcasePage() {
 
     useEffect(() => {
         void load();
+        void fetchAdminShowcaseSettings()
+            .then((settings) => setBatchHours(settings.promptBatchHours || 0))
+            .catch(() => undefined);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    const saveBatchHours = async () => {
+        setSavingBatchHours(true);
+        try {
+            const settings = await saveShowcaseSettings({ promptBatchHours: batchHours });
+            setBatchHours(settings.promptBatchHours);
+            message.success("作品轮换设置已保存");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存失败");
+        } finally {
+            setSavingBatchHours(false);
+        }
+    };
 
     const openItem = (item?: ShowcaseItem) => {
         setEditing(item || null);
@@ -357,6 +375,23 @@ export default function AdminShowcasePage() {
                                 恢复默认
                             </Button>
                         ) : null}
+                    </div>
+                </div>
+
+                {/* 作品轮换：没有自定义作品时，首页从提示词库按批次展示。 */}
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-surface p-4">
+                    <div>
+                        <div className="flex items-center gap-2 text-sm font-medium text-fg">
+                            <RefreshCw className="size-4" />
+                            提示词轮换
+                        </div>
+                        <div className="mt-0.5 text-xs text-fg-muted">首页未配置自定义作品时，从提示词库轮换展示；0 表示不自动切换，例如 6 表示每 6 小时换一批。</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <InputNumber min={0} max={720} value={batchHours} onChange={(value) => setBatchHours(Number(value) || 0)} addonAfter="小时" />
+                        <Button type="primary" loading={savingBatchHours} onClick={() => void saveBatchHours()}>
+                            保存
+                        </Button>
                     </div>
                 </div>
 

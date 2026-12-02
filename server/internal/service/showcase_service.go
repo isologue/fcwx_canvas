@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -8,6 +9,55 @@ import (
 
 	"github.com/isologue/fcwx/server/internal/model"
 )
+
+const showcaseSettingsKey = "showcase_settings"
+
+// ShowcaseSettings 是首页作品轮换配置。
+type ShowcaseSettings struct {
+	PromptBatchHours int `json:"promptBatchHours"`
+}
+
+// Settings 读取作品轮换配置。
+func (s *ShowcaseService) Settings() (ShowcaseSettings, error) {
+	var raw string
+	if err := s.db.Raw(`SELECT config_json::text FROM shared_configs WHERE config_key = ? LIMIT 1`, showcaseSettingsKey).Scan(&raw).Error; err != nil {
+		return ShowcaseSettings{}, err
+	}
+	settings := ShowcaseSettings{}
+	if strings.TrimSpace(raw) != "" && raw != "null" {
+		if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+			return ShowcaseSettings{}, err
+		}
+	}
+	if settings.PromptBatchHours < 0 {
+		settings.PromptBatchHours = 0
+	}
+	if settings.PromptBatchHours > 720 {
+		settings.PromptBatchHours = 720
+	}
+	return settings, nil
+}
+
+// SaveSettings 保存作品轮换配置。
+func (s *ShowcaseService) SaveSettings(settings ShowcaseSettings) (ShowcaseSettings, error) {
+	if settings.PromptBatchHours < 0 {
+		settings.PromptBatchHours = 0
+	}
+	if settings.PromptBatchHours > 720 {
+		settings.PromptBatchHours = 720
+	}
+	payload, err := json.Marshal(settings)
+	if err != nil {
+		return ShowcaseSettings{}, err
+	}
+	if err := s.db.Exec(`INSERT INTO shared_configs (config_key, config_json, webdav_json, updated_at)
+		 VALUES (?, ?::jsonb, '{}'::jsonb, NOW())
+		 ON CONFLICT (config_key) DO UPDATE SET config_json = EXCLUDED.config_json, updated_at = NOW()`,
+		showcaseSettingsKey, string(payload)).Error; err != nil {
+		return ShowcaseSettings{}, err
+	}
+	return settings, nil
+}
 
 // ShowcaseService 维护首页的作品展示。
 type ShowcaseService struct {

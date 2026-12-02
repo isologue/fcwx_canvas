@@ -12,6 +12,10 @@ export type ShowcaseItem = {
     updatedAt?: string;
 };
 
+export type ShowcaseSettings = {
+    promptBatchHours: number;
+};
+
 type ApiResponse<T> = { code: number; data?: T; msg?: string };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -25,6 +29,23 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export async function fetchShowcase(): Promise<ShowcaseItem[]> {
     const data = await request<{ items?: ShowcaseItem[] }>("/go-api/showcase");
     return data.items || [];
+}
+
+/** 首页轮换配置：访客可见。 */
+export function fetchShowcaseSettings(): Promise<ShowcaseSettings> {
+    return request<ShowcaseSettings>("/go-api/showcase/settings");
+}
+
+export function fetchAdminShowcaseSettings(): Promise<ShowcaseSettings> {
+    return request<ShowcaseSettings>("/go-api/admin/showcase/settings");
+}
+
+export function saveShowcaseSettings(settings: ShowcaseSettings): Promise<ShowcaseSettings> {
+    return request<ShowcaseSettings>("/go-api/admin/showcase/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(settings),
+    });
 }
 
 export async function fetchAdminShowcase(): Promise<ShowcaseItem[]> {
