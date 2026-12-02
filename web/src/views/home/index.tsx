@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, ImageOff, RefreshCw } from "lucide-react";
+import { ArrowRight, ImageOff, LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Image, Modal } from "antd";
 import { useRouter } from "next/navigation";
@@ -34,6 +34,7 @@ export default function IndexPage() {
     const router = useRouter();
     const { logoUrl } = useSiteLogo();
     const [items, setItems] = useState<GalleryItem[]>([]);
+    const [loadingShowcase, setLoadingShowcase] = useState(true);
     const [promptPool, setPromptPool] = useState<GalleryItem[]>([]);
     const [batchHours, setBatchHours] = useState(0);
     const [batchOffset, setBatchOffset] = useState(0);
@@ -55,6 +56,7 @@ export default function IndexPage() {
     useEffect(() => {
         let cancelled = false;
         const load = async () => {
+            setLoadingShowcase(true);
             try {
                 // 优先用管理员在后台配置的作品；没配置时回落到提示词库，避免首页空着。
                 const [showcase, settings] = await Promise.all([
@@ -77,6 +79,8 @@ export default function IndexPage() {
                 setItems(selectPromptBatch(pool, settings.promptBatchHours || 0, 0));
             } catch (error) {
                 if (!cancelled) message.error(error instanceof Error ? error.message : "获取作品失败");
+            } finally {
+                if (!cancelled) setLoadingShowcase(false);
             }
         };
         void load();
@@ -141,7 +145,14 @@ export default function IndexPage() {
 
                     {/* 右侧：堆叠卡片轮播 */}
                     <div className="relative">
-                        {items.length ? (
+                        {loadingShowcase ? (
+                            <div className="flex aspect-[4/3] items-center justify-center rounded-3xl border border-line bg-subtle">
+                                <div className="flex flex-col items-center gap-3 text-fg-faint">
+                                    <div className="size-20 animate-pulse rounded-2xl bg-surface" />
+                                    <LoaderCircle className="size-5 animate-spin" />
+                                </div>
+                            </div>
+                        ) : items.length ? (
                             <ShowcaseStage items={items} onOpen={openItem} />
                         ) : (
                             <div className="flex aspect-[4/3] items-center justify-center rounded-3xl border border-dashed border-line text-fg-faint">
@@ -198,7 +209,9 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
     const [hovering, setHovering] = useState(false);
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [ratios, setRatios] = useState<Record<string, number>>({});
+    const [loaded, setLoaded] = useState<Record<string, boolean>>({});
     const stageRef = useRef<HTMLDivElement>(null);
+    const markLoaded = (id: string) => setLoaded((current) => (current[id] ? current : { ...current, [id]: true }));
     const safeActive = visible.length ? active % visible.length : 0;
     const current = visible[safeActive];
 
@@ -232,6 +245,10 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
         const image = event.currentTarget;
         if (!image.naturalWidth || !image.naturalHeight) return;
         setRatios((current) => (current[id] ? current : { ...current, [id]: image.naturalWidth / image.naturalHeight }));
+    };
+    const handleImageLoad = (id: string, event: React.SyntheticEvent<HTMLImageElement>) => {
+        rememberRatio(id)(event);
+        markLoaded(id);
     };
 
     const baseWidth = 300;
@@ -295,13 +312,18 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
                             {isExpanded ? (
                                 <>
                                     <img src={item.imageUrl} alt="" aria-hidden className="absolute inset-0 size-full scale-110 object-cover opacity-50 blur-2xl" />
-                                    <img src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" onLoad={rememberRatio(item.id)} />
+                                    <img src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
                                 </>
                             ) : item.mediaType === "video" ? (
                                 <ShowcaseVideo src={item.imageUrl} active={isActive} className="size-full object-cover" />
                             ) : (
-                                <img src={item.imageUrl} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={rememberRatio(item.id)} />
+                                <img src={item.imageUrl} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
                             )}
+                            {!loaded[item.id] && item.mediaType !== "video" ? (
+                                <div className="absolute inset-0 z-20 flex items-center justify-center bg-subtle/90">
+                                    <LoaderCircle className="size-6 animate-spin text-fg-faint" />
+                                </div>
+                            ) : null}
                             {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-20 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
                             {isActive ? (
                                 <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/70 via-black/20 to-transparent px-3 pb-2.5 pt-8">
