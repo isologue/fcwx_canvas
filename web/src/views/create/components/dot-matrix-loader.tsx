@@ -6,7 +6,7 @@ import { useEffect, useRef } from "react";
  * 点阵流光加载动画：一圈彩色光波从中心向外扩散，点的大小和透明度跟着波动。
  * 用 canvas 画，几百上千个点也只有一次绘制，不会拖慢页面。
  */
-export function DotMatrixLoader({ label, detail, onDark = false }: { label?: string; detail?: string; onDark?: boolean }) {
+export function DotMatrixLoader({ label, detail, onDark = false, monochrome = false }: { label?: string; detail?: string; onDark?: boolean; monochrome?: boolean }) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -58,10 +58,15 @@ export function DotMatrixLoader({ label, detail, onDark = false }: { label?: str
                     const lift = Math.max(0, wave) * (1 - distance * 0.65);
                     const radius = 0.8 + lift * 3;
                     const alpha = 0.12 + lift * 0.85;
-                    // 色相随时间与位置流动，形成彩虹渐变
-                    const hue = (t * 55 + i * 7 + j * 5) % 360;
                     ctx.beginPath();
-                    ctx.fillStyle = `hsla(${hue}, 88%, ${onDark ? 66 : 58}%, ${Math.min(1, alpha)})`;
+                    if (monochrome) {
+                        const shade = onDark ? 220 : 160;
+                        ctx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${Math.min(1, alpha)})`;
+                    } else {
+                        // 色相随时间与位置流动，形成彩虹渐变
+                        const hue = (t * 55 + i * 7 + j * 5) % 360;
+                        ctx.fillStyle = `hsla(${hue}, 88%, ${onDark ? 66 : 58}%, ${Math.min(1, alpha)})`;
+                    }
                     ctx.arc(x, y, Math.max(0.4, radius), 0, Math.PI * 2);
                     ctx.fill();
                 }
@@ -74,7 +79,7 @@ export function DotMatrixLoader({ label, detail, onDark = false }: { label?: str
             cancelAnimationFrame(frame);
             observer.disconnect();
         };
-    }, [onDark]);
+    }, [monochrome, onDark]);
 
     return (
         <div ref={wrapRef} className="relative flex size-full items-center justify-center overflow-hidden">

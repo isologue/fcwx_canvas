@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, ImageOff, LoaderCircle, RefreshCw } from "lucide-react";
+import { ArrowRight, ImageOff, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Image, Modal } from "antd";
 import { useRouter } from "next/navigation";
@@ -9,6 +9,7 @@ import { fetchPrompts } from "@/services/api/prompts";
 import { fetchShowcase, fetchShowcaseSettings } from "@/services/api/showcase";
 import { cn } from "@/lib/utils";
 import { useSiteLogo } from "@/components/layout/site-logo-provider";
+import { DotMatrixLoader } from "@/views/create/components/dot-matrix-loader";
 
 type GalleryItem = {
     id: string;
@@ -146,11 +147,8 @@ export default function IndexPage() {
                     {/* 右侧：堆叠卡片轮播 */}
                     <div className="relative">
                         {loadingShowcase ? (
-                            <div className="flex aspect-[4/3] items-center justify-center rounded-3xl border border-line bg-subtle">
-                                <div className="flex flex-col items-center gap-3 text-fg-faint">
-                                    <div className="size-20 animate-pulse rounded-2xl bg-surface" />
-                                    <LoaderCircle className="size-5 animate-spin" />
-                                </div>
+                            <div className="relative aspect-[4/3] overflow-hidden rounded-3xl border border-line bg-subtle">
+                                <DotMatrixLoader monochrome />
                             </div>
                         ) : items.length ? (
                             <ShowcaseStage items={items} onOpen={openItem} />
@@ -320,8 +318,8 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
                                 <img src={item.imageUrl} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
                             )}
                             {!loaded[item.id] && item.mediaType !== "video" ? (
-                                <div className="absolute inset-0 z-20 flex items-center justify-center bg-subtle/90">
-                                    <LoaderCircle className="size-6 animate-spin text-fg-faint" />
+                                <div className="absolute inset-0 z-20 bg-subtle/70">
+                                    <DotMatrixLoader monochrome />
                                 </div>
                             ) : null}
                             {item.mediaType === "video" ? <span className="absolute right-2 top-2 z-20 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white">视频</span> : null}
