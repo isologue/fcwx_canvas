@@ -25,6 +25,18 @@ const promptSourceConfigKey = "prompt_sources"
 // 自动同步间隔只允许这几个值，避免用户填出奇怪频率。
 var allowedPromptSourceIntervals = map[int]bool{0: true, 30: true, 60: true, 360: true, 1440: true}
 
+// defaultPromptSources 是空库首次打开提示词配置时的内置来源。
+func defaultPromptSources() []model.PromptSource {
+	return []model.PromptSource{{
+		ID:       "tigerowo-gpt-image-2-prompts",
+		Name:     "Tigerowo GPT Image 2",
+		URL:      "/prompts/tigerowo-gpt-image-2-prompts.json",
+		Homepage: "https://github.com/tigerowo/awesome-gpt-image-2-prompts",
+		Enabled:  true,
+		BuiltIn:  true,
+	}}
+}
+
 // PromptSourceAdminService 维护提示词来源配置。
 //
 // 配置整体存在 shared_configs 的一条 JSON 里，因此这里的每个操作都是
@@ -63,6 +75,8 @@ func readPromptSourceSettings(tx *gorm.DB) (*model.PromptSourceSettings, error) 
 		Statuses: map[string]model.PromptSourceStatus{},
 	}
 	if strings.TrimSpace(raw) == "" || raw == "null" {
+		// 全新库没有配置行时给出一个可直接同步的内置来源，避免提示词库永远为空。
+		settings.Sources = defaultPromptSources()
 		return settings, nil
 	}
 	if err := json.Unmarshal([]byte(raw), settings); err != nil {
@@ -83,8 +97,11 @@ func writePromptSourceSettings(tx *gorm.DB, settings *model.PromptSourceSettings
 	if err != nil {
 		return err
 	}
-	return tx.Exec(`UPDATE shared_configs SET config_json = ?::jsonb, updated_at = NOW() WHERE config_key = ?`,
-		string(payload), promptSourceConfigKey).Error
+	// 全新库没有 prompt_sources 行，必须 upsert；只 UPDATE 会静默丢配置。
+	return tx.Exec(`INSERT INTO shared_configs (config_key, config_json, webdav_json, updated_at)
+		 VALUES (?, ?::jsonb, '{}'::jsonb, NOW())
+		 ON CONFLICT (config_key) DO UPDATE SET config_json = EXCLUDED.config_json, updated_at = NOW()`,
+		promptSourceConfigKey, string(payload)).Error
 }
 
 // normalizeSource 统一 trim 并校验，同时保证新来源有 id。
