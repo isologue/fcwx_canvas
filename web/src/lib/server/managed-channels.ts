@@ -142,7 +142,7 @@ export async function resolveManagedChannelKey(credentialId: string): Promise<st
 }
 
 function encryptionSecret() {
-    return process.env.ENCRYPTION_KEY?.trim() || "infinite-canvas-local-encryption-key";
+    return process.env.ENCRYPTION_KEY?.trim() || "fcwx_enc_2026_hB6xL2";
 }
 
 function decryptManagedKey(encoded: string): string | null {

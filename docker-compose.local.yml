@@ -1,19 +1,21 @@
+name: fcwx
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: infinite-canvas-postgres
+    container_name: fcwx-postgres
     security_opt:
       - seccomp:unconfined
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_DB: infinite_canvas
-      POSTGRES_USER: infinite_canvas
-      POSTGRES_PASSWORD: infinite_canvas
+      POSTGRES_DB: fcwx
+      POSTGRES_USER: fcwx
+      POSTGRES_PASSWORD: fcwx_db_2026_vK7mQ9
     volumes:
-      - infinite-canvas-postgres-data:/var/lib/postgresql/data
+      - fcwx-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U infinite_canvas -d infinite_canvas"]
+      test: ["CMD-SHELL", "pg_isready -U fcwx -d fcwx"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -25,11 +27,11 @@ services:
         max-file: "5"
 
   server:
-    image: infinite-canvas-server:local
+    image: fcwx-server:local
     build:
       context: ./server
       dockerfile: Dockerfile
-    container_name: infinite-canvas-server
+    container_name: fcwx-server
     depends_on:
       postgres:
         condition: service_healthy
@@ -37,14 +39,14 @@ services:
       - "8380:8380"
     environment:
       PORT: "8380"
-      DATABASE_URL: postgres://infinite_canvas:infinite_canvas@postgres:5432/infinite_canvas?sslmode=disable
-      JWT_SECRET: ${JWT_SECRET:-infinite-canvas}
+      DATABASE_URL: postgres://fcwx:fcwx_db_2026_vK7mQ9@postgres:5432/fcwx?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-fcwx_jwt_2026_pR4nT8}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       # 渠道 API Key 的加密密钥，生产环境必须通过环境变量注入固定值，
       # 否则轮换密钥后已保存的密文将无法解密。
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-infinite-canvas-local-encryption-key}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-fcwx_enc_2026_hB6xL2}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://127.0.0.1:3380,http://localhost:3380}
       # 提示词同步要读站内的 /prompts/*.json 与配图，直接挂载 Next 的 public 目录。
       PUBLIC_DIR: /app/public
@@ -64,7 +66,7 @@ services:
         max-file: "5"
 
   app:
-    image: infinite-canvas:local
+    image: fcwx:local
     build:
       context: . 
       dockerfile: Dockerfile
@@ -76,10 +78,10 @@ services:
     ports:
       - "3380:3000"
     environment:
-      DATABASE_URL: postgres://infinite_canvas:infinite_canvas@postgres:5432/infinite_canvas?sslmode=disable
+      DATABASE_URL: postgres://fcwx:fcwx_db_2026_vK7mQ9@postgres:5432/fcwx?sslmode=disable
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
-      JWT_SECRET: ${JWT_SECRET:-infinite-canvas}
+      JWT_SECRET: ${JWT_SECRET:-fcwx_jwt_2026_pR4nT8}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
       # 前端把 /api/* 转发到 Go 后端，浏览器看到的仍是同源 3380。
       GO_API_ORIGIN: ${GO_API_ORIGIN:-http://server:8380}
@@ -91,4 +93,5 @@ services:
         max-file: "5"
 
 volumes:
-  infinite-canvas-postgres-data:
+  fcwx-postgres-data:
+    name: fcwx-postgres-data

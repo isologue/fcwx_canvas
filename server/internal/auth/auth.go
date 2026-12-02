@@ -13,7 +13,7 @@ import (
 )
 
 // CookieName 与前端保持一致，切换后端时已登录会话仍然有效。
-const CookieName = "infinite_canvas_session"
+const CookieName = "fcwx_session"
 
 // Session 是写进 cookie 的会话载荷。
 type Session struct {

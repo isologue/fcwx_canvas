@@ -30,7 +30,7 @@ func Load() Config {
 	config := Config{
 		Port:             env("PORT", "8380"),
 		DatabaseURL:      env("DATABASE_URL", defaultDatabaseURL()),
-		JWTSecret:        env("JWT_SECRET", "infinite-canvas-dev-secret"),
+		JWTSecret:        env("JWT_SECRET", "fcwx_jwt_2026_pR4nT8"),
 		JWTExpireHour:    envInt("JWT_EXPIRE_HOURS", 168),
 		AdminUsername:    env("ADMIN_USERNAME", "admin"),
 		AdminPassword:    env("ADMIN_PASSWORD", "admin"),
@@ -47,7 +47,7 @@ func Load() Config {
 }
 
 func defaultDatabaseURL() string {
-	return "postgres://infinite_canvas:infinite_canvas@postgres:5432/infinite_canvas?sslmode=disable"
+	return "postgres://fcwx:fcwx_db_2026_vK7mQ9@postgres:5432/fcwx?sslmode=disable"
 }
 
 func env(key, fallback string) string {

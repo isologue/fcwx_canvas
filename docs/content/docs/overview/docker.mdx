@@ -8,8 +8,8 @@ description: 使用 Docker Compose 部署方寸万象
 当前架构由 Postgres、Go 服务端和 Next 前端组成。推荐直接用仓库里的 Compose：
 
 ```bash
-git clone git@github.com:basketikun/infinite-canvas.git
-cd infinite-canvas
+git clone git@github.com:isologue/infinite_canvas.git fcwx
+cd fcwx
 cp .env.example .env
 # 编辑 .env：至少设置 ADMIN_PASSWORD、JWT_SECRET、ENCRYPTION_KEY
 docker compose up -d --build
@@ -23,7 +23,7 @@ http://localhost:3380
 
 容器说明：
 
-- `postgres`：数据库，数据在 `infinite-canvas-postgres-data` 卷
+- `postgres`：数据库，数据在 `fcwx-postgres-data` 卷
 - `server`：Go API（内部 8380），负责登录、渠道密钥、扣点与生成代理
 - `app`：Next 前端，把 `/go-api/*` 与 `/api/ai-proxy` 转发到 `server`
 
@@ -41,7 +41,7 @@ cd web && bun install && bun run dev
 ## 升级与数据卷
 
 - 命名卷不会被自动删除；`docker compose down` 不带 `-v`、正常更新镜像都不会动数据库卷。
-- 卷的实际名字带 compose 项目前缀（例如 `infinite-canvas_infinite-canvas-postgres-data`）。升级时保持同一部署目录/项目名，或修改 compose 使用 `external` 指向旧卷，否则会挂到一个新的空卷。
+- 卷已显式命名为 `fcwx-postgres-data`，不再依赖 compose 项目前缀；升级时保持这个卷名不变即可。
 - 升级前先备份：`pg_dump` + 数据卷打包；并在新环境继续使用原来的 `ENCRYPTION_KEY` 和 `POSTGRES_PASSWORD`。换 `ENCRYPTION_KEY` 会导致旧渠道密钥无法解密，换数据库密码会导致新容器连不上旧数据。
 - 启动时 Go 后端会执行结构迁移（旧渠道→密钥表、点数精度×100、补齐约束等），会修改旧库结构但不会删除数据卷；迁移失败时服务会启动失败，先恢复备份再排查。
 - 旧版本浏览器本地数据（画布/素材/记录）不受数据卷影响，但换域名会改变浏览器 origin，看起来像“数据丢了”，迁移前让用户导出或提前固定域名。
@@ -62,8 +62,8 @@ cd web && bun install && bun run dev
 两个镜像建议使用**同一个版本号**：
 
 ```bash
-export APP_IMAGE=milodk/infinite-canvas:v1.2.3
-export SERVER_IMAGE=milodk/infinite-canvas-server:v1.2.3
+export APP_IMAGE=milodk/fcwx:v1.2.3
+export SERVER_IMAGE=milodk/fcwx-server:v1.2.3
 docker compose -f docker-compose.yml build
 docker compose -f docker-compose.yml push
 ```

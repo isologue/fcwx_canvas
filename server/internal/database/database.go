@@ -1,6 +1,7 @@
 package database
 
 import (
+	_ "embed"
 	"fmt"
 	"log"
 	"strings"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/infinite-canvas/server/internal/model"
 )
+
+//go:embed init_schema.sql
+var initSchemaSQL string
 
 // Open 建立 Postgres 连接，并在首次启动时建表。
 func Open(dsn string) (*gorm.DB, error) {
@@ -45,6 +49,17 @@ func Open(dsn string) (*gorm.DB, error) {
 // Migrate 只新建 Go 后端自己的表。旧表由前端建于同一库中，
 // 结构已稳定且含真实数据，交给 AutoMigrate 会误改约束导致启动失败。
 func Migrate(db *gorm.DB) error {
+	// 全新数据库没有旧版 app_users/shared_configs 等基础表；先导入基线结构，
+	// 再让 AutoMigrate 补上 Go 服务端新增的列和表。
+	var hasBaseTables bool
+	if err := db.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'app_users')`).Scan(&hasBaseTables).Error; err != nil {
+		return err
+	}
+	if !hasBaseTables {
+		if err := db.Exec(initSchemaSQL).Error; err != nil {
+			return fmt.Errorf("初始化基础表失败: %w", err)
+		}
+	}
 	if err := db.AutoMigrate(model.NewModels()...); err != nil {
 		return fmt.Errorf("建表失败: %w", err)
 	}

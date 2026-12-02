@@ -49,8 +49,8 @@
 需要 Docker Compose。会同时启动 Postgres、Go 服务端和 Next 前端：
 
 ```bash
-git clone https://github.com/isologue/infinite_canvas.git
-cd infinite_canvas
+git clone https://github.com/isologue/infinite_canvas.git fcwx
+cd fcwx
 cp .env.example .env
 # 编辑 .env：至少设置 ADMIN_PASSWORD、JWT_SECRET、ENCRYPTION_KEY
 docker compose up -d --build

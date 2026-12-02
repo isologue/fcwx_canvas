@@ -3,7 +3,7 @@ import { cookies, headers } from "next/headers";
 
 import { getPgPool } from "@/lib/server/postgres";
 
-const COOKIE_NAME = "infinite_canvas_session";
+const COOKIE_NAME = "fcwx_session";
 
 export type SessionUser = {
     id: string;
