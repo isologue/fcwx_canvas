@@ -46,7 +46,7 @@ export function assetCoverUrl(asset: Asset) {
     return asset.kind === "image" && cover === own ? previewUrlFor(asset.data.storageKey) || cover : cover;
 }
 
-const ASSET_STORE_KEY = "infinite-canvas:asset_store";
+const ASSET_STORE_KEY = "fcwx:asset_store";
 let assetPersistSuspended = false;
 
 // 切换账号/退出时暂停写入，避免清空内存的空状态被写回服务端覆盖真实素材。

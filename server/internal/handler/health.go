@@ -4,7 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/infinite-canvas/server/internal/response"
+	"github.com/isologue/fcwx/server/internal/response"
 )
 
 // Health 返回服务与数据库状态，供容器探针和手工验证使用。

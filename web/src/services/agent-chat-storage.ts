@@ -5,7 +5,7 @@ import type { AgentAttachment, AgentChatItem, AgentMessageAttachment } from "@/s
 
 export type StoredAgentUserMessage = Pick<AgentChatItem, "id" | "text" | "attachments"> & { role: "user"; historyText: string; threadId?: string; turnId?: string };
 
-const store = localforage.createInstance({ name: "infinite-canvas", storeName: "agent_chat_messages" });
+const store = localforage.createInstance({ name: "fcwx", storeName: "agent_chat_messages" });
 const mutations = new Map<string, Promise<void>>();
 const indexKey = (threadId: string) => `thread:${threadId}`;
 const messageKey = (threadId: string, messageId: string) => `message:${threadId}:${messageId}`;

@@ -1,6 +1,5 @@
--- Baseline schema for the legacy tables that existed before the Go server.
--- Applied only when app_users is missing, i.e. a brand-new database.
--- Generated from the pre-fcwx schema; Go AutoMigrate adds new columns afterwards.
+-- fcwx fresh-install schema.
+-- This is the canonical schema snapshot for a brand-new database; no legacy data migrations are required.
 
 --
 -- PostgreSQL database dump
@@ -22,13 +21,17 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
 
+-- *not* creating schema, since initdb creates it
 
 
 --
--- Name: EXTENSION pageinspect; Type: COMMENT; Schema: -; Owner: -
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
 --
 
+COMMENT ON SCHEMA public IS '';
 
 
 SET default_tablespace = '';

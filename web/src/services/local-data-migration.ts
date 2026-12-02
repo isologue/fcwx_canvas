@@ -22,7 +22,7 @@ type MigrationResult = {
 };
 
 const MIGRATION_VERSION = 2;
-const APP_DB_NAME = "infinite-canvas";
+const APP_DB_NAME = "fcwx";
 const APP_STATE_STORE = "app_state";
 const IMAGE_FILE_STORE = "image_files";
 const MEDIA_FILE_STORE = "media_files";
@@ -97,7 +97,7 @@ function emptyResult(): MigrationResult {
 }
 
 function migrationMarker(userId: string) {
-    return `infinite-canvas:postgres-migrated:${userId}:v${MIGRATION_VERSION}`;
+    return `fcwx:postgres-migrated:${userId}:v${MIGRATION_VERSION}`;
 }
 
 async function readRemoteArray<T>(url: string, field: string): Promise<T[]> {
@@ -129,12 +129,12 @@ async function writeRemoteProjects(projects: CanvasProject[]) {
 }
 
 async function readLegacyProjects() {
-    const state = await readLegacyPersistState<{ projects?: CanvasProject[] }>("infinite-canvas:canvas_store");
+    const state = await readLegacyPersistState<{ projects?: CanvasProject[] }>("fcwx:canvas_store");
     return Array.isArray(state?.projects) ? state.projects : [];
 }
 
 async function readLegacyAssets() {
-    const state = await readLegacyPersistState<{ assets?: Asset[] }>("infinite-canvas:asset_store");
+    const state = await readLegacyPersistState<{ assets?: Asset[] }>("fcwx:asset_store");
     return Array.isArray(state?.assets) ? state.assets : [];
 }
 

@@ -22,7 +22,7 @@ export type UploadedImage = {
 
 const objectUrls = new Map<string, string>();
 
-const previewStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_previews" });
+const previewStore = localforage.createInstance({ name: "fcwx", storeName: "image_previews" });
 const previewUrls = new Map<string, string>();
 const previewListeners = new Set<() => void>();
 const previewPending = new Set<string>();

@@ -7,12 +7,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/infinite-canvas/server/internal/auth"
-	"github.com/infinite-canvas/server/internal/config"
-	"github.com/infinite-canvas/server/internal/crypto"
-	"github.com/infinite-canvas/server/internal/database"
-	"github.com/infinite-canvas/server/internal/router"
-	"github.com/infinite-canvas/server/internal/service"
+	"github.com/isologue/fcwx/server/internal/auth"
+	"github.com/isologue/fcwx/server/internal/config"
+	"github.com/isologue/fcwx/server/internal/crypto"
+	"github.com/isologue/fcwx/server/internal/database"
+	"github.com/isologue/fcwx/server/internal/router"
+	"github.com/isologue/fcwx/server/internal/service"
 	"gorm.io/gorm"
 )
 

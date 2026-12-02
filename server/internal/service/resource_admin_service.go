@@ -265,12 +265,12 @@ func (s *ResourceAdminService) ClearAdmin() (*ResourceDeleteResult, error) {
 
 // RetentionSettings 是素材自动保留策略。
 type RetentionSettings struct {
-	ImageDays int64 `json:"imageDays"`
-	VideoDays int64 `json:"videoDays"`
-	AudioDays int64 `json:"audioDays"`
-	TextDays  int64 `json:"textDays"`
-	LastRunAt any   `json:"lastRunAt"`
-	LastResult any  `json:"lastResult"`
+	ImageDays  int64 `json:"imageDays"`
+	VideoDays  int64 `json:"videoDays"`
+	AudioDays  int64 `json:"audioDays"`
+	TextDays   int64 `json:"textDays"`
+	LastRunAt  any   `json:"lastRunAt"`
+	LastResult any   `json:"lastResult"`
 }
 
 // ReadRetentionSettings 读取保留策略；表里没有记录时返回全 0（表示不自动清理）。

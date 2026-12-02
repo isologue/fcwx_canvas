@@ -1,4 +1,4 @@
-module github.com/infinite-canvas/server
+module github.com/isologue/fcwx/server
 
 go 1.27
 

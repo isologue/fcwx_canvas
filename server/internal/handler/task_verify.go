@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/infinite-canvas/server/internal/service"
+	"github.com/isologue/fcwx/server/internal/service"
 )
 
 const maxTaskCaptureBodyBytes = 2 << 20

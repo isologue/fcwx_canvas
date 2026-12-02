@@ -5,7 +5,7 @@ import type { ThemeName } from "@/lib/design-tokens";
 
 export type { ThemeName };
 
-export const THEME_STORE_KEY = "infinite-canvas:theme_store";
+export const THEME_STORE_KEY = "fcwx:theme_store";
 
 type ThemeStore = {
     theme: ThemeName;

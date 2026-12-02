@@ -9,8 +9,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/infinite-canvas/server/internal/crypto"
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/crypto"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 // ConfigTransferService 负责管理后台「渠道配置 / 用户模型」的导入导出，方便本地配好后搬到线上。

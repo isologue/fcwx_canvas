@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/infinite-canvas/server/internal/crypto"
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/crypto"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 var (

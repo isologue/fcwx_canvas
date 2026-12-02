@@ -8,7 +8,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 // storedPrompt 是从库里读出的既有条目，用于判断内容是否变化。

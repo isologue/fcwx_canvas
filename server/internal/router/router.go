@@ -6,12 +6,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
-	"github.com/infinite-canvas/server/internal/auth"
-	"github.com/infinite-canvas/server/internal/config"
-	"github.com/infinite-canvas/server/internal/crypto"
-	"github.com/infinite-canvas/server/internal/handler"
-	"github.com/infinite-canvas/server/internal/middleware"
-	"github.com/infinite-canvas/server/internal/service"
+	"github.com/isologue/fcwx/server/internal/auth"
+	"github.com/isologue/fcwx/server/internal/config"
+	"github.com/isologue/fcwx/server/internal/crypto"
+	"github.com/isologue/fcwx/server/internal/handler"
+	"github.com/isologue/fcwx/server/internal/middleware"
+	"github.com/isologue/fcwx/server/internal/service"
 )
 
 // Deps 汇总路由需要的依赖。

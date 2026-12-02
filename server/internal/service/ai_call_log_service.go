@@ -16,21 +16,21 @@ var aiCallStatuses = map[string]bool{"pending": true, "success": true, "failed":
 
 // AiCallLog 是对外的日志结构，字段名与前端保持一致。
 type AiCallLog struct {
-	ID                              string  `json:"id"`
-	UserID                          string  `json:"userId"`
-	Username                        string  `json:"username"`
-	Kind                            string  `json:"kind"`
-	Model                           string  `json:"model"`
-	Status                          string  `json:"status"`
-	Reason                          string  `json:"reason"`
-	RequestParams                   any     `json:"requestParams"`
-	ResponseResult                  any     `json:"responseResult"`
-	ErrorMessage                    *string `json:"errorMessage"`
-	DurationSeconds                 float64 `json:"durationSeconds"`
-	UpstreamDurationSeconds         float64 `json:"upstreamDurationSeconds"`
-	LocalProcessingDurationSeconds  float64 `json:"localProcessingDurationSeconds"`
-	CreatedAt                       string  `json:"createdAt"`
-	UpdatedAt                       string  `json:"updatedAt"`
+	ID                             string  `json:"id"`
+	UserID                         string  `json:"userId"`
+	Username                       string  `json:"username"`
+	Kind                           string  `json:"kind"`
+	Model                          string  `json:"model"`
+	Status                         string  `json:"status"`
+	Reason                         string  `json:"reason"`
+	RequestParams                  any     `json:"requestParams"`
+	ResponseResult                 any     `json:"responseResult"`
+	ErrorMessage                   *string `json:"errorMessage"`
+	DurationSeconds                float64 `json:"durationSeconds"`
+	UpstreamDurationSeconds        float64 `json:"upstreamDurationSeconds"`
+	LocalProcessingDurationSeconds float64 `json:"localProcessingDurationSeconds"`
+	CreatedAt                      string  `json:"createdAt"`
+	UpdatedAt                      string  `json:"updatedAt"`
 }
 
 // AiCallLogService 负责调用日志的写入与管理端查询。
@@ -44,20 +44,20 @@ func NewAiCallLogService(db *gorm.DB) *AiCallLogService {
 
 // RecordInput 是写入一条调用日志的入参。
 type RecordAiCallInput struct {
-	ID                              string
-	UserID                          string
-	Kind                            string
-	Model                           string
-	Status                          string
-	Reason                          string
-	RequestParams                   any
-	ResponseResult                  any
-	ErrorMessage                    string
-	DurationSeconds                 float64
-	UpstreamDurationSeconds         float64
-	LocalProcessingDurationSeconds  float64
+	ID                             string
+	UserID                         string
+	Kind                           string
+	Model                          string
+	Status                         string
+	Reason                         string
+	RequestParams                  any
+	ResponseResult                 any
+	ErrorMessage                   string
+	DurationSeconds                float64
+	UpstreamDurationSeconds        float64
+	LocalProcessingDurationSeconds float64
 	// CreatedAt 为空时由数据库填当前时间；文件任务日志要用任务自身的创建时间。
-	CreatedAt                       *time.Time
+	CreatedAt *time.Time
 }
 
 // Record 写入一条调用日志，重复 id 时忽略，保证重试幂等。

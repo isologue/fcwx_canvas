@@ -5,9 +5,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/infinite-canvas/server/internal/middleware"
-	"github.com/infinite-canvas/server/internal/response"
-	"github.com/infinite-canvas/server/internal/service"
+	"github.com/isologue/fcwx/server/internal/middleware"
+	"github.com/isologue/fcwx/server/internal/response"
+	"github.com/isologue/fcwx/server/internal/service"
 )
 
 type ImportHandler struct {
@@ -45,10 +45,10 @@ func (h *ImportHandler) importMedia(c *gin.Context, kind string) {
 		return
 	}
 	result, err := h.service.Import(service.ImportInput{
-		UserID:   session.ID,
-		URL:      input.URL,
-		Title:    input.Title,
-		Source:   input.Source,
+		UserID:     session.ID,
+		URL:        input.URL,
+		Title:      input.Title,
+		Source:     input.Source,
 		Metadata:   input.Metadata,
 		Kind:       kind,
 		StorageKey: input.StorageKey,

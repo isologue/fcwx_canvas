@@ -7,11 +7,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/infinite-canvas/server/internal/auth"
-	"github.com/infinite-canvas/server/internal/middleware"
-	"github.com/infinite-canvas/server/internal/model"
-	"github.com/infinite-canvas/server/internal/response"
-	"github.com/infinite-canvas/server/internal/service"
+	"github.com/isologue/fcwx/server/internal/auth"
+	"github.com/isologue/fcwx/server/internal/middleware"
+	"github.com/isologue/fcwx/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/response"
+	"github.com/isologue/fcwx/server/internal/service"
 )
 
 type AuthHandler struct {

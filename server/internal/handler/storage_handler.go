@@ -11,9 +11,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/infinite-canvas/server/internal/middleware"
-	"github.com/infinite-canvas/server/internal/response"
-	"github.com/infinite-canvas/server/internal/service"
+	"github.com/isologue/fcwx/server/internal/middleware"
+	"github.com/isologue/fcwx/server/internal/response"
+	"github.com/isologue/fcwx/server/internal/service"
 )
 
 // 单次 Range 请求最多返回 4MB，避免视频拖动进度时把整段数据读进内存。
@@ -331,6 +331,7 @@ func decodeMetadataHeader(value string) map[string]any {
 	}
 	return parsed
 }
+
 // WebdavSync 把已有媒体文件全量同步到 WebDAV。
 func (h *StorageHandler) WebdavSync(c *gin.Context) {
 	var patch service.WebdavConfig

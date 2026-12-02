@@ -131,12 +131,12 @@ func (s *FileGenerationLogService) syncCallLog(userID string, log map[string]any
 	}
 
 	requestParams := map[string]any{
-		"fileKind":             kind,
-		"model":                modelName,
-		"channelModel":         model,
-		"prompt":               prompt,
-		"client_task_id":       logID,
-		"referenceImageCount":  log["referenceImageCount"],
+		"fileKind":            kind,
+		"model":               modelName,
+		"channelModel":        model,
+		"prompt":              prompt,
+		"client_task_id":      logID,
+		"referenceImageCount": log["referenceImageCount"],
 	}
 	var responseResult any
 	if task, ok := log["task"]; ok {
@@ -183,19 +183,19 @@ func (s *FileGenerationLogService) syncCallLog(userID string, log map[string]any
 
 	// 调用日志失败不应影响任务记录本身，因此忽略错误。
 	_ = s.aiCalls.Record(RecordAiCallInput{
-		ID:                              fileCallLogID(userID, logID),
-		UserID:                          userID,
-		Kind:                            "other",
-		Model:                           modelName,
-		Status:                          callStatus,
-		Reason:                          "文件生成 / " + label,
-		RequestParams:                   requestParams,
-		ResponseResult:                  responseResult,
-		ErrorMessage:                    errorMessage,
-		DurationSeconds:                 duration,
-		UpstreamDurationSeconds:         duration,
-		LocalProcessingDurationSeconds:  0,
-		CreatedAt:                       createdAt,
+		ID:                             fileCallLogID(userID, logID),
+		UserID:                         userID,
+		Kind:                           "other",
+		Model:                          modelName,
+		Status:                         callStatus,
+		Reason:                         "文件生成 / " + label,
+		RequestParams:                  requestParams,
+		ResponseResult:                 responseResult,
+		ErrorMessage:                   errorMessage,
+		DurationSeconds:                duration,
+		UpstreamDurationSeconds:        duration,
+		LocalProcessingDurationSeconds: 0,
+		CreatedAt:                      createdAt,
 	})
 }
 

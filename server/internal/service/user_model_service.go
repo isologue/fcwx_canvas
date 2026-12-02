@@ -10,7 +10,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 // ErrUserModelNotFound 表示用户模型不存在或已被删除。

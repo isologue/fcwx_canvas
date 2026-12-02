@@ -3,7 +3,7 @@ package middleware
 import (
 	"github.com/gin-gonic/gin"
 
-	"github.com/infinite-canvas/server/internal/auth"
+	"github.com/isologue/fcwx/server/internal/auth"
 )
 
 // OptionalSession 尝试解析登录态但不强制要求，用于 /auth/session 这类可以匿名访问的接口。

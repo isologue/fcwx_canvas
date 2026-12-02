@@ -9,7 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 var ErrProjectNotFound = errors.New("画布不存在")
@@ -24,17 +24,17 @@ func NewProjectService(db *gorm.DB) *ProjectService {
 
 // ProjectPayload 是前端保存画布时提交的完整结构，字段名沿用现有 JSON。
 type ProjectPayload struct {
-	ID              string          `json:"id"`
-	Title           string          `json:"title"`
-	CreatedAt       string          `json:"createdAt"`
-	UpdatedAt       string          `json:"updatedAt"`
-	Nodes           json.RawMessage `json:"nodes"`
-	Connections     json.RawMessage `json:"connections"`
-	ChatSessions    json.RawMessage `json:"chatSessions"`
-	ActiveChatID    *string         `json:"activeChatId"`
-	BackgroundMode  string          `json:"backgroundMode"`
-	ShowImageInfo   bool            `json:"showImageInfo"`
-	Viewport        json.RawMessage `json:"viewport"`
+	ID             string          `json:"id"`
+	Title          string          `json:"title"`
+	CreatedAt      string          `json:"createdAt"`
+	UpdatedAt      string          `json:"updatedAt"`
+	Nodes          json.RawMessage `json:"nodes"`
+	Connections    json.RawMessage `json:"connections"`
+	ChatSessions   json.RawMessage `json:"chatSessions"`
+	ActiveChatID   *string         `json:"activeChatId"`
+	BackgroundMode string          `json:"backgroundMode"`
+	ShowImageInfo  bool            `json:"showImageInfo"`
+	Viewport       json.RawMessage `json:"viewport"`
 }
 
 // ProjectSummary 是画布列表用的轻量结构，不含完整节点数据。

@@ -12,7 +12,7 @@ export function GitHubLink({ className, style }: GitHubLinkProps) {
         <a
             className={cn("inline-flex size-9 shrink-0 items-center justify-center rounded-full text-fg-muted transition hover:bg-subtle hover:text-fg dark:hover:bg-surface-hover dark:hover:text-white", className)}
             style={style}
-            href="https://github.com/basketikun/infinite-canvas"
+            href="https://github.com/isologue/infinite_canvas"
             target="_blank"
             rel="noreferrer"
             aria-label="GitHub"

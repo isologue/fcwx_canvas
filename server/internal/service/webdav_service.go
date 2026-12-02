@@ -19,14 +19,14 @@ var ErrWebdavNotConfigured = errors.New("管理员尚未启用 WebDAV 媒体存�
 
 // WebdavConfig 对应 shared_configs.webdav_json 的结构。
 type WebdavConfig struct {
-	Enabled                 bool   `json:"enabled"`
-	UploadGeneratedResources bool  `json:"uploadGeneratedResources"`
-	StorageMode             string `json:"storageMode"`
-	URL                     string `json:"url"`
-	Username                string `json:"username"`
-	Password                string `json:"password"`
-	Directory               string `json:"directory"`
-	PublicURLPrefix         string `json:"publicUrlPrefix"`
+	Enabled                  bool   `json:"enabled"`
+	UploadGeneratedResources bool   `json:"uploadGeneratedResources"`
+	StorageMode              string `json:"storageMode"`
+	URL                      string `json:"url"`
+	Username                 string `json:"username"`
+	Password                 string `json:"password"`
+	Directory                string `json:"directory"`
+	PublicURLPrefix          string `json:"publicUrlPrefix"`
 }
 
 // WebdavService 负责把用户文件推到 WebDAV 并返回可公开访问的地址。

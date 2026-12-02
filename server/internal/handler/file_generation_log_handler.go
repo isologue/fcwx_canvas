@@ -5,9 +5,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/infinite-canvas/server/internal/middleware"
-	"github.com/infinite-canvas/server/internal/response"
-	"github.com/infinite-canvas/server/internal/service"
+	"github.com/isologue/fcwx/server/internal/middleware"
+	"github.com/isologue/fcwx/server/internal/response"
+	"github.com/isologue/fcwx/server/internal/service"
 )
 
 type FileGenerationLogHandler struct {
@@ -78,6 +78,7 @@ func (h *FileGenerationLogHandler) Remove(c *gin.Context) {
 	}
 	response.OK(c, gin.H{"ok": true})
 }
+
 // StoreResources 把任务产物（主文件与素材 ZIP）转存到本站存储。
 func (h *FileGenerationLogHandler) StoreResources(c *gin.Context) {
 	session, ok := middleware.CurrentSession(c)

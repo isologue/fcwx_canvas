@@ -37,13 +37,13 @@ func (PromptResource) TableName() string { return "prompt_resources" }
 
 // 提示词可用状态：用户只看到 active 与 upstream_missing，admin_deleted 仅管理员可见。
 const (
-	PromptStatusActive     = "active"
-	PromptStatusMissing    = "upstream_missing"
-	PromptStatusAdminDel   = "admin_deleted"
-	PromptKindPrompt       = "prompt"
-	PromptKindImage        = "image"
-	PromptImageRoleCover   = "cover"
-	PromptImageRoleRef     = "reference"
+	PromptStatusActive   = "active"
+	PromptStatusMissing  = "upstream_missing"
+	PromptStatusAdminDel = "admin_deleted"
+	PromptKindPrompt     = "prompt"
+	PromptKindImage      = "image"
+	PromptImageRoleCover = "cover"
+	PromptImageRoleRef   = "reference"
 )
 
 // PromptSource 是提示词来源，存在 shared_configs 的 prompt_sources 配置里。

@@ -18,7 +18,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 const (
@@ -358,11 +358,11 @@ func (s *PromptSyncService) fetchSourceJSON(source model.PromptSource) (any, err
 
 // promptImageInput 是待写入的一张配图。
 type promptImageInput struct {
-	Role       string
-	Index      int
-	SourceURL  string
-	MimeType   string
-	Content    []byte
+	Role        string
+	Index       int
+	SourceURL   string
+	MimeType    string
+	Content     []byte
 	ContentHash string
 }
 

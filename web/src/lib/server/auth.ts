@@ -19,7 +19,7 @@ export type DbUser = SessionUser & {
 };
 
 function secret() {
-    return process.env.JWT_SECRET?.trim() || "infinite-canvas";
+    return process.env.JWT_SECRET?.trim() || "fcwx_jwt_2026_pR4nT8";
 }
 
 function adminUsername() {

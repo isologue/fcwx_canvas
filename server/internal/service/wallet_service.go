@@ -14,8 +14,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/infinite-canvas/server/internal/crypto"
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/crypto"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 var ErrRelayNotBound = errors.New("还没有绑定 MOAI 账号")

@@ -42,7 +42,7 @@ export default async function RootLayout({
                     strategy="beforeInteractive"
                     dangerouslySetInnerHTML={{
                         // 已选过主题就用存的；没选过跟随系统，系统偏好不明时回落极简白。
-                        __html: `try{var s=JSON.parse(localStorage.getItem("infinite-canvas:theme_store")||"{}");var stored=s.state&&s.state.theme;var t=stored==="light"||stored==="dark"?stored:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.classList.toggle("dark",t==="dark");document.documentElement.style.colorScheme=t}catch(e){}`,
+                        __html: `try{var s=JSON.parse(localStorage.getItem("fcwx:theme_store")||"{}");var stored=s.state&&s.state.theme;var t=stored==="light"||stored==="dark"?stored:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.classList.toggle("dark",t==="dark");document.documentElement.style.colorScheme=t}catch(e){}`,
                     }}
                 />
                 <AntdRegistry>

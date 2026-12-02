@@ -6,7 +6,7 @@ import zhCN from "@/i18n/locales/zh-CN";
 
 export type AppLocale = "zh-CN" | "en-US";
 
-const LOCALE_STORAGE_KEY = "infinite-canvas:locale";
+const LOCALE_STORAGE_KEY = "fcwx:locale";
 
 export function getStoredAppLocale(): AppLocale | null {
     if (typeof window === "undefined") return null;

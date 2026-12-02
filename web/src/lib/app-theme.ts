@@ -35,7 +35,7 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
 
     return {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-        cssVar: { key: dark ? "infinite-canvas-dark" : "infinite-canvas-light" },
+        cssVar: { key: dark ? "fcwx-dark" : "fcwx-light" },
         token: {
             colorPrimary: color.primary,
             colorInfo: color.primary,

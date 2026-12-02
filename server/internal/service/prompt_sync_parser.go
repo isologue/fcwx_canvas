@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/infinite-canvas/server/internal/model"
+	"github.com/isologue/fcwx/server/internal/model"
 )
 
 // RawPrompt 是一条解析后的提示词。可选字段用指针，

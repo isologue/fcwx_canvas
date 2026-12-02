@@ -5,8 +5,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/infinite-canvas/server/internal/auth"
-	"github.com/infinite-canvas/server/internal/response"
+	"github.com/isologue/fcwx/server/internal/auth"
+	"github.com/isologue/fcwx/server/internal/response"
 )
 
 const sessionKey = "session"
