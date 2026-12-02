@@ -43,6 +43,7 @@ const (
 	PromptKindPrompt     = "prompt"
 	PromptKindImage      = "image"
 	PromptImageRoleCover = "cover"
+	PromptImageRoleThumb = "thumb"
 	PromptImageRoleRef   = "reference"
 )
 

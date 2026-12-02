@@ -16,6 +16,7 @@ type GalleryItem = {
     title: string;
     description: string;
     imageUrl: string;
+    thumbUrl?: string;
     mediaType: "image" | "video";
     tags: string[];
 };
@@ -35,10 +36,11 @@ const prefetchedCovers = new Set<string>();
 function prefetchCovers(items: GalleryItem[]) {
     // 首页堆叠卡片首屏只会真正渲染 3 张，预加载下一批前 3 张即可，避免提前下载整批。
     for (const item of items.slice(0, 3)) {
-        if (prefetchedCovers.has(item.imageUrl)) continue;
-        prefetchedCovers.add(item.imageUrl);
+        const src = item.thumbUrl || item.imageUrl;
+        if (prefetchedCovers.has(src)) continue;
+        prefetchedCovers.add(src);
         const image = new window.Image();
-        image.src = item.imageUrl;
+        image.src = src;
     }
 }
 
@@ -87,7 +89,7 @@ export default function IndexPage() {
                 // 首页只展示有封面的提示词；图片失败的条目在提示词库用占位图，但不适合上首页。
                 const pool = prompts.items
                     .filter((item) => item.coverUrl.trim())
-                    .map((item) => ({ id: item.id, title: item.title, description: "", imageUrl: item.coverUrl, mediaType: "image" as const, tags: [] as string[] }));
+                    .map((item) => ({ id: item.id, title: item.title, description: "", imageUrl: item.coverUrl, thumbUrl: item.thumbUrl, mediaType: "image" as const, tags: [] as string[] }));
                 setPromptPool(pool);
                 setItems(selectPromptBatch(pool, settings.promptBatchHours || 0, 0));
             } catch (error) {
@@ -299,6 +301,7 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
                     if (abs > 1) return null;
                     const isActive = rel === 0;
                     const isExpanded = isActive && expandedId === item.id;
+                    const imageSrc = item.thumbUrl || item.imageUrl;
                     const width = isExpanded ? expandedWidth : baseWidth;
                     const height = isExpanded ? expandedHeight : baseHeight;
                     return (
@@ -327,13 +330,13 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
                         >
                             {isExpanded ? (
                                 <>
-                                    <img src={item.imageUrl} alt="" aria-hidden className="absolute inset-0 size-full scale-110 object-cover opacity-50 blur-2xl" />
-                                    <img src={item.imageUrl} alt={item.title} className="relative z-10 size-full object-contain" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
+                                    <img src={imageSrc} alt="" aria-hidden className="absolute inset-0 size-full scale-110 object-cover opacity-50 blur-2xl" />
+                                    <img src={imageSrc} alt={item.title} className="relative z-10 size-full object-contain" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
                                 </>
                             ) : item.mediaType === "video" ? (
                                 <ShowcaseVideo src={item.imageUrl} active={isActive} className="size-full object-cover" />
                             ) : (
-                                <img src={item.imageUrl} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
+                                <img src={imageSrc} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
                             )}
                             {!loaded[item.id] && item.mediaType !== "video" ? (
                                 <div className="absolute inset-0 z-20 bg-subtle/70">

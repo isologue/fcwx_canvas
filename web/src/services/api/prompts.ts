@@ -3,6 +3,7 @@ import type { PromptSource } from "./prompt-source-presets";
 import type { PromptSourceSchedule, PromptSourceStatus } from "./prompt-source-presets";
 
 export type Prompt = RawPrompt & {
+    thumbUrl?: string;
     sourceId: string;
     category: string;
     githubUrl: string;

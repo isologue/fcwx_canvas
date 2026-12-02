@@ -21,6 +21,7 @@ description: 当前版本已实现但仍需人工验证的变更项
   - 管理后台「作品展示」新增提示词轮换间隔，按 N 小时自动切换一批；0 表示关闭自动切换。
   - 提示词库新增「有图 / 无图」筛选，默认只看有图。
   - 首页提示词列表改用精简字段，并预加载下一批前 3 张封面。
+  - 首页和提示词网格优先使用 960px 缩略图（透明图保留 PNG，其余转 JPEG）；详情和下载仍用原图。
 - fcwx 全量命名切换与全新部署初始化：
   - Compose 项目名改为 `fcwx`，容器改为 `fcwx-postgres` / `fcwx-server` / `fcwx-app`，数据卷改为显式 `fcwx-postgres-data`。
   - 镜像改为 `fcwx:local` / `fcwx-server:local`，Docker Hub 发布名改为 `milodk/fcwx:latest` / `milodk/fcwx-server:latest`。

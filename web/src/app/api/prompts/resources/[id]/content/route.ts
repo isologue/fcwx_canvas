@@ -10,7 +10,7 @@ const GO_ORIGIN = process.env.GO_API_ORIGIN?.trim() || "http://server:8380";
 
 export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
     const { id } = await context.params;
-    const target = `${GO_ORIGIN.replace(/\/+$/, "")}/api/prompts/resources/${encodeURIComponent(id)}/content`;
+    const target = `${GO_ORIGIN.replace(/\/+$/, "")}/api/prompts/resources/${encodeURIComponent(id)}/content${request.nextUrl.search}`;
     const headers = new Headers();
     // 图片按登录态限定可见来源，会话 Cookie 必须原样转给 Go。
     const cookie = request.headers.get("cookie");

@@ -1,13 +1,21 @@
 package service
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	"image/png"
 	"strings"
 	"time"
+
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 
 	"gorm.io/gorm"
 
@@ -233,6 +241,7 @@ func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) 
 	var images []model.PromptResource
 	err := s.db.Model(&model.PromptResource{}).
 		Where("kind = ?", model.PromptKindImage).
+		Where("image_role <> ?", model.PromptImageRoleThumb).
 		Where("status <> ?", model.PromptStatusAdminDel).
 		Where("identity_key IN ?", identities).
 		Order("image_role").Order("image_index").
@@ -243,6 +252,7 @@ func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) 
 
 	type bundle struct {
 		cover string
+		thumb string
 		refs  []string
 		// 同一张图可能被来源重复列出（封面和参考图同 URL），按内容哈希去重。
 		hashes map[string]bool
@@ -264,14 +274,15 @@ func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) 
 		}
 		if image.ImageRole == model.PromptImageRoleCover {
 			if item.cover == "" {
-				item.cover = promptContentURL(image.ID)
+				item.cover = versionedPromptURL(promptContentURL(image.ID), image.ContentHash)
+				item.thumb = versionedPromptURL(promptThumbURL(image.ID), image.ContentHash)
 			}
 			continue
 		}
 		if duplicate {
 			continue
 		}
-		item.refs = append(item.refs, promptContentURL(image.ID))
+		item.refs = append(item.refs, versionedPromptURL(promptContentURL(image.ID), image.ContentHash))
 	}
 
 	for _, row := range rows {
@@ -289,6 +300,7 @@ func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) 
 		}
 		if b, ok := bundles[key{row.SourceID, row.IdentityKey}]; ok {
 			item["coverUrl"] = b.cover
+			item["thumbUrl"] = b.thumb
 			refs := b.refs
 			if refs == nil {
 				refs = []string{}
@@ -296,6 +308,7 @@ func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) 
 			item["referenceImageUrls"] = refs
 		} else {
 			item["coverUrl"] = ""
+			item["thumbUrl"] = ""
 			item["referenceImageUrls"] = []string{}
 		}
 		items = append(items, item)
@@ -303,8 +316,135 @@ func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) 
 	return items, nil
 }
 
+// Thumbnail 读取提示词封面缩略图；首次访问时生成并缓存到 prompt_resources。
+func (s *PromptService) Thumbnail(id string, sourceIDs []string) (*PromptImage, error) {
+	if sourceIDs != nil && len(sourceIDs) == 0 {
+		return nil, ErrPromptNotFound
+	}
+	tx := s.db.Model(&model.PromptResource{}).
+		Where("id = ?", id).
+		Where("kind = ?", model.PromptKindImage).
+		Where("image_role <> ?", model.PromptImageRoleThumb).
+		Where("status <> ?", model.PromptStatusAdminDel).
+		Where("content IS NOT NULL")
+	if sourceIDs != nil {
+		tx = tx.Where("source_id IN ?", sourceIDs)
+	}
+	var row model.PromptResource
+	if err := tx.First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrPromptNotFound
+		}
+		return nil, err
+	}
+
+	thumbID := promptResourceID(row.SourceID, row.IdentityKey, model.PromptKindImage, model.PromptImageRoleThumb, 0)
+	var thumb model.PromptResource
+	err := s.db.Where("id = ? AND kind = ? AND status <> ?", thumbID, model.PromptKindImage, model.PromptStatusAdminDel).
+		First(&thumb).Error
+	if err == nil && len(thumb.Content) > 0 {
+		return &PromptImage{MimeType: thumb.MimeType, Bytes: thumb.Bytes, Content: thumb.Content, ETag: thumb.ContentHash}, nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	content, mimeType, err := buildPromptThumbnail(row.Content, row.MimeType)
+	if err != nil {
+		// 无法解码时退回原图，不影响首页渲染。
+		return &PromptImage{MimeType: row.MimeType, Bytes: row.Bytes, Content: row.Content, ETag: row.ContentHash}, nil
+	}
+	digest := sha256.Sum256(content)
+	hash := hex.EncodeToString(digest[:])
+	if err := s.db.Exec(`INSERT INTO prompt_resources
+		(id, source_id, source_name, prompt_id, identity_key, kind, image_role, image_index, status, title, source_url, mime_type, bytes, content, content_hash, last_seen_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'image', 'thumb', 0, ?, ?, 'thumb', ?, ?, ?, ?, NOW(), NOW())
+		ON CONFLICT (source_id, identity_key, kind, image_role, image_index) DO UPDATE SET
+			status = EXCLUDED.status, title = EXCLUDED.title, mime_type = EXCLUDED.mime_type,
+			bytes = EXCLUDED.bytes, content = EXCLUDED.content, content_hash = EXCLUDED.content_hash,
+			last_seen_at = NOW(), updated_at = NOW()`,
+		thumbID, row.SourceID, row.SourceName, row.PromptID, row.IdentityKey,
+		model.PromptStatusActive, row.Title, mimeType, len(content), content, hash).Error; err != nil {
+		return nil, err
+	}
+	return &PromptImage{MimeType: mimeType, Bytes: int64(len(content)), Content: content, ETag: hash}, nil
+}
+
+func buildPromptThumbnail(content []byte, mimeType string) ([]byte, string, error) {
+	src, format, err := image.Decode(bytes.NewReader(content))
+	if err != nil {
+		return nil, "", err
+	}
+	bounds := src.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	const maxSide = 960
+	resized := false
+	var dst image.Image = src
+	if width > maxSide || height > maxSide {
+		scale := float64(maxSide) / float64(width)
+		if height > width {
+			scale = float64(maxSide) / float64(height)
+		}
+		targetWidth := int(float64(width) * scale)
+		targetHeight := int(float64(height) * scale)
+		if targetWidth < 1 {
+			targetWidth = 1
+		}
+		if targetHeight < 1 {
+			targetHeight = 1
+		}
+		scaled := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
+		draw.CatmullRom.Scale(scaled, scaled.Bounds(), src, bounds, draw.Over, nil)
+		dst = scaled
+		resized = true
+	}
+	if !resized && len(content) <= 200*1024 && format != "png" {
+		return content, mimeType, nil
+	}
+
+	var buf bytes.Buffer
+	outMime := "image/png"
+	if format != "png" || !imageHasAlpha(src) {
+		outMime = "image/jpeg"
+		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err != nil {
+			return nil, "", err
+		}
+	} else if err := png.Encode(&buf, dst); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), outMime, nil
+}
+
+func imageHasAlpha(src image.Image) bool {
+	bounds := src.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			_, _, _, alpha := src.At(x, y).RGBA()
+			if alpha < 0xffff {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func promptContentURL(id string) string {
 	return "/api/prompts/resources/" + id + "/content"
+}
+
+func promptThumbURL(id string) string {
+	return promptContentURL(id) + "?thumb=1"
+}
+
+func versionedPromptURL(base, hash string) string {
+	if hash == "" {
+		return base
+	}
+	separator := "?"
+	if strings.Contains(base, "?") {
+		separator = "&"
+	}
+	return base + separator + "v=" + hash
 }
 
 // SetCover 允许管理员为提示词上传自定义封面；source_url=custom 用于同步时保留该图。
@@ -325,6 +465,10 @@ func (s *PromptService) SetCover(sourceID, promptID string, content []byte, mime
 	}
 	digest := sha256.Sum256(content)
 	hash := hex.EncodeToString(digest[:])
+	if err := s.db.Exec(`DELETE FROM prompt_resources WHERE source_id = ? AND identity_key = ? AND kind = 'image' AND image_role = ?`,
+		sourceID, prompt.IdentityKey, model.PromptImageRoleThumb).Error; err != nil {
+		return "", err
+	}
 	id := promptResourceID(sourceID, prompt.IdentityKey, model.PromptKindImage, model.PromptImageRoleCover, 0)
 	if err := s.db.Exec(`INSERT INTO prompt_resources
 		(id, source_id, source_name, prompt_id, identity_key, kind, image_role, image_index, status, title, source_url, mime_type, bytes, content, content_hash, last_seen_at, updated_at)
@@ -337,7 +481,7 @@ func (s *PromptService) SetCover(sourceID, promptID string, content []byte, mime
 		model.PromptStatusActive, prompt.Title, mimeType, len(content), content, hash).Error; err != nil {
 		return "", err
 	}
-	return promptContentURL(id), nil
+	return versionedPromptURL(promptContentURL(id), hash), nil
 }
 
 // PromptImage 是图片二进制与响应头需要的信息。

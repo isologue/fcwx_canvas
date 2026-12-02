@@ -128,7 +128,7 @@ export default function PromptsPage() {
                                 onClick={() => setSelectedPrompt(item)}
                                 className="group relative aspect-[3/4] overflow-hidden rounded-xl border border-line bg-subtle text-left transition hover:-translate-y-0.5 hover:shadow-md"
                             >
-                                <PromptCover src={item.coverUrl} alt={item.title} className="size-full object-cover transition duration-300 group-hover:scale-[1.03]" />
+                                <PromptCover src={item.thumbUrl || item.coverUrl} alt={item.title} className="size-full object-cover transition duration-300 group-hover:scale-[1.03]" />
                                 <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-3 pb-2.5 pt-8 opacity-0 transition group-hover:opacity-100">
                                     <div className="line-clamp-2 text-xs font-medium leading-4 text-white">{item.title}</div>
                                 </div>

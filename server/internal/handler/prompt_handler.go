@@ -85,7 +85,12 @@ func (h *PromptHandler) Content(c *gin.Context) {
 			sourceIDs = append(sourceIDs, item.ID)
 		}
 	}
-	image, err := h.service.Image(c.Param("id"), sourceIDs)
+	image, err := func() (*service.PromptImage, error) {
+		if c.Query("thumb") == "1" {
+			return h.service.Thumbnail(c.Param("id"), sourceIDs)
+		}
+		return h.service.Image(c.Param("id"), sourceIDs)
+	}()
 	if err != nil {
 		if errors.Is(err, service.ErrPromptNotFound) {
 			c.String(404, "Not found")
