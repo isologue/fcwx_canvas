@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <defs>
+    <linearGradient id="fold3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff7043"/>
+      <stop offset="1" stop-color="#d83a1f"/>
+    </linearGradient>
+    <pattern id="lines3" width="100%" height="6" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="100%" y2="0" stroke="#e3d8c5" stroke-width="0.55"/>
+    </pattern>
+    <symbol id="mark3" viewBox="0 0 280 280">
+      <!-- folded square canvas -->
+      <path d="M64 36 H188 L244 92 V228 Q244 244 228 244 H52 Q36 244 36 228 V52 Q36 36 52 36 Z"
+            fill="none" stroke="currentColor" stroke-width="14" stroke-linejoin="round"/>
+      <path d="M188 36 V92 H244 Z" fill="url(#fold3)"/>
+      <path d="M188 36 V92 H244" fill="none" stroke="currentColor" stroke-width="14" stroke-linejoin="round"/>
+      <!-- generation node -->
+      <circle cx="140" cy="156" r="11" fill="#e0522f"/>
+      <!-- small canvas tick -->
+      <path d="M72 202 H106" fill="none" stroke="#2a6f62" stroke-width="7" stroke-linecap="round"/>
+    </symbol>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#f3ecdf"/>
+  <rect width="1600" height="1000" fill="url(#lines3)" opacity="0.7"/>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="76" fill="#181a18" font-size="22" font-weight="700" letter-spacing="9">FCWX</text>
+    <text x="90" y="104" fill="#8c8375" font-size="12" letter-spacing="4">BRAND MARK / SKETCH 03</text>
+    <text x="1510" y="76" fill="#8c8375" font-size="12" text-anchor="end" letter-spacing="2">方寸万象 · FOLDED CANVAS</text>
+    <text x="1510" y="100" fill="#b3a997" font-size="11" text-anchor="end" letter-spacing="2">CONCEPT / 2026</text>
+  </g>
+
+  <!-- primary card -->
+  <rect x="90" y="160" width="470" height="470" rx="8" fill="#faf5eb" stroke="#d8cbb7"/>
+  <g style="color:#181a18" transform="translate(177 247) scale(1.01)">
+    <use href="#mark3" width="300" height="300"/>
+  </g>
+  <text x="118" y="596" fill="#8c8375" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="12" letter-spacing="2">PRIMARY MARK</text>
+  <text x="118" y="620" fill="#b3a997" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="11" letter-spacing="1">一张画布 / 折出万象</text>
+
+  <!-- wordmark -->
+  <g font-family="'Noto Serif SC','Noto Sans SC','Microsoft YaHei',serif">
+    <text x="742" y="296" fill="#181a18" font-size="94" font-weight="900" letter-spacing="5">方寸万象</text>
+    <text x="748" y="350" fill="#181a18" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="23" font-weight="600" letter-spacing="12">FCWX</text>
+    <line x1="748" y1="378" x2="1118" y2="378" stroke="#d8cbb7" stroke-width="1"/>
+    <text x="748" y="407" fill="#8c8375" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="12" letter-spacing="3">FOLDED CANVAS · ENDLESS POSSIBILITY</text>
+  </g>
+
+  <!-- idea -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="1120" y="220" fill="#181a18" font-size="14" font-weight="700" letter-spacing="2">IDEA</text>
+    <text x="1120" y="252" fill="#8c8375" font-size="13">一张折角的画布，</text>
+    <text x="1120" y="276" fill="#8c8375" font-size="13">暗示它还可以被展开。</text>
+    <text x="1120" y="316" fill="#8c8375" font-size="13">折角用朱砂色，中心留一个生成点；</text>
+    <text x="1120" y="340" fill="#8c8375" font-size="13">一笔是边界，一笔是万象的入口。</text>
+  </g>
+
+  <!-- color chips -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="1120" y="470" fill="#8c8375" font-size="11" letter-spacing="3">PALETTE</text>
+    <rect x="1120" y="490" width="72" height="38" fill="#181a18"/>
+    <rect x="1202" y="490" width="72" height="38" fill="#e0522f"/>
+    <rect x="1284" y="490" width="72" height="38" fill="#2a6f62"/>
+    <rect x="1366" y="490" width="72" height="38" fill="#f3ecdf" stroke="#d8cbb7"/>
+  </g>
+
+  <!-- bottom variants -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="700" fill="#8c8375" font-size="12" letter-spacing="3">SECONDARY LOCKUPS</text>
+
+    <!-- horizontal -->
+    <rect x="90" y="726" width="430" height="160" rx="8" fill="#faf5eb" stroke="#d8cbb7"/>
+    <g style="color:#181a18" transform="translate(120 758) scale(0.38)">
+      <use href="#mark3" width="280" height="280"/>
+    </g>
+    <text x="248" y="800" fill="#181a18" font-family="'Noto Serif SC','Noto Sans SC','Microsoft YaHei',serif" font-size="40" font-weight="900" letter-spacing="2">方寸万象</text>
+    <text x="250" y="831" fill="#8c8375" font-size="12" letter-spacing="6">FCWX · FOLDED CANVAS</text>
+
+    <!-- dark horizontal -->
+    <rect x="545" y="726" width="430" height="160" rx="8" fill="#181a18"/>
+    <g style="color:#f3ecdf" transform="translate(575 758) scale(0.38)">
+      <use href="#mark3" width="280" height="280"/>
+    </g>
+    <text x="703" y="800" fill="#f3ecdf" font-family="'Noto Serif SC','Noto Sans SC','Microsoft YaHei',serif" font-size="40" font-weight="900" letter-spacing="2">方寸万象</text>
+    <text x="705" y="831" fill="#a59a87" font-size="12" letter-spacing="6">FCWX · FOLDED CANVAS</text>
+
+    <!-- vertical -->
+    <rect x="1000" y="726" width="250" height="160" rx="8" fill="#faf5eb" stroke="#d8cbb7"/>
+    <g style="color:#181a18" transform="translate(1018 748) scale(0.24)">
+      <use href="#mark3" width="280" height="280"/>
+    </g>
+    <text x="1098" y="784" fill="#181a18" font-family="'Noto Serif SC','Noto Sans SC','Microsoft YaHei',serif" font-size="20" font-weight="900" letter-spacing="4">方寸</text>
+    <text x="1098" y="813" fill="#181a18" font-family="'Noto Serif SC','Noto Sans SC','Microsoft YaHei',serif" font-size="20" font-weight="900" letter-spacing="4">万象</text>
+    <text x="1098" y="842" fill="#8c8375" font-size="10" letter-spacing="3">FCWX</text>
+
+    <!-- icon accent -->
+    <rect x="1275" y="726" width="250" height="160" rx="8" fill="#e0522f"/>
+    <g style="color:#fff7ec" transform="translate(1334 768) scale(0.28)">
+      <use href="#mark3" width="280" height="280"/>
+    </g>
+    <text x="1355" y="866" fill="#ffe6d7" font-size="11" text-anchor="middle" letter-spacing="2">ACCENT</text>
+  </g>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <line x1="90" y1="932" x2="1510" y2="932" stroke="#d8cbb7" stroke-width="1"/>
+    <text x="90" y="960" fill="#8c8375" font-size="11" letter-spacing="2">FANG CUN WAN XIANG</text>
+    <text x="1510" y="960" fill="#8c8375" font-size="11" text-anchor="end" letter-spacing="2">折角之间 · 万象展开</text>
+  </g>
+</svg>
