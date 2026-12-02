@@ -40,7 +40,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       # 渠道密钥/用户中转令牌加密。生产必须设置且不要更换，否则旧密文无法解密。
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?请先在 .env 设置 ENCRYPTION_KEY}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3003,http://127.0.0.1:3003}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3380,http://127.0.0.1:3380}
       PUBLIC_DIR: /app/public
     volumes:
       - ./web/public:/app/public:ro
@@ -69,7 +69,7 @@ services:
       server:
         condition: service_healthy
     ports:
-      - "3003:3000"
+      - "3380:3000"
     environment:
       DATABASE_URL: postgres://infinite_canvas:${POSTGRES_PASSWORD:-infinite_canvas}@postgres:5432/infinite_canvas?sslmode=disable
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}

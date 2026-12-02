@@ -59,7 +59,7 @@ docker compose up -d --build
 启动后访问：
 
 ```text
-http://localhost:3003
+http://localhost:3380
 ```
 
 管理员账号由 `.env` 中的 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 初始化。登录后台后：
