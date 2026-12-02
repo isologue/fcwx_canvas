@@ -5,7 +5,6 @@ import { Cloud, Download, Pencil, Plus, RefreshCw, Trash2, Upload, Wifi } from "
 import { useEffect, useRef, useState } from "react";
 
 import { ModelPicker } from "@/components/model-picker";
-import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
 import { fetchRelaySettings, saveRelaySettings, type RelaySettings } from "@/services/api/wallet";
 import { normalizeAudioSpeedValue } from "@/lib/audio-generation";
@@ -20,7 +19,7 @@ type ModelGroup = {
 };
 
 
-export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-sources" }: { showDoneButton?: boolean; initialTab?: ConfigTabKey }) {
+export function AppConfigPanel({ showDoneButton = false, initialTab = "webdav" }: { showDoneButton?: boolean; initialTab?: ConfigTabKey }) {
     const { message } = App.useApp();
     const configInputRef = useRef<HTMLInputElement>(null);
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
@@ -48,7 +47,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
     const setConfigDialogOpen = useConfigStore((state) => state.setConfigDialogOpen);
     const clearPromptContinue = useConfigStore((state) => state.clearPromptContinue);
     const webdavReady = Boolean(webdav.url.trim() && webdav.username.trim() && webdav.publicUrlPrefix.trim() && (webdav.password.trim() || webdav.passwordConfigured));
-    useEffect(() => setActiveTab((initialTab === "prompt-sources" || initialTab === "webdav" || initialTab === "relay") && !canManagePromptSources ? "webdav" : initialTab), [canManagePromptSources, initialTab]);
+    useEffect(() => setActiveTab(initialTab === "relay" && !canManagePromptSources ? "webdav" : initialTab), [canManagePromptSources, initialTab]);
     useEffect(() => {
         if (!canManagePromptSources) return;
         void fetchRelaySettings()
@@ -176,16 +175,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "prompt-so
                 activeKey={activeTab}
                 onChange={(key) => setActiveTab(key as ConfigTabKey)}
                 items={[
-                    /* 偏好设置已移到「管理 → 默认配置」，这里只保留管理员的高级项。 */
-                    ...(canManagePromptSources
-                        ? [
-                              {
-                                  key: "prompt-sources",
-                                  label: "提示词来源",
-                                  children: <ConfigPromptSources />,
-                              },
-                          ]
-                        : []),
+                    /* 偏好设置已移到「管理 → 默认配置」；提示词来源移到提示词库页面，仅管理员可见。 */
                     ...(canManagePromptSources
                         ? [{
                             key: "webdav",

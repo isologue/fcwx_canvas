@@ -10,6 +10,7 @@ description: 当前版本已实现但仍需人工验证的变更项
   - 图片下载失败的提示词内容哈希已入库，后续同步不再重复下载同一失败图片。
   - 管理员可在提示词详情上传自定义封面，后续同步保留自定义封面。
   - 来源卡片提供「失败记录」入口，可查看完整失败名单、失败类型、原因和条数。
+  - 提示词来源配置从高级设置移到提示词库页面，仅管理员可见「提示词来源」入口。
 - 修复空库初始化与生产默认凭据：
   - `schema.sql` 不再设置空的 `search_path`，空库导入后 AutoMigrate 不会报 `no schema has been selected to create in`。
   - 生产 `docker-compose.yml` 对 `JWT_SECRET`、`ADMIN_PASSWORD`、`POSTGRES_PASSWORD`、`ENCRYPTION_KEY` 全部 fail-closed，未在 `.env` 设置会直接启动失败，不再使用固定默认密码。

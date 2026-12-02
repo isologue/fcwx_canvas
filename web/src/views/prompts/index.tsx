@@ -1,10 +1,11 @@
-import { Search } from "lucide-react";
+import { Search, Settings2 } from "lucide-react";
 import { type UIEvent, useEffect, useState } from "react";
-import { App, Empty, Input, Spin, Tag } from "antd";
+import { App, Button, Empty, Input, Modal, Spin, Tag } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { usePromptList } from "@/components/prompts/use-prompt-list";
+import { ConfigPromptSources } from "@/components/layout/config-prompt-sources";
 import { PromptDetailDialog } from "./components/prompt-detail-dialog";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -21,6 +22,7 @@ export default function PromptsPage() {
     const [titleKeyword, setTitleKeyword] = useState("");
     const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [selectedCategory, setSelectedCategory] = useState(ALL_PROMPTS_OPTION);
+    const [sourceConfigOpen, setSourceConfigOpen] = useState(false);
     const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const addAsset = useAssetStore((state) => state.addAsset);
     const isAdmin = useUserStore((state) => state.user?.role === "admin");
@@ -67,14 +69,21 @@ export default function PromptsPage() {
                             <h1 className="text-[22px] font-semibold tracking-tight text-fg">{t("prompts.title")}</h1>
                             <p className="mt-1 text-[13px] text-fg-muted">{t("prompts.total", { count: totalPrompts })}</p>
                         </div>
-                        <Input
-                            className="!w-72"
-                            allowClear
-                            prefix={<Search className="size-4 text-fg-faint" />}
-                            value={titleKeyword}
-                            placeholder={t("prompts.search")}
-                            onChange={(event) => setTitleKeyword(event.target.value)}
-                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                                className="!w-72"
+                                allowClear
+                                prefix={<Search className="size-4 text-fg-faint" />}
+                                value={titleKeyword}
+                                placeholder={t("prompts.search")}
+                                onChange={(event) => setTitleKeyword(event.target.value)}
+                            />
+                            {isAdmin ? (
+                                <Button icon={<Settings2 className="size-4" />} onClick={() => setSourceConfigOpen(true)}>
+                                    提示词来源
+                                </Button>
+                            ) : null}
+                        </div>
                     </header>
 
                     <div className="space-y-2 pb-5">
@@ -123,6 +132,10 @@ export default function PromptsPage() {
             </main>
 
             <PromptDetailDialog prompt={selectedPrompt} onClose={() => setSelectedPrompt(null)} onCopy={(prompt) => copyText(prompt, t("common.promptCopied"))} onSaveAsset={savePromptAsset} onUploadCover={isAdmin ? uploadCover : undefined} />
+
+            <Modal open={sourceConfigOpen} onCancel={() => setSourceConfigOpen(false)} footer={null} width={980} title="提示词来源" destroyOnHidden>
+                <ConfigPromptSources />
+            </Modal>
         </div>
     );
 }
