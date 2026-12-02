@@ -30,6 +30,18 @@ function selectPromptBatch(pool: GalleryItem[], hours: number, offset: number) {
     return pool.slice(batch * PROMPT_BATCH_SIZE, (batch + 1) * PROMPT_BATCH_SIZE);
 }
 
+const prefetchedCovers = new Set<string>();
+
+function prefetchCovers(items: GalleryItem[]) {
+    // 首页堆叠卡片首屏只会真正渲染 3 张，预加载下一批前 3 张即可，避免提前下载整批。
+    for (const item of items.slice(0, 3)) {
+        if (prefetchedCovers.has(item.imageUrl)) continue;
+        prefetchedCovers.add(item.imageUrl);
+        const image = new window.Image();
+        image.src = item.imageUrl;
+    }
+}
+
 export default function IndexPage() {
     const { message } = App.useApp();
     const router = useRouter();
@@ -70,12 +82,12 @@ export default function IndexPage() {
                     setItems(showcase.map((item) => ({ id: item.id, title: item.title, description: item.description, imageUrl: item.imageUrl, mediaType: item.mediaType === "video" ? "video" : "image", tags: item.tags })));
                     return;
                 }
-                const prompts = await fetchPrompts({ pageSize: 120, hasImage: true });
+                const prompts = await fetchPrompts({ pageSize: 120, hasImage: true, compact: true });
                 if (cancelled) return;
                 // 首页只展示有封面的提示词；图片失败的条目在提示词库用占位图，但不适合上首页。
                 const pool = prompts.items
                     .filter((item) => item.coverUrl.trim())
-                    .map((item) => ({ id: item.id, title: item.title, description: item.prompt, imageUrl: item.coverUrl, mediaType: "image" as const, tags: item.tags }));
+                    .map((item) => ({ id: item.id, title: item.title, description: "", imageUrl: item.coverUrl, mediaType: "image" as const, tags: [] as string[] }));
                 setPromptPool(pool);
                 setItems(selectPromptBatch(pool, settings.promptBatchHours || 0, 0));
             } catch (error) {
@@ -96,6 +108,12 @@ export default function IndexPage() {
         const timer = window.setInterval(() => setItems(selectPromptBatch(promptPool, batchHours, batchOffset)), 60_000);
         return () => window.clearInterval(timer);
     }, [batchHours, batchOffset, promptPool]);
+
+    // 预加载下一批首屏会用到的图片，点击「换一批」时首张更快出图。
+    useEffect(() => {
+        if (!promptPool.length) return;
+        prefetchCovers(selectPromptBatch(promptPool, batchHours, batchOffset + 1));
+    }, [batchHours, batchOffset, items, promptPool]);
 
     const rotatePrompts = () => {
         const next = batchOffset + 1;

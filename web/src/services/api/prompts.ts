@@ -23,10 +23,11 @@ export function promptCoverSrc(url: string) {
     return (url || "").trim();
 }
 
-export async function fetchPrompts({ keyword = "", tag = [], category = ALL_PROMPTS_OPTION, hasImage, page = 1, pageSize = 20 }: { keyword?: string; tag?: string[]; category?: string; hasImage?: boolean; page?: number; pageSize?: number } = {}): Promise<PromptListResponse> {
+export async function fetchPrompts({ keyword = "", tag = [], category = ALL_PROMPTS_OPTION, hasImage, compact, page = 1, pageSize = 20 }: { keyword?: string; tag?: string[]; category?: string; hasImage?: boolean; compact?: boolean; page?: number; pageSize?: number } = {}): Promise<PromptListResponse> {
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (keyword.trim()) params.set("keyword", keyword.trim());
     if (hasImage !== undefined) params.set("hasImage", hasImage ? "1" : "0");
+    if (compact) params.set("compact", "1");
     if (category && category !== ALL_PROMPTS_OPTION && category !== "all") params.set("category", category);
     tag.filter((value) => value && value !== ALL_PROMPTS_OPTION && value !== "all").forEach((value) => params.append("tag", value));
     return api<PromptListResponse>(`/go-api/prompts?${params}`);

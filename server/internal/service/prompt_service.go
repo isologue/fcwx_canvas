@@ -82,6 +82,7 @@ type ListInput struct {
 	SourceID string
 	Category string
 	HasImage *bool
+	Compact  bool
 	Page     int
 	PageSize int
 	IsAdmin  bool
@@ -188,7 +189,7 @@ func (s *PromptService) List(input ListInput) (*ListResult, error) {
 		return nil, err
 	}
 
-	items, err := s.attachImages(rows)
+	items, err := s.attachImages(rows, input.Compact)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +216,7 @@ func (s *PromptService) List(input ListInput) (*ListResult, error) {
 //
 // 图片与提示词靠 (source_id, identity_key) 关联，一次批量查完再分组，
 // 避免每个提示词单独查一次。
-func (s *PromptService) attachImages(rows []model.PromptResource) ([]PromptListItem, error) {
+func (s *PromptService) attachImages(rows []model.PromptResource, compact bool) ([]PromptListItem, error) {
 	items := make([]PromptListItem, 0, len(rows))
 	if len(rows) == 0 {
 		return items, nil
@@ -275,15 +276,17 @@ func (s *PromptService) attachImages(rows []model.PromptResource) ([]PromptListI
 
 	for _, row := range rows {
 		item := PromptListItem{}
-		if len(row.DataJSON) > 0 {
+		if !compact && len(row.DataJSON) > 0 {
 			_ = json.Unmarshal(row.DataJSON, &item)
 		}
 		item["id"] = row.PromptID
 		item["title"] = row.Title
 		item["sourceId"] = row.SourceID
-		item["category"] = row.SourceName
-		item["githubUrl"] = row.SourceURL
 		item["status"] = row.Status
+		if !compact {
+			item["category"] = row.SourceName
+			item["githubUrl"] = row.SourceURL
+		}
 		if b, ok := bundles[key{row.SourceID, row.IdentityKey}]; ok {
 			item["coverUrl"] = b.cover
 			refs := b.refs
@@ -428,7 +431,7 @@ func (s *PromptService) ListAdmin(input AdminListInput) (*AdminListResult, error
 		return nil, err
 	}
 
-	items, err := s.attachImages(rows)
+	items, err := s.attachImages(rows, false)
 	if err != nil {
 		return nil, err
 	}

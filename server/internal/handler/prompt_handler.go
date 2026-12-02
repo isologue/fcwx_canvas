@@ -35,6 +35,7 @@ func (h *PromptHandler) List(c *gin.Context) {
 		Category: c.Query("category"),
 		Page:     atoiDefault(c.Query("page"), 1),
 		PageSize: atoiDefault(c.Query("pageSize"), 20),
+		Compact:  c.Query("compact") == "1",
 		IsAdmin:  session.Role == "admin",
 	}
 	if raw := c.Query("hasImage"); raw == "1" || raw == "0" {
