@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { fetchPrompts } from "@/services/api/prompts";
 import { fetchShowcase } from "@/services/api/showcase";
 import { cn } from "@/lib/utils";
+import { useSiteLogo } from "@/components/layout/site-logo-provider";
 
 type GalleryItem = {
     id: string;
@@ -21,6 +22,7 @@ type GalleryItem = {
 export default function IndexPage() {
     const { message } = App.useApp();
     const router = useRouter();
+    const { logoUrl } = useSiteLogo();
     const [items, setItems] = useState<GalleryItem[]>([]);
     const [previewOpen, setPreviewOpen] = useState(false);
     const [previewIndex, setPreviewIndex] = useState(0);
@@ -68,8 +70,9 @@ export default function IndexPage() {
                     {/* 左侧：品牌 + 入口 */}
                     <div>
                         <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.32em] text-fg-faint">
+                            <img src={logoUrl || "/app-icon.svg"} alt="方寸万象" className="size-9 shrink-0 rounded-[10px] object-contain" />
                             <span>FANGCUN</span>
-                            <span className="h-px w-10 bg-line-strong" />
+                            <span className="h-px w-8 bg-line-strong" />
                             <span>AI STUDIO</span>
                         </div>
                         <h1 className="mt-6 text-5xl font-semibold leading-[1.05] tracking-tight text-fg sm:text-6xl">
