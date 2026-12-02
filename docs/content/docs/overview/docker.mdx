@@ -68,7 +68,12 @@ docker compose -f docker-compose.yml build
 docker compose -f docker-compose.yml push
 ```
 
-也可以把这两个变量写进 `.env`，部署端 `docker compose pull && docker compose up -d`。
+也可以把这两个变量写进 `.env`。部署端只更新应用镜像时，明确指定服务名，避免把 Postgres 也一起拉取：
+
+```bash
+docker compose -f docker-compose.yml pull app server
+docker compose -f docker-compose.yml up -d app server
+```
 
 如果从旧版「单 app 镜像」升级，需要同时新增 `server` 容器和 Postgres；只更新 app 镜像会因缺少 Go 服务端而不可用。
 
