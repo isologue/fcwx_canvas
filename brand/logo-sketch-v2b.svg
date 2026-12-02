@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <defs>
+    <linearGradient id="loop2b" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f6bff"/>
+      <stop offset="0.5" stop-color="#00b8ff"/>
+      <stop offset="1" stop-color="#25dfc5"/>
+    </linearGradient>
+    <linearGradient id="appBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111820"/>
+      <stop offset="1" stop-color="#18242a"/>
+    </linearGradient>
+    <pattern id="dots2b" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.05" fill="#c5d3d0"/>
+    </pattern>
+    <symbol id="mark2b" viewBox="0 0 300 300">
+      <!-- open canvas: two diagonal corners -->
+      <path d="M108 38 H58 Q36 38 36 60 V112"
+            fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/>
+      <path d="M192 262 H242 Q264 262 264 240 V188"
+            fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round"/>
+      <!-- continuous generation loop -->
+      <path d="M86 150 C86 108 140 108 150 150 C160 192 214 192 214 150 C214 108 160 108 150 150 C140 192 86 192 86 150 Z"
+            fill="none" stroke="url(#loop2b)" stroke-width="19" stroke-linecap="round"/>
+      <!-- seed node -->
+      <circle cx="150" cy="150" r="10.5" fill="#ff6a3d"/>
+    </symbol>
+    <symbol id="appIcon2b" viewBox="0 0 512 512">
+      <rect width="512" height="512" rx="112" fill="url(#appBg)"/>
+      <g style="color:#eef6f4" transform="translate(106 106) scale(1)">
+        <use href="#mark2b" width="300" height="300"/>
+      </g>
+    </symbol>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#edf2f1"/>
+  <rect width="1600" height="1000" fill="url(#dots2b)" opacity="0.55"/>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="76" fill="#111820" font-size="22" font-weight="700" letter-spacing="9">FCWX</text>
+    <text x="90" y="104" fill="#7d8c88" font-size="12" letter-spacing="4">BRAND MARK / SKETCH 02B</text>
+    <text x="1510" y="76" fill="#7d8c88" font-size="12" text-anchor="end" letter-spacing="2">方寸万象 · OPEN CANVAS</text>
+    <text x="1510" y="100" fill="#a8b5b1" font-size="11" text-anchor="end" letter-spacing="2">REFINED / 2026</text>
+  </g>
+
+  <!-- primary card -->
+  <rect x="90" y="160" width="470" height="470" rx="40" fill="url(#appBg)"/>
+  <g style="color:#f0f7f5" transform="translate(175 245) scale(1.03)">
+    <use href="#mark2b" width="300" height="300"/>
+  </g>
+  <text x="118" y="594" fill="#8fa09b" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="12" letter-spacing="2">PRIMARY MARK</text>
+  <text x="118" y="618" fill="#5f746f" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="11" letter-spacing="1">开放边框 / 连续回路 / 生成节点</text>
+
+  <!-- logo lockup -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <g style="color:#111820" transform="translate(650 228) scale(0.26)">
+      <use href="#mark2b" width="300" height="300"/>
+    </g>
+    <text x="742" y="298" fill="#111820" font-size="92" font-weight="800" letter-spacing="2">方寸万象</text>
+    <text x="748" y="350" fill="#111820" font-size="24" font-weight="600" letter-spacing="12">FCWX</text>
+    <line x1="748" y1="378" x2="1118" y2="378" stroke="#c3d1cd" stroke-width="1"/>
+    <text x="748" y="407" fill="#7d8c88" font-size="12" letter-spacing="3">OPEN CANVAS · INFINITE POSSIBILITY</text>
+  </g>
+
+  <!-- idea + palette -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="1120" y="220" fill="#111820" font-size="14" font-weight="700" letter-spacing="2">IDEA</text>
+    <text x="1120" y="252" fill="#7d8c88" font-size="13">边框只留两个角，</text>
+    <text x="1120" y="276" fill="#7d8c88" font-size="13">画布就没有被框死。</text>
+    <text x="1120" y="316" fill="#7d8c88" font-size="13">中间是一条不断回来的线，</text>
+    <text x="1120" y="340" fill="#7d8c88" font-size="13">橙点是每次生成的起点。</text>
+    <text x="1120" y="470" fill="#7d8c88" font-size="11" letter-spacing="3">PALETTE</text>
+    <rect x="1120" y="490" width="74" height="36" fill="#111820"/>
+    <rect x="1204" y="490" width="74" height="36" fill="#4f6bff"/>
+    <rect x="1288" y="490" width="74" height="36" fill="#25dfc5"/>
+    <rect x="1372" y="490" width="74" height="36" fill="#ff6a3d"/>
+  </g>
+
+  <!-- variants -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="700" fill="#7d8c88" font-size="12" letter-spacing="3">LOCKUPS / APP ICON</text>
+
+    <rect x="90" y="726" width="430" height="160" rx="26" fill="#fbfdfc" stroke="#c3d1cd"/>
+    <g style="color:#111820" transform="translate(120 758) scale(0.38)">
+      <use href="#mark2b" width="300" height="300"/>
+    </g>
+    <text x="248" y="800" fill="#111820" font-size="40" font-weight="800" letter-spacing="2">方寸万象</text>
+    <text x="250" y="831" fill="#7d8c88" font-size="12" letter-spacing="6">FCWX · OPEN CANVAS</text>
+
+    <rect x="545" y="726" width="430" height="160" rx="26" fill="#111820"/>
+    <g style="color:#f0f7f5" transform="translate(575 758) scale(0.38)">
+      <use href="#mark2b" width="300" height="300"/>
+    </g>
+    <text x="703" y="800" fill="#f0f7f5" font-size="40" font-weight="800" letter-spacing="2">方寸万象</text>
+    <text x="705" y="831" fill="#829490" font-size="12" letter-spacing="6">FCWX · OPEN CANVAS</text>
+
+    <g transform="translate(1000 726)">
+      <rect width="250" height="160" rx="26" fill="#fbfdfc" stroke="#c3d1cd"/>
+      <g transform="translate(63 14) scale(0.24)">
+        <use href="#appIcon2b" width="512" height="512"/>
+      </g>
+      <text x="125" y="150" fill="#7d8c88" font-size="11" text-anchor="middle" letter-spacing="2">APP ICON</text>
+    </g>
+
+    <g transform="translate(1275 726)">
+      <rect width="250" height="160" rx="26" fill="#fbfdfc" stroke="#c3d1cd"/>
+      <g style="color:#111820" transform="translate(32 42) scale(0.075)">
+        <use href="#mark2b" width="300" height="300"/>
+      </g>
+      <g style="color:#111820" transform="translate(78 32) scale(0.10)">
+        <use href="#mark2b" width="300" height="300"/>
+      </g>
+      <g style="color:#111820" transform="translate(132 20) scale(0.14)">
+        <use href="#mark2b" width="300" height="300"/>
+      </g>
+      <text x="125" y="142" fill="#7d8c88" font-size="11" text-anchor="middle" letter-spacing="2">ICON SCALE 16 / 24 / 32</text>
+    </g>
+  </g>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <line x1="90" y1="932" x2="1510" y2="932" stroke="#c3d1cd" stroke-width="1"/>
+    <text x="90" y="960" fill="#7d8c88" font-size="11" letter-spacing="2">FANG CUN WAN XIANG</text>
+    <text x="1510" y="960" fill="#7d8c88" font-size="11" text-anchor="end" letter-spacing="2">方寸之间 · 万象生长</text>
+  </g>
+</svg>
