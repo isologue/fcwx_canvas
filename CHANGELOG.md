@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [修复] 空库 search_path 污染，以及生产默认管理员/JWT/数据库密码。
+
 + [优化] Web 本地存储/配置 key 改为 fcwx，全新项目不迁移旧浏览器数据。
 
 + [优化] 空库初始化改用 fcwx 当前完整 schema.sql，不再引用旧版基线。

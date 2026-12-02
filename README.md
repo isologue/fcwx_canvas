@@ -52,7 +52,7 @@
 git clone https://github.com/isologue/infinite_canvas.git fcwx
 cd fcwx
 cp .env.example .env
-# 编辑 .env：至少设置 ADMIN_PASSWORD、JWT_SECRET、ENCRYPTION_KEY
+# 编辑 .env：生产必须设置 ADMIN_PASSWORD、JWT_SECRET、ENCRYPTION_KEY、POSTGRES_PASSWORD
 docker compose up -d --build
 ```
 

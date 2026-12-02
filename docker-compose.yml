@@ -9,7 +9,7 @@ services:
     environment:
       POSTGRES_DB: fcwx
       POSTGRES_USER: fcwx
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fcwx_db_2026_vK7mQ9}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先在 .env 设置 POSTGRES_PASSWORD}
     volumes:
       - fcwx-postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -35,11 +35,11 @@ services:
         condition: service_healthy
     environment:
       PORT: "8380"
-      DATABASE_URL: postgres://fcwx:${POSTGRES_PASSWORD:-fcwx_db_2026_vK7mQ9}@postgres:5432/fcwx?sslmode=disable
-      JWT_SECRET: ${JWT_SECRET:-fcwx_jwt_2026_pR4nT8}
+      DATABASE_URL: postgres://fcwx:${POSTGRES_PASSWORD:?请先在 .env 设置 POSTGRES_PASSWORD}@postgres:5432/fcwx?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?请先在 .env 设置 JWT_SECRET}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请先在 .env 设置 ADMIN_PASSWORD}
       # 渠道密钥/用户中转令牌加密。生产必须设置且不要更换，否则旧密文无法解密。
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?请先在 .env 设置 ENCRYPTION_KEY}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3380,http://127.0.0.1:3380}
@@ -73,10 +73,10 @@ services:
     ports:
       - "3380:3000"
     environment:
-      DATABASE_URL: postgres://fcwx:${POSTGRES_PASSWORD:-fcwx_db_2026_vK7mQ9}@postgres:5432/fcwx?sslmode=disable
+      DATABASE_URL: postgres://fcwx:${POSTGRES_PASSWORD:?请先在 .env 设置 POSTGRES_PASSWORD}@postgres:5432/fcwx?sslmode=disable
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
-      JWT_SECRET: ${JWT_SECRET:-fcwx_jwt_2026_pR4nT8}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请先在 .env 设置 ADMIN_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?请先在 .env 设置 JWT_SECRET}
       JWT_EXPIRE_HOURS: ${JWT_EXPIRE_HOURS:-168}
       # Next 把 /go-api/* 与 /api/ai-proxy 转发到 Go 服务端。
       GO_API_ORIGIN: ${GO_API_ORIGIN:-http://server:8380}
