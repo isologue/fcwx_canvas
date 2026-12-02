@@ -17,7 +17,7 @@ import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { useModelProtocol } from "@/hooks/use-model-protocol";
-import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, finalizeImageLog, normalizeImageLogItem } from "@/lib/image-generation-log";
+import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, finalizeImageLog, normalizeImageLogItem, PAGE_SWITCH_PAUSE_NOTICE } from "@/lib/image-generation-log";
 import type { ItemRequestMeta } from "@/types/image-generation";
 import { buildEditableFileImages } from "@/lib/editable-file-references";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
@@ -207,6 +207,7 @@ export default function QuickCreatePage() {
     const effectiveConfig = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    const configLoaded = useConfigStore((state) => state.configLoaded);
     const openConfigDialog = useSharedConfigGate();
     const addAsset = useAssetStore((state) => state.addAsset);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -909,7 +910,7 @@ export default function QuickCreatePage() {
                 }
                 // 切到别的页面导致中断：上游任务还在，保留 task，回来自动续轮询。
                 const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
-                if (current?.task) patchItem(logId, itemId, { status: "waiting", error: "页面已切换，返回后自动继续" });
+                if (current?.task) patchItem(logId, itemId, { status: "waiting", error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE });
                 else patchItem(logId, itemId, { status: "failed", error: "生成已中断，请重试" });
                 persistLog(logId);
                 return false;
@@ -1003,7 +1004,7 @@ export default function QuickCreatePage() {
     const resumedImageItemsRef = useRef(new Set<string>());
     useEffect(() => {
         const log = logsRef.current.find((entry) => entry.id === activeLogId);
-        if (!log) return;
+        if (!log || !configLoaded) return;
         for (const item of log.items) {
             if (!item.task || !canPollImageItem(item)) continue;
             const key = `${log.id}:${item.id}`;
@@ -1011,7 +1012,7 @@ export default function QuickCreatePage() {
             resumedImageItemsRef.current.add(key);
             void refreshImageItem(log.id, item.id);
         }
-    }, [activeLogId, logs]);
+    }, [activeLogId, configLoaded, logs]);
 
     /** 失败重试：用当前模型和参数重跑这一条。 */
     const retryImageItem = async (logId: string, itemId: string) => {

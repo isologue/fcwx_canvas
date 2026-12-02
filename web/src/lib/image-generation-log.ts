@@ -23,15 +23,21 @@ export function compactImageLogTraces(log: GenerationLog): GenerationLog {
     };
 }
 
+export const PAGE_SWITCH_PAUSE_NOTICE = "页面已切换，返回后自动继续";
+
 export function canPollImageItem(item: ImageGenerationLogItem) {
-    return Boolean(item.task && ["waiting", "creating"].includes(item.status) && !item.image && !item.error);
+    return Boolean(item.task && ["waiting", "creating"].includes(item.status) && !item.image && (!item.error || item.error === PAGE_SWITCH_PAUSE_NOTICE));
 }
 
 export function normalizeImageLogItem(item: ImageGenerationLogItem): ImageGenerationLogItem {
     if (item.image) return { ...item, status: "success", task: undefined, progress: 100, error: undefined };
     if (item.status === "failed") return { ...item, task: undefined };
     if (item.status === "success") return { ...item, status: "failed", task: undefined, error: "图片任务已完成，但图片结果未保存，请重新生成" };
-    if (item.error) return { ...item, status: "failed", task: undefined };
+    if (item.error) {
+        // 兼容旧记录：切页暂停曾经写进 error，保留任务用于续轮询。
+        if (item.error === PAGE_SWITCH_PAUSE_NOTICE && item.task) return { ...item, status: "waiting", error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE };
+        return { ...item, status: "failed", task: undefined };
+    }
     if (!canPollImageItem(item)) return { ...item, status: "failed", task: undefined, error: "生成已中断，未保存可恢复的任务或图片，请重新生成" };
     return item;
 }

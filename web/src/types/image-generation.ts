@@ -53,6 +53,8 @@ export type ImageGenerationLogItem = {
     renderDurationMs?: number;
     image?: GeneratedImage;
     error?: string;
+    /** 非错误的暂停提示，例如切页后等待恢复。 */
+    notice?: string;
     /** 转存失败原因：只进调用日志，不打扰用户。 */
     importError?: string;
     requestParams?: unknown;

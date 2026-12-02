@@ -79,7 +79,7 @@ function ImagePendingCard({ item }: { item?: ImageGenerationLogItem }) {
     const renderMs = item?.status === "rendering" && item.resultReceivedAt ? Math.max(item.renderDurationMs || 0, now - item.resultReceivedAt) : 0;
     const waitingOnly = item?.status === "rendering" ? Math.max(0, waitingMs - renderMs) : waitingMs;
     const progress = typeof item?.progress === "number" && item.progress > 0 ? item.progress : undefined;
-    const label = item?.status === "creating" ? "正在创建任务" : item?.status === "rendering" ? "正在保存并渲染图片" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
+    const label = item?.notice || item?.status === "creating" ? "正在创建任务" : item?.status === "rendering" ? "正在保存并渲染图片" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
     return (
         <DotMatrixLoader label={label} detail={`等待结果 ${formatElapsed(waitingOnly)}${item?.status === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
