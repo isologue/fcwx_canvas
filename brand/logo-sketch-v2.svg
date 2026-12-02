@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <defs>
+    <linearGradient id="ribbon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5867ff"/>
+      <stop offset="0.55" stop-color="#25a8ff"/>
+      <stop offset="1" stop-color="#13d0c4"/>
+    </linearGradient>
+    <linearGradient id="ribbonSoft" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b96ff"/>
+      <stop offset="1" stop-color="#58e6d8"/>
+    </linearGradient>
+    <pattern id="dots2" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#c8d4d1"/>
+    </pattern>
+    <symbol id="mark2" viewBox="0 0 300 300">
+      <!-- open frame: top-left + bottom-right brackets -->
+      <path d="M112 42 H60 Q38 42 38 64 V116" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
+      <path d="M188 258 H240 Q262 258 262 236 V184" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>
+      <!-- continuous ribbon: infinity / loop -->
+      <path d="M84 150 C84 108 138 108 150 150 C162 192 216 192 216 150 C216 108 162 108 150 150 C138 192 84 192 84 150 Z"
+            fill="none" stroke="url(#ribbon)" stroke-width="17" stroke-linecap="round"/>
+      <circle cx="150" cy="150" r="10.5" fill="#ff6a3d"/>
+    </symbol>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#eef2f1"/>
+  <rect width="1600" height="1000" fill="url(#dots2)" opacity="0.65"/>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="76" fill="#12161a" font-size="22" font-weight="700" letter-spacing="9">FCWX</text>
+    <text x="90" y="104" fill="#7b8a86" font-size="12" letter-spacing="4">BRAND MARK / SKETCH 02</text>
+    <text x="1510" y="76" fill="#7b8a86" font-size="12" text-anchor="end" letter-spacing="2">方寸万象 · OPEN CANVAS</text>
+    <text x="1510" y="100" fill="#a5b2ae" font-size="11" text-anchor="end" letter-spacing="2">CONCEPT / 2026</text>
+  </g>
+
+  <!-- primary dark card -->
+  <rect x="90" y="160" width="470" height="470" rx="34" fill="#101418"/>
+  <g style="color:#eef2f1" transform="translate(177 247) scale(1.01)">
+    <use href="#mark2" width="300" height="300"/>
+  </g>
+  <text x="118" y="596" fill="#8a9a96" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="12" letter-spacing="2">PRIMARY MARK</text>
+  <text x="118" y="620" fill="#5d6f6b" font-family="'Noto Sans SC','Microsoft YaHei',sans-serif" font-size="11" letter-spacing="1">开放边框 / 无限回路</text>
+
+  <!-- wordmark -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <g style="color:#12161a" transform="translate(650 230) scale(0.26)">
+      <use href="#mark2" width="300" height="300"/>
+    </g>
+    <text x="742" y="298" fill="#12161a" font-size="92" font-weight="800" letter-spacing="3">方寸万象</text>
+    <text x="748" y="350" fill="#12161a" font-size="24" font-weight="600" letter-spacing="12">FCWX</text>
+    <line x1="748" y1="378" x2="1118" y2="378" stroke="#c6d2cf" stroke-width="1"/>
+    <text x="748" y="407" fill="#7b8a86" font-size="12" letter-spacing="3">OPEN CANVAS · INFINITE POSSIBILITY</text>
+  </g>
+
+  <!-- idea -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="1120" y="220" fill="#12161a" font-size="14" font-weight="700" letter-spacing="2">IDEA</text>
+    <text x="1120" y="252" fill="#7b8a86" font-size="13">不封口的方框，</text>
+    <text x="1120" y="276" fill="#7b8a86" font-size="13">意味着画布没有边界。</text>
+    <text x="1120" y="316" fill="#7b8a86" font-size="13">中间的循环像一条不断回来的线，</text>
+    <text x="1120" y="340" fill="#7b8a86" font-size="13">橙点是每一次生成的起点。</text>
+  </g>
+
+  <!-- secondary -->
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <text x="90" y="700" fill="#7b8a86" font-size="12" letter-spacing="3">SECONDARY LOCKUPS</text>
+
+    <!-- light horizontal -->
+    <rect x="90" y="726" width="430" height="160" rx="24" fill="#fbfdfc" stroke="#c6d2cf"/>
+    <g style="color:#12161a" transform="translate(120 758) scale(0.38)">
+      <use href="#mark2" width="300" height="300"/>
+    </g>
+    <text x="248" y="800" fill="#12161a" font-size="40" font-weight="800" letter-spacing="2">方寸万象</text>
+    <text x="250" y="831" fill="#7b8a86" font-size="12" letter-spacing="6">FCWX · OPEN CANVAS</text>
+
+    <!-- dark horizontal -->
+    <rect x="545" y="726" width="430" height="160" rx="24" fill="#12161a"/>
+    <g style="color:#f3f7f6" transform="translate(575 758) scale(0.38)">
+      <use href="#mark2" width="300" height="300"/>
+    </g>
+    <text x="703" y="800" fill="#f3f7f6" font-size="40" font-weight="800" letter-spacing="2">方寸万象</text>
+    <text x="705" y="831" fill="#83938f" font-size="12" letter-spacing="6">FCWX · OPEN CANVAS</text>
+
+    <!-- icon variants -->
+    <rect x="1000" y="726" width="250" height="160" rx="24" fill="#fbfdfc" stroke="#c6d2cf"/>
+    <g style="color:#12161a" transform="translate(1059 768) scale(0.28)">
+      <use href="#mark2" width="300" height="300"/>
+    </g>
+    <text x="1080" y="866" fill="#7b8a86" font-size="11" text-anchor="middle" letter-spacing="2">MONO</text>
+
+    <rect x="1275" y="726" width="250" height="160" rx="24" fill="#101418"/>
+    <g style="color:#f3f7f6" transform="translate(1334 768) scale(0.28)">
+      <use href="#mark2" width="300" height="300"/>
+    </g>
+    <text x="1355" y="866" fill="#83938f" font-size="11" text-anchor="middle" letter-spacing="2">DARK</text>
+  </g>
+
+  <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+    <line x1="90" y1="932" x2="1510" y2="932" stroke="#c6d2cf" stroke-width="1"/>
+    <text x="90" y="960" fill="#7b8a86" font-size="11" letter-spacing="2">FANG CUN WAN XIANG</text>
+    <text x="1510" y="960" fill="#7b8a86" font-size="11" text-anchor="end" letter-spacing="2">方寸之间 · 万象生长</text>
+  </g>
+</svg>
