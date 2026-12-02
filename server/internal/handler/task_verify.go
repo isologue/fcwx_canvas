@@ -320,7 +320,7 @@ func (h *ProxyHandler) taskContentProbe(credentialID, target string) mediaProbe 
 	if definitelyNotMedia(data, result.Header.Get("Content-Type")) {
 		return mediaUnavailable
 	}
-	if responseLooksTruncated(result.Status, result.Header.Get("Content-Range"), result.Header.Get("Content-Length"), int64(len(data))) {
+	if responseLooksTruncated(result.Status, result.Header.Get("Content-Range"), result.Header.Get("Content-Length"), int64(len(data)), 1<<20) {
 		return mediaInconclusive
 	}
 	return mediaUnavailable
@@ -737,7 +737,7 @@ func probeURLWithIP(target *url.URL, ip net.IP, port, kind string, headers http.
 	if definitelyNotMedia(data, response.Header.Get("Content-Type")) {
 		return mediaUnavailable
 	}
-	if responseLooksTruncated(response.StatusCode, response.Header.Get("Content-Range"), response.Header.Get("Content-Length"), int64(len(data))) {
+	if responseLooksTruncated(response.StatusCode, response.Header.Get("Content-Range"), response.Header.Get("Content-Length"), int64(len(data)), limit) {
 		return mediaInconclusive
 	}
 	return mediaUnavailable
@@ -760,19 +760,21 @@ func definitelyNotMedia(data []byte, contentType string) bool {
 	}
 	return false
 }
-func responseLooksTruncated(status int, contentRange, contentLength string, read int64) bool {
+func responseLooksTruncated(status int, contentRange, contentLength string, read, limit int64) bool {
 	if status == http.StatusPartialContent {
 		if slash := strings.LastIndex(contentRange, "/"); slash >= 0 {
 			if total, err := strconv.ParseInt(strings.TrimSpace(contentRange[slash+1:]), 10, 64); err == nil {
 				return total > read
 			}
 		}
+		// 206 但没有总长度：至少说明响应是分片的。
 		return true
 	}
 	if total, err := strconv.ParseInt(strings.TrimSpace(contentLength), 10, 64); err == nil {
 		return total > read
 	}
-	return false
+	// 没有长度头，且已经读满 LimitReader：无法证明响应完整，不能据此判源失效。
+	return limit > 0 && read >= limit
 }
 func resolvePublicIPs(host string) ([]net.IP, error) {
 	if ip := net.ParseIP(host); ip != nil {

@@ -165,13 +165,13 @@ func TestGeminiResultURLTrust(t *testing.T) {
 }
 
 func TestResponseLooksTruncated(t *testing.T) {
-	if !responseLooksTruncated(206, "bytes 0-15/100", "", 16) {
+	if !responseLooksTruncated(206, "bytes 0-15/100", "", 16, 32) {
 		t.Fatal("partial content not recognized as truncated")
 	}
-	if !responseLooksTruncated(200, "", "100", 16) {
+	if !responseLooksTruncated(200, "", "100", 16, 32) {
 		t.Fatal("content-length mismatch not recognized as truncated")
 	}
-	if responseLooksTruncated(200, "", "16", 16) {
+	if responseLooksTruncated(200, "", "16", 16, 32) {
 		t.Fatal("complete response marked truncated")
 	}
 }
@@ -185,5 +185,16 @@ func TestDefinitelyNotMedia(t *testing.T) {
 	}
 	if definitelyNotMedia([]byte("\x89PNG\r\n\x1a\n"), "image/png") {
 		t.Fatal("PNG magic should not be classified as non-media")
+	}
+}
+
+func TestResponseTruncatedAtLimitWithoutLength(t *testing.T) {
+	// 200、无 Content-Length、刚好读满上限：不能证明完整，必须按“无法判断”处理。
+	if !responseLooksTruncated(200, "", "", 1024, 1024) {
+		t.Fatal("limit-reaching response must be treated as inconclusive")
+	}
+	// 有 Content-Length 且刚好等于读取量，说明完整。
+	if responseLooksTruncated(200, "", "1024", 1024, 1024) {
+		t.Fatal("complete length-delimited response marked truncated")
 	}
 }
