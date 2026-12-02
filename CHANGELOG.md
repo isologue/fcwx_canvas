@@ -3,6 +3,8 @@
 ## Unreleased
 
 
++ [修复] `.env.example` 敏感字段留空，防止占位密码被生产 Compose 接受。
+
 + [修复] 空库 search_path 污染，以及生产默认管理员/JWT/数据库密码。
 
 + [优化] Web 本地存储/配置 key 改为 fcwx，全新项目不迁移旧浏览器数据。
