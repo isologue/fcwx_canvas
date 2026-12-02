@@ -53,19 +53,22 @@ func (s *PromptService) Sources() ([]SourceBrief, error) {
 }
 
 // allSources 读 shared_configs 里 prompt_sources 配置的全部来源。
-// 表里没有这条配置时返回空列表，由调用方决定兜底行为。
+// 表里没有这条配置时使用内置来源；旧版本同步状态写回可能把来源清空，也按内置来源兜底。
 func (s *PromptService) allSources() ([]model.PromptSource, error) {
 	var raw string
 	err := s.db.Raw(`SELECT config_json::text FROM shared_configs WHERE config_key = 'prompt_sources' LIMIT 1`).Scan(&raw).Error
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(raw) == "" {
-		return nil, nil
+	if strings.TrimSpace(raw) == "" || raw == "null" {
+		return defaultPromptSources(), nil
 	}
 	var settings model.PromptSourceSettings
 	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
 		return nil, fmt.Errorf("解析提示词来源配置失败: %w", err)
+	}
+	if len(settings.Sources) == 0 && len(settings.Statuses) > 0 {
+		return defaultPromptSources(), nil
 	}
 	return settings.Sources, nil
 }

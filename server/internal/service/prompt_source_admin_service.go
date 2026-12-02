@@ -85,13 +85,21 @@ func readPromptSourceSettings(tx *gorm.DB) (*model.PromptSourceSettings, error) 
 	if err := json.Unmarshal([]byte(raw), settings); err != nil {
 		return nil, fmt.Errorf("解析提示词来源配置失败: %w", err)
 	}
+	normalizePromptSourceSettings(settings)
+	return settings, nil
+}
+
+// normalizePromptSourceSettings 补齐字段，并修复旧版本同步状态写回时把来源列表清空的问题。
+func normalizePromptSourceSettings(settings *model.PromptSourceSettings) {
 	if settings.Sources == nil {
 		settings.Sources = []model.PromptSource{}
 	}
 	if settings.Statuses == nil {
 		settings.Statuses = map[string]model.PromptSourceStatus{}
 	}
-	return settings, nil
+	if len(settings.Sources) == 0 && len(settings.Statuses) > 0 {
+		settings.Sources = defaultPromptSources()
+	}
 }
 
 // writePromptSourceSettings 写回整份配置。
@@ -227,17 +235,13 @@ func (s *PromptSourceAdminService) mutate(mutator func(settings *model.PromptSou
 			return err
 		}
 		settings := &model.PromptSourceSettings{Sources: []model.PromptSource{}, Statuses: map[string]model.PromptSourceStatus{}}
-		if strings.TrimSpace(raw) != "" && raw != "null" {
-			if err := json.Unmarshal([]byte(raw), settings); err != nil {
-				return err
-			}
+		if strings.TrimSpace(raw) == "" || raw == "null" {
+			// 与 readPromptSourceSettings 保持一致：空库先带出默认来源，避免同步状态写回时把来源清空。
+			settings.Sources = defaultPromptSources()
+		} else if err := json.Unmarshal([]byte(raw), settings); err != nil {
+			return err
 		}
-		if settings.Sources == nil {
-			settings.Sources = []model.PromptSource{}
-		}
-		if settings.Statuses == nil {
-			settings.Statuses = map[string]model.PromptSourceStatus{}
-		}
+		normalizePromptSourceSettings(settings)
 		if err := mutator(settings); err != nil {
 			return err
 		}
