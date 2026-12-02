@@ -10,7 +10,7 @@ description: 当前版本已实现但仍需人工验证的变更项
   - 数据库名/用户改为 `fcwx`，数据库密码、JWT、ENCRYPTION_KEY 换成 fcwx 相关独立值；运行日志/会话 cookie 也改为 `fcwx_session`。
   - 新增全新空库初始化：Go 服务端启动时若没有 `app_users`，先导入旧版基线表结构，再执行 AutoMigrate；首次启动按 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 自动创建管理员。
   - 本地全新卷已验证：26 张表创建成功、admin 登录成功、3380/8380 健康。
-  - 旧的 `infinite-canvas_infinite-canvas-postgres-data` 保留作为备份；新 `fcwx` 栈从空库开始，需要重新配置渠道/用户模型并充值测试点数。
+  - 旧的 `infinite-canvas_infinite-canvas-postgres-data` 数据卷已按确认删除；新 `fcwx` 栈从空库开始，需要重新配置渠道/用户模型并充值测试点数。
 - 默认前端端口从 3003 改为 3380：
   - `docker-compose.local.yml` / `docker-compose.yml` 的 app 端口映射改为 `3380:3000`，CORS 默认值同步改为 `3380`。
   - `.env.example`、README、快速开始和 Docker 文档同步更新；本机访问改为 `http://127.0.0.1:3380`，旧 3003 已关闭。
