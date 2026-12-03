@@ -77,6 +77,18 @@ func (s *ProxyService) CredentialKey(credentialID string) (string, error) {
 	return plain, err
 }
 
+// CredentialAPIFormat 返回某把密钥配置的协议，供计费参数识别使用。
+func (s *ProxyService) CredentialAPIFormat(credentialID string) (string, error) {
+	if credentialID == "" {
+		return "", ErrCredentialNotFound
+	}
+	_, credential, _, err := s.channels.ResolveKey(credentialID)
+	if err != nil {
+		return "", err
+	}
+	return credential.APIFormat, nil
+}
+
 // Do 执行转发：解析渠道密钥、校验地址、注入鉴权头后请求上游。
 func (s *ProxyService) Do(req ProxyRequest) (*ProxyResponse, error) {
 	target, err := url.Parse(strings.TrimSpace(req.TargetURL))

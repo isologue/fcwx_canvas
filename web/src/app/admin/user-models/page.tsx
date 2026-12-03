@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Select, Switch, Table, Tag } from "antd";
+import { App, Button, InputNumber, Modal, Select, Switch, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { GripVertical, Download, Plus, Trash2, Upload } from "lucide-react";
 
@@ -29,6 +29,8 @@ type UserModel = {
     capabilities: string[];
     creditCost: number;
     billingMode: "per_call" | "per_second";
+    priceTiers: Record<string, number>;
+    defaultQuality: string;
     sortOrder: number;
     enabled: boolean;
     candidates: Candidate[];
@@ -65,6 +67,9 @@ export default function AdminUserModelsPage() {
     const [batchTarget, setBatchTarget] = useState<Group | null>(null);
     const [batchSaving, setBatchSaving] = useState(false);
     const [draggingId, setDraggingId] = useState("");
+    const [pricingTarget, setPricingTarget] = useState<UserModel | null>(null);
+    const [pricingDraft, setPricingDraft] = useState<Record<string, number | null>>({});
+    const [pricingDefault, setPricingDefault] = useState("");
     const groupsRef = useRef(groups);
     groupsRef.current = groups;
 
@@ -115,6 +120,38 @@ export default function AdminUserModelsPage() {
     });
 
     const channelModelNames = useMemo(() => new Map(channelModels.map((item) => [item.id, item])), [channelModels]);
+
+    const QUALITY_TIERS = ["480p", "720p", "768p", "1080p", "2K", "4K"];
+    const IMAGE_RESOLUTIONS = ["1K", "2K", "4K"];
+    const IMAGE_QUALITIES = [
+        { value: "low", label: "低" },
+        { value: "medium", label: "中" },
+        { value: "high", label: "高" },
+        { value: "xhigh", label: "极高" },
+        { value: "max", label: "最高" },
+    ];
+    const supportsImagePrice = (model: UserModel) => model.capabilities?.includes("image");
+    const supportsVideoPrice = (model: UserModel) => model.capabilities?.includes("video");
+    const openPricing = (model: UserModel) => {
+        setPricingTarget(model);
+        const draft: Record<string, number | null> = {};
+        if (supportsVideoPrice(model)) {
+            QUALITY_TIERS.forEach((quality) => { draft[quality] = model.priceTiers?.[quality] ?? null; });
+        }
+        if (supportsImagePrice(model)) {
+            IMAGE_RESOLUTIONS.forEach((resolution) => IMAGE_QUALITIES.forEach(({ value }) => { draft[`${resolution}|${value}`] = model.priceTiers?.[`${resolution}|${value}`] ?? null; }));
+        }
+        setPricingDraft(draft);
+        setPricingDefault(model.defaultQuality || "");
+    };
+    const savePricing = () => {
+        if (!pricingTarget) return;
+        const group = groups.find((item) => item.id === pricingTarget.groupId);
+        const tiers = Object.fromEntries(Object.entries(pricingDraft).filter(([, value]) => typeof value === "number" && Number.isFinite(value)).map(([quality, value]) => [quality, Math.max(0, value as number)]));
+        const defaultQuality = supportsVideoPrice(pricingTarget) && pricingDefault && tiers[pricingDefault] !== undefined ? pricingDefault : "";
+        if (group) updateGroupModel(group, pricingTarget, { priceTiers: tiers, defaultQuality });
+        setPricingTarget(null);
+    };
 
     const post = async (url: string, body: unknown) => {
         const payload = (await fetch(url, {
@@ -190,6 +227,8 @@ export default function AdminUserModelsPage() {
             billingMode: next.billingMode,
             sortOrder: next.sortOrder,
             enabled: next.enabled,
+            priceTiers: next.priceTiers,
+            defaultQuality: next.defaultQuality,
         }).catch(async (error) => {
             message.error(error instanceof Error ? error.message : "保存失败");
             await load({ silent: true });
@@ -208,6 +247,8 @@ export default function AdminUserModelsPage() {
                 name,
                 capabilities: model.capabilities,
                 creditCost: model.creditCost,
+                priceTiers: model.priceTiers || {},
+                defaultQuality: model.defaultQuality || "",
                 sortOrder: model.sortOrder,
                 enabled: model.enabled,
             });
@@ -324,6 +365,8 @@ export default function AdminUserModelsPage() {
                 capabilities: model.capabilities,
                 creditCost: model.creditCost,
                 billingMode: model.billingMode,
+                priceTiers: model.priceTiers || {},
+                defaultQuality: model.defaultQuality || "",
                 sortOrder,
                 enabled: model.enabled,
             });
@@ -423,6 +466,20 @@ export default function AdminUserModelsPage() {
                         ]}
                         onChange={(next) => group && updateGroupModel(group, row, { billingMode: next as UserModel["billingMode"] })}
                     />
+                );
+            },
+        },
+        {
+            title: "清晰度价格",
+            key: "priceTiers",
+            width: 110,
+            render: (_, row) => {
+                if (!supportsImagePrice(row) && !supportsVideoPrice(row)) return <span className="text-xs text-fg-faint">—</span>;
+                const count = Object.keys(row.priceTiers || {}).length;
+                return (
+                    <Button size="small" type="link" className="px-1" onClick={() => openPricing(row)}>
+                        {count ? `${count} 档` : "配置"}
+                    </Button>
                 );
             },
         },
@@ -562,6 +619,91 @@ export default function AdminUserModelsPage() {
                     onClose={() => setBatchTarget(null)}
                     onConfirm={(items, creditCost) => void saveBatchModels(items, creditCost)}
                 />
+                <Modal
+                    open={Boolean(pricingTarget)}
+                    title={`清晰度价格 · ${pricingTarget?.name || ""}`}
+                    width={pricingTarget && supportsImagePrice(pricingTarget) ? 680 : 420}
+                    okText="保存"
+                    cancelText="取消"
+                    onCancel={() => setPricingTarget(null)}
+                    onOk={savePricing}
+                >
+                    <div className="flex flex-col gap-5">
+                        <p className="text-sm text-fg-muted">
+                            基础价 {pricingTarget?.creditCost ?? 0} 点/{pricingTarget?.billingMode === "per_second" ? "秒" : "次"}；填写的档位会覆盖基础价，留空则使用基础价。
+                        </p>
+                        {pricingTarget && supportsVideoPrice(pricingTarget) ? (
+                            <div className="flex flex-col gap-2">
+                                <div className="text-sm font-medium text-fg">视频清晰度（按秒/按次）</div>
+                                <div className="grid grid-cols-2 gap-3">
+                                    {QUALITY_TIERS.map((quality) => (
+                                        <label key={quality} className="flex items-center justify-between gap-2 text-sm">
+                                            <span className="text-fg-muted">{quality}</span>
+                                            <InputNumber
+                                                size="small"
+                                                min={0}
+                                                step={0.01}
+                                                precision={2}
+                                                className="w-32"
+                                                placeholder="继承基础价"
+                                                value={pricingDraft[quality] ?? null}
+                                                onChange={(value) => setPricingDraft((prev) => ({ ...prev, [quality]: value }))}
+                                            />
+                                        </label>
+                                    ))}
+                                </div>
+                                <label className="flex items-center justify-between gap-3 text-sm">
+                                    <span className="text-fg-muted">默认视频清晰度（识别不到时使用）</span>
+                                    <Select
+                                        size="small"
+                                        className="w-36"
+                                        allowClear
+                                        placeholder="使用基础价"
+                                        value={pricingDefault || undefined}
+                                        options={QUALITY_TIERS.filter((quality) => typeof pricingDraft[quality] === "number").map((quality) => ({ value: quality, label: quality }))}
+                                        onChange={(value) => setPricingDefault(value || "")}
+                                    />
+                                </label>
+                            </div>
+                        ) : null}
+                        {pricingTarget && supportsImagePrice(pricingTarget) ? (
+                            <div className="flex flex-col gap-2">
+                                <div className="text-sm font-medium text-fg">图片清晰度 × 质量</div>
+                                <div className="overflow-x-auto">
+                                    <div className="grid min-w-[520px] grid-cols-[64px_repeat(5,minmax(72px,1fr))] gap-2 text-sm">
+                                        <div />
+                                        {IMAGE_QUALITIES.map((quality) => (
+                                            <div key={quality.value} className="text-center text-fg-muted">
+                                                {quality.label}
+                                            </div>
+                                        ))}
+                                        {IMAGE_RESOLUTIONS.map((resolution) => (
+                                            <div key={resolution} className="contents">
+                                                <div className="flex items-center text-fg-muted">{resolution}</div>
+                                                {IMAGE_QUALITIES.map((quality) => {
+                                                    const key = `${resolution}|${quality.value}`;
+                                                    return (
+                                                        <InputNumber
+                                                            key={key}
+                                                            size="small"
+                                                            min={0}
+                                                            step={0.01}
+                                                            precision={2}
+                                                            className="w-full"
+                                                            placeholder="继承"
+                                                            value={pricingDraft[key] ?? null}
+                                                            onChange={(value) => setPricingDraft((prev) => ({ ...prev, [key]: value }))}
+                                                        />
+                                                    );
+                                                })}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        ) : null}
+                    </div>
+                </Modal>
                 <CandidateModal
                     open={Boolean(candidateTarget)}
                     userModelName={candidateTarget?.name || ""}

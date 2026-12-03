@@ -237,6 +237,7 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 点数运营：给用户增减点数、查看某个用户的流水
 		admin.POST("/credits/adjust", adminCreditHandler.Adjust)
+		admin.GET("/credits/transactions", adminCreditHandler.AllHistory)
 		admin.GET("/credits/:userId/transactions", adminCreditHandler.History)
 
 		// 提示词库管理：查看全部来源、标记删除

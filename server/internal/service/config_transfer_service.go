@@ -326,12 +326,14 @@ type ExportUserModelGroup struct {
 }
 
 type ExportUserModel struct {
-	Name        string            `json:"name"`
-	CreditCost  float64           `json:"creditCost"`
-	BillingMode string            `json:"billingMode"`
-	SortOrder   int               `json:"sortOrder"`
-	Enabled     bool              `json:"enabled"`
-	Candidates  []ExportCandidate `json:"candidates"`
+	Name           string             `json:"name"`
+	CreditCost     float64            `json:"creditCost"`
+	BillingMode    string             `json:"billingMode"`
+	PriceTiers     map[string]float64 `json:"priceTiers"`
+	DefaultQuality string             `json:"defaultQuality"`
+	SortOrder      int                `json:"sortOrder"`
+	Enabled        bool               `json:"enabled"`
+	Candidates     []ExportCandidate  `json:"candidates"`
 }
 
 type ExportCandidate struct {
@@ -360,12 +362,14 @@ type UserModelGroupImport struct {
 }
 
 type UserModelImport struct {
-	Name        string                `json:"name"`
-	CreditCost  float64               `json:"creditCost"`
-	BillingMode string                `json:"billingMode"`
-	SortOrder   int                   `json:"sortOrder"`
-	Enabled     *bool                 `json:"enabled"`
-	Candidates  []UserCandidateImport `json:"candidates"`
+	Name           string                `json:"name"`
+	CreditCost     float64               `json:"creditCost"`
+	BillingMode    string                `json:"billingMode"`
+	PriceTiers     map[string]float64    `json:"priceTiers"`
+	DefaultQuality string                `json:"defaultQuality"`
+	SortOrder      int                   `json:"sortOrder"`
+	Enabled        *bool                 `json:"enabled"`
+	Candidates     []UserCandidateImport `json:"candidates"`
 }
 
 type UserCandidateImport struct {
@@ -412,6 +416,7 @@ func (s *ConfigTransferService) ExportUserModels() (UserModelsExport, error) {
 	for _, row := range models {
 		modelsByGroup[row.GroupID] = append(modelsByGroup[row.GroupID], ExportUserModel{
 			Name: row.Name, CreditCost: CentsToCredits(row.CreditCost), BillingMode: row.BillingMode,
+			PriceTiers: PriceTiersToCredits(row.PriceTiers), DefaultQuality: row.DefaultQuality,
 			SortOrder: row.SortOrder, Enabled: row.Enabled, Candidates: candidatesByModel[row.ID],
 		})
 	}
@@ -478,11 +483,29 @@ func (s *ConfigTransferService) ImportUserModels(input UserModelsImport) (UserMo
 				if err != nil {
 					return err
 				}
+				priceTiers, err := PriceTiersToCents(modelItem.PriceTiers)
+				if err != nil {
+					return err
+				}
+				defaultQuality, err := NormalizeDefaultQuality(modelItem.DefaultQuality)
+				if err != nil {
+					return err
+				}
+				if defaultQuality != "" {
+					if _, ok := priceTiers[defaultQuality]; !ok {
+						return fmt.Errorf("模型「%s」的默认清晰度必须配置对应价格", modelName)
+					}
+				}
+				priceTiersJSON, err := json.Marshal(priceTiers)
+				if err != nil {
+					return err
+				}
 				var existing model.UserModel
 				modelFound := tx.Where("group_id = ? AND name = ?", group.ID, modelName).First(&existing).Error == nil
 				if modelFound {
 					if err := tx.Model(&model.UserModel{}).Where("id = ?", existing.ID).Updates(map[string]any{
 						"credit_cost": creditCost, "billing_mode": billingMode,
+						"price_tiers": string(priceTiersJSON), "default_quality": defaultQuality,
 						"sort_order": modelItem.SortOrder, "enabled": modelEnabled, "updated_at": time.Now(),
 					}).Error; err != nil {
 						return err
@@ -490,9 +513,9 @@ func (s *ConfigTransferService) ImportUserModels(input UserModelsImport) (UserMo
 				} else {
 					now := time.Now()
 					if err := tx.Exec(`INSERT INTO user_models
-						(id, group_id, name, capabilities, credit_cost, billing_mode, sort_order, enabled, created_at, updated_at)
-						VALUES (?, ?, ?, '[]'::jsonb, ?, ?, ?, ?, ?, ?)`,
-						newID(), group.ID, modelName, creditCost, billingMode, modelItem.SortOrder, modelEnabled, now, now).Error; err != nil {
+						(id, group_id, name, capabilities, credit_cost, billing_mode, price_tiers, default_quality, sort_order, enabled, created_at, updated_at)
+						VALUES (?, ?, ?, '[]'::jsonb, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)`,
+						newID(), group.ID, modelName, creditCost, billingMode, string(priceTiersJSON), defaultQuality, modelItem.SortOrder, modelEnabled, now, now).Error; err != nil {
 						return err
 					}
 					if err := tx.Where("group_id = ? AND name = ?", group.ID, modelName).First(&existing).Error; err != nil {

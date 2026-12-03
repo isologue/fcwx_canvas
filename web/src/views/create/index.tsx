@@ -36,11 +36,11 @@ import { uploadMediaFile } from "@/services/file-storage";
 import { buildVideoConfig } from "@/lib/video-config";
 import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { modelOptionName, selectableModelsByCapability, setActiveUserModelId, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { consumePendingGenerationCharges, settleGenerationCharge } from "@/services/ai-request-guard";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
-import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelsByCapability } from "@/stores/use-user-model-store";
+import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelImageUnitPrice, userModelUnitPrice, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem, LogMediaResult } from "@/types/image-generation";
@@ -295,6 +295,23 @@ export default function QuickCreatePage() {
     const count = Math.max(1, Math.min(500, Number(effectiveConfig.count) || 1));
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
+    // MiniMax 渠道才有工作流参数；模型 ID 形如 `channelId::modelName`，据此找所属渠道。
+    const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
+    /*
+     * 协议来自用户模型的候选渠道（用户模型本身没有协议信息）。
+     * MiniMax 才有 768p/2K/4K 和工作流参数；OpenAI / SD 只有 480p/720p/1080p。
+     */
+    // 图片链路同样按模型解析协议：Midjourney 走自己的参数与同步请求。
+    const imageProtocol = useModelProtocol(effectiveConfig.imageModel || model);
+    const isMidjourneyImage = imageProtocol.apiFormat === "midjourney";
+    const isGeminiImage = imageProtocol.apiFormat === "gemini";
+    const videoProtocol = useModelProtocol(videoModel);
+    const isMiniMaxVideo = videoProtocol.apiFormat === "minimax";
+    const videoSupportsWorkflow = videoProtocol.supportsWorkflowId;
+    const videoQualityOptions = isMiniMaxVideo ? VIDEO_QUALITY_OPTIONS_MINIMAX : VIDEO_QUALITY_OPTIONS_STANDARD;
+    const videoQualityDefault = isMiniMaxVideo ? "768" : "720";
+    const videoQualityValue = videoQualityOptions.some((option) => option.value === effectiveConfig.vquality) ? effectiveConfig.vquality || videoQualityDefault : videoQualityDefault;
+
     // 当前模式选中的用户模型 + 预估消耗点数（按次×数量 / 按秒×时长）。
     const activeUserModel = useMemo(() => {
         if (mode === "video") return findUserModel(userModelGroups, effectiveConfig.videoModel || effectiveConfig.model);
@@ -304,8 +321,14 @@ export default function QuickCreatePage() {
     }, [mode, userModelGroups, effectiveConfig.videoModel, effectiveConfig.fileModel, effectiveConfig.model, model]);
     const videoSecondsValue = Math.max(1, Math.round(Number(effectiveConfig.videoSeconds) || 1));
     const estimatedCost = useMemo(
-        () => estimateUserModelCost(activeUserModel, { count: mode === "image" ? count : 1, seconds: mode === "video" ? videoSecondsValue : undefined }),
-        [activeUserModel, mode, count, videoSecondsValue],
+        () =>
+            estimateUserModelCost(activeUserModel, {
+                count: mode === "image" ? count : 1,
+                seconds: mode === "video" ? videoSecondsValue : undefined,
+                quality: mode === "image" ? (isGeminiImage ? undefined : effectiveConfig.quality) : mode === "video" ? videoQualityValue : undefined,
+                resolution: mode === "image" ? effectiveConfig.resolution : undefined,
+            }),
+        [activeUserModel, mode, count, videoSecondsValue, videoQualityValue, effectiveConfig.quality, effectiveConfig.resolution, isGeminiImage],
     );
     // 模型是否可用于生成：用户模型查用户模型列表（有候选会在生成时解析），渠道模型走原检查。
     const modelReady = useCallback(
@@ -324,25 +347,11 @@ export default function QuickCreatePage() {
     };
     const estimatedCostDetail = useMemo(() => {
         if (!activeUserModel || estimatedCost <= 0) return "";
-        if (activeUserModel.billingMode === "per_second") return `${activeUserModel.creditCost} 点/秒 × ${videoSecondsValue}s`;
+        const unitPrice = mode === "image" ? userModelImageUnitPrice(activeUserModel, effectiveConfig.resolution, isGeminiImage ? undefined : effectiveConfig.quality) : userModelUnitPrice(activeUserModel, mode === "video" ? videoQualityValue : undefined);
+        if (activeUserModel.billingMode === "per_second") return `${unitPrice} 点/秒 × ${videoSecondsValue}s`;
         const units = mode === "image" ? count : 1;
-        return `${activeUserModel.creditCost} 点/次 × ${units}`;
-    }, [activeUserModel, estimatedCost, mode, count, videoSecondsValue]);
-    // MiniMax 渠道才有工作流参数；模型 ID 形如 `channelId::modelName`，据此找所属渠道。
-    const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
-    /*
-     * 协议来自用户模型的候选渠道（用户模型本身没有协议信息）。
-     * MiniMax 才有 768p/2K/4K 和工作流参数；OpenAI / SD 只有 480p/720p/1080p。
-     */
-    // 图片链路同样按模型解析协议：Midjourney 走自己的参数与同步请求。
-    const imageProtocol = useModelProtocol(effectiveConfig.imageModel || model);
-    const isMidjourneyImage = imageProtocol.apiFormat === "midjourney";
-    const videoProtocol = useModelProtocol(videoModel);
-    const isMiniMaxVideo = videoProtocol.apiFormat === "minimax";
-    const videoSupportsWorkflow = videoProtocol.supportsWorkflowId;
-    const videoQualityOptions = isMiniMaxVideo ? VIDEO_QUALITY_OPTIONS_MINIMAX : VIDEO_QUALITY_OPTIONS_STANDARD;
-    const videoQualityDefault = isMiniMaxVideo ? "768" : "720";
-    const videoQualityValue = videoQualityOptions.some((option) => option.value === effectiveConfig.vquality) ? effectiveConfig.vquality || videoQualityDefault : videoQualityDefault;
+        return `${unitPrice} 点/次 × ${units}`;
+    }, [activeUserModel, estimatedCost, mode, count, videoSecondsValue, videoQualityValue, effectiveConfig.resolution, effectiveConfig.quality, isGeminiImage]);
 
     const setLogState = useCallback((next: GenerationLog[]) => {
         logsRef.current = next;
@@ -1066,8 +1075,9 @@ export default function QuickCreatePage() {
             return;
         }
         // 用户模型要先把候选渠道解析出来，直接拿 um: 去请求会报「渠道不可用」。
+        const retryUserModelId = isUserModelValue(target) ? userModelIdOf(target) : "";
         const attempts = isUserModelValue(target)
-            ? (await resolveUserModelCandidates(userModelIdOf(target))).map((candidate) => candidate.modelId)
+            ? (await resolveUserModelCandidates(retryUserModelId)).map((candidate) => candidate.modelId)
             : [target];
         if (!attempts.length) {
             message.error("这个模型暂时没有可用渠道，请联系管理员");
@@ -1075,7 +1085,7 @@ export default function QuickCreatePage() {
         }
         lastSlotNonRetryableRef.current = false;
         for (const attemptModel of attempts) {
-            const ok = await runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model: attemptModel, count: "1" }, log.references || [], new AbortController().signal);
+            const ok = await runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model: attemptModel, count: "1", userModelId: retryUserModelId }, log.references || [], new AbortController().signal);
             if (ok) return;
             if (lastSlotNonRetryableRef.current) break;
         }
@@ -1110,10 +1120,10 @@ export default function QuickCreatePage() {
         // 用户模型：先解析出可用的渠道模型列表（按重试顺序），再逐个尝试。
         const usingUserModel = isUserModelValue(model);
         const userModel = usingUserModel ? findUserModel(userModelGroups, model) : undefined;
+        const userModelId = usingUserModel ? userModelIdOf(model) : "";
         let candidates: Array<{ channelId: string; modelId: string; modelName: string }> = [];
         if (usingUserModel) {
-            setActiveUserModelId(userModelIdOf(model));
-            candidates = await resolveUserModelCandidates(userModelIdOf(model));
+            candidates = await resolveUserModelCandidates(userModelId);
             if (!candidates.length) {
                 message.error("这个模型暂时没有可用渠道，请联系管理员");
                 return;
@@ -1131,8 +1141,8 @@ export default function QuickCreatePage() {
         explicitStopRef.current = false;
         const controller = new AbortController();
         abortRef.current = controller;
-        const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1" };
-        const requestMeta: ItemRequestMeta = { model: userModel?.name || model, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
+        const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1", userModelId };
+        const requestMeta: ItemRequestMeta = { model: userModel?.name || model, userModelId, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
         const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const, requestMeta }));
         /*
          * 同一次会话里多次生成要累加，不能把上一次的结果冲掉。
@@ -1191,7 +1201,6 @@ export default function QuickCreatePage() {
                 message.error(lastReason ? `失败：${lastReason}` : "生成失败，请稍后重试");
             }
         } finally {
-            setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
             const settled = logsRef.current.find((entry) => entry.id === log.id);
@@ -1280,7 +1289,8 @@ export default function QuickCreatePage() {
         }
         const usingUserModel = isUserModelValue(imageModel);
         const userModel = usingUserModel ? findUserModel(userModelGroups, imageModel) : undefined;
-        const candidates = usingUserModel ? await resolveUserModelCandidates(userModelIdOf(imageModel)) : [];
+        const imageUserModelId = usingUserModel ? userModelIdOf(imageModel) : "";
+        const candidates = usingUserModel ? await resolveUserModelCandidates(imageUserModelId) : [];
         if (usingUserModel && !candidates.length) {
             message.error("这个模型暂时没有可用渠道，请联系管理员");
             return;
@@ -1295,7 +1305,7 @@ export default function QuickCreatePage() {
             { id: source.id || nanoid(), name: "source.png", type: "image/png", dataUrl: source.dataUrl, storageKey: source.storageKey },
         ];
         const mask: ReferenceImage = { id: nanoid(), name: "mask.png", type: "image/png", dataUrl: payload.maskDataUrl };
-        const requestMeta: ItemRequestMeta = { model: userModel?.name || imageModel, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
+        const requestMeta: ItemRequestMeta = { model: userModel?.name || imageModel, userModelId: imageUserModelId, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
         const itemId = nanoid();
         patchLog(logId, (log) => ({
             ...log,
@@ -1315,7 +1325,7 @@ export default function QuickCreatePage() {
                 if (attemptModel !== attemptModels[0]) patchItem(logId, itemId, { status: "creating", error: undefined, task: undefined, progress: 0 });
                 // 预留 prompt 方便记录展示。
                 patchItem(logId, itemId, { requestMeta });
-                const ok = await runSlot(logId, itemId, text, { ...effectiveConfig, model: attemptModel, imageModel: attemptModel, count: "1" }, refs, controller.signal, mask);
+                const ok = await runSlot(logId, itemId, text, { ...effectiveConfig, model: attemptModel, imageModel: attemptModel, count: "1", userModelId: imageUserModelId }, refs, controller.signal, mask);
                 if (ok) {
                     succeeded = true;
                     break;
@@ -1326,7 +1336,6 @@ export default function QuickCreatePage() {
             console.error("[mask-edit]", error);
             message.error(error instanceof Error ? error.message : "局部修改失败");
         } finally {
-            setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
             persistLog(logId);
@@ -1348,21 +1357,21 @@ export default function QuickCreatePage() {
         }
         const controller = new AbortController();
         abortRef.current = controller;
-        const videoSnapshot = { ...effectiveConfig, vquality: videoQualityValue, supportsWorkflowId: effectiveConfig.supportsWorkflowId || videoProtocol.supportsWorkflowId };
+        const videoUserModelId = isUserModelValue(videoModel) ? userModelIdOf(videoModel) : "";
+        const videoSnapshot = { ...effectiveConfig, vquality: videoQualityValue, userModelId: videoUserModelId, supportsWorkflowId: effectiveConfig.supportsWorkflowId || videoProtocol.supportsWorkflowId };
         ensureMediaLog(text, effectiveConfig.videoModel || effectiveConfig.model);
         const videoId = retryId || nanoid();
         itemAbortsRef.current.set(`media:${videoId}`, controller);
         activeMediaPolls.add(`video:${videoId}`);
         const patchVideo = (patch: Partial<QuickVideoResult>) => patchVideoById(videoId, patch);
         if (retryId) patchVideo({ status: "pending", error: undefined, url: undefined, task: undefined, progress: 0 });
-        else setMediaItems("videos", [...videosRef.current, { id: videoId, status: "pending", taskCreatedAt: Date.now(), meta: { model: videoModel, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
+        else setMediaItems("videos", [...videosRef.current, { id: videoId, status: "pending", taskCreatedAt: Date.now(), meta: { model: videoModel, userModelId: videoUserModelId, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
         setRunning(true);
         const startedAt = Date.now();
         let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
         try {
             // 用户模型：创建任务阶段按候选顺序重试；一旦建成功就沿用该渠道跑完。
-            setActiveUserModelId(isUserModelValue(videoModel) ? userModelIdOf(videoModel) : "");
-            const videoCandidates = isUserModelValue(videoModel) ? await resolveUserModelCandidates(userModelIdOf(videoModel)) : [];
+            const videoCandidates = isUserModelValue(videoModel) ? await resolveUserModelCandidates(videoUserModelId) : [];
             const videoModels = videoCandidates.length ? videoCandidates.map((item) => item.modelId) : [videoModel];
             let taskConfig = buildVideoConfig({ ...videoSnapshot, model: videoModels[0] }, videoModels[0]);
             let lastVideoError = "";
@@ -1434,7 +1443,6 @@ export default function QuickCreatePage() {
         } finally {
             activeMediaPolls.delete(`video:${videoId}`);
             itemAbortsRef.current.delete(`media:${videoId}`);
-            setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
         }
@@ -1462,23 +1470,23 @@ export default function QuickCreatePage() {
         abortRef.current = controller;
         const fileImages = await buildEditableFileImages(references, effectiveConfig.referenceImageRequestFormat);
         let usedFileModel = effectiveConfig.fileModel || effectiveConfig.model;
+        const fileUserModelId = isUserModelValue(fileModel) ? userModelIdOf(fileModel) : "";
         const fileId = retryId || nanoid();
         itemAbortsRef.current.set(`media:${fileId}`, controller);
         activeMediaPolls.add(`file:${fileId}`);
         const patchFile = (patch: Partial<QuickFileResult>) => patchFileById(fileId, patch);
         if (retryId) patchFile({ status: "pending", error: undefined, url: undefined, task: undefined, zipUrl: undefined });
-        else setMediaItems("files", [...filesRef.current, { id: fileId, status: "pending", taskCreatedAt: Date.now(), meta: { model: fileModel, kind: fileKind } }]);
+        else setMediaItems("files", [...filesRef.current, { id: fileId, status: "pending", taskCreatedAt: Date.now(), meta: { model: fileModel, userModelId: fileUserModelId, kind: fileKind } }]);
         setRunning(true);
         try {
-            setActiveUserModelId(isUserModelValue(fileModel) ? userModelIdOf(fileModel) : "");
-            const fileCandidates = isUserModelValue(fileModel) ? await resolveUserModelCandidates(userModelIdOf(fileModel)) : [];
+            const fileCandidates = isUserModelValue(fileModel) ? await resolveUserModelCandidates(fileUserModelId) : [];
             const fileModels = fileCandidates.length ? fileCandidates.map((item) => item.modelId) : [fileModel];
             let task: Awaited<ReturnType<typeof createEditableFileTask>> | null = null;
             let lastFileError = "";
             for (const [attemptIndex, attemptModel] of fileModels.entries()) {
                 try {
                     usedFileModel = attemptModel;
-                    task = await createEditableFileTask({ ...effectiveConfig, model: attemptModel }, attemptModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: fileImages });
+                    task = await createEditableFileTask({ ...effectiveConfig, model: attemptModel, userModelId: fileUserModelId }, attemptModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: fileImages });
                     break;
                 } catch (attemptError) {
                     lastFileError = attemptError instanceof Error ? attemptError.message : "文件任务创建失败";
@@ -1491,7 +1499,7 @@ export default function QuickCreatePage() {
             while (current.status === "queued" || current.status === "running") {
                 await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
                 patchFile({ task: current, progress: current.elapsed_seconds });
-                current = await pollEditableFileTask(effectiveConfig, fileModel, current);
+                current = await pollEditableFileTask({ ...effectiveConfig, userModelId: fileUserModelId }, fileModel, current);
             }
             if (current.status === "error") throw new Error(current.error?.message || "文件生成失败");
             const url = current.result?.primary_url;
@@ -1517,7 +1525,6 @@ export default function QuickCreatePage() {
         } finally {
             activeMediaPolls.delete(`file:${fileId}`);
             itemAbortsRef.current.delete(`media:${fileId}`);
-            setActiveUserModelId("");
             setRunning(false);
         }
     };
@@ -1539,6 +1546,7 @@ export default function QuickCreatePage() {
         abortRef.current = controller;
         ensureMediaLog(text, audioModel);
         const audioId = retryId || nanoid();
+        const audioUserModelId = isUserModelValue(audioModel) ? userModelIdOf(audioModel) : "";
         itemAbortsRef.current.set(`media:${audioId}`, controller);
         const patchAudio = (patch: Partial<LogMediaResult>) => patchAudioById(audioId, patch);
         if (retryId) patchAudio({ status: "pending", error: undefined, url: undefined });
@@ -1551,20 +1559,19 @@ export default function QuickCreatePage() {
                     id: audioId,
                     status: "pending",
                     taskCreatedAt: Date.now(),
-                    meta: { model: findUserModel(userModelGroups, audioModel)?.name || audioModel, quality: audioVoiceLabel(effectiveConfig.audioVoice), kind: format },
+                    meta: { model: findUserModel(userModelGroups, audioModel)?.name || audioModel, userModelId: audioUserModelId, quality: audioVoiceLabel(effectiveConfig.audioVoice), kind: format },
                 },
             ]);
         }
         setRunning(true);
-        setActiveUserModelId(isUserModelValue(audioModel) ? userModelIdOf(audioModel) : "");
         try {
-            const resolved = isUserModelValue(audioModel) ? (await resolveUserModelCandidates(userModelIdOf(audioModel))).map((item) => item.modelId) : [];
+            const resolved = isUserModelValue(audioModel) ? (await resolveUserModelCandidates(audioUserModelId)).map((item) => item.modelId) : [];
             const attempts = resolved.length ? resolved : [audioModel];
             let lastError = "";
             for (const attemptModel of attempts) {
                 if (controller.signal.aborted) break;
                 try {
-                    const outcome = await requestAudioGenerationWithCharge({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel }, text, { signal: controller.signal });
+                    const outcome = await requestAudioGenerationWithCharge({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel, userModelId: audioUserModelId }, text, { signal: controller.signal });
                     let stored;
                     try {
                         stored = await storeGeneratedAudio(outcome.result, format, text.slice(0, 80));
@@ -1596,7 +1603,6 @@ export default function QuickCreatePage() {
             patchAudio({ status: "failed", error: error instanceof Error ? error.message : "音频生成失败" });
         } finally {
             itemAbortsRef.current.delete(`media:${audioId}`);
-            setActiveUserModelId("");
             setRunning(false);
             abortRef.current = null;
         }
@@ -1612,7 +1618,8 @@ export default function QuickCreatePage() {
         if (!task || !resolvedModel || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
         resumedMediaRef.current.add(key);
         activeMediaPolls.add(key);
-        const config = buildVideoConfig({ ...effectiveConfig, model: resolvedModel, vquality: video.meta?.resolution || videoQualityValue }, resolvedModel);
+        const resumeUserModelId = video.meta?.userModelId || (isUserModelValue(video.meta?.model) ? userModelIdOf(video.meta!.model!) : "");
+        const config = buildVideoConfig({ ...effectiveConfig, model: resolvedModel, userModelId: resumeUserModelId, vquality: video.meta?.resolution || videoQualityValue }, resolvedModel);
         try {
             let state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
             while (state.status === "pending") {
@@ -1669,11 +1676,12 @@ export default function QuickCreatePage() {
         resumedMediaRef.current.add(key);
         activeMediaPolls.add(key);
         try {
-            let current = await pollEditableFileTask(effectiveConfig, resolvedModel, task);
+            const resumeUserModelId = file.meta?.userModelId || (isUserModelValue(file.meta?.model) ? userModelIdOf(file.meta!.model!) : "");
+            let current = await pollEditableFileTask({ ...effectiveConfig, userModelId: resumeUserModelId }, resolvedModel, task);
             while (current.status === "queued" || current.status === "running") {
                 await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
                 patchFileById(file.id, { task: current, progress: current.elapsed_seconds });
-                current = await pollEditableFileTask(effectiveConfig, resolvedModel, current);
+                current = await pollEditableFileTask({ ...effectiveConfig, userModelId: resumeUserModelId }, resolvedModel, current);
             }
             if (current.status === "error") throw new Error(current.error?.message || "文件生成失败");
             const url = current.result?.primary_url;

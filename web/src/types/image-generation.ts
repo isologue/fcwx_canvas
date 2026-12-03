@@ -32,6 +32,8 @@ export type GenerationResult = {
 /** 单条结果生成时实际使用的参数；同一会话多次生成参数可能不同，所以按条记录。 */
 export type ItemRequestMeta = {
     model?: string;
+    /** 本次生成固定的用户模型 ID，避免并发发送时互相覆盖。 */
+    userModelId?: string;
     quality?: string;
     resolution?: string;
     size?: string;

@@ -91,9 +91,9 @@ GORM 在插入时会把 `bool` 的零值 `false` 当作「未设置」而套用 
 
 ### 2.4 点数扣费
 
-点数只由 `user_models.credit_cost` / `billing_mode` 决定，代理请求必须带 `um=<用户模型ID>` 按用户模型计费；用户模型和所属分组都必须启用，`channel_models.credit_cost` 已不参与计费，渠道只负责上游接入。余额存在 `app_users.credit_balance`，变动记入 `credit_transactions`（`type` 取 `consume` / `refund` / `admin_adjust`，受既有 CHECK 约束限制）。
+点数由 `user_models.billing_mode` 与单价决定：按次使用 `credit_cost`，按秒再乘实际秒数；`price_tiers` 按清晰度覆盖单价；图片还会组合质量和清晰度（多个候选取最高价，识别不到时使用 `default_quality`，再回落到 `credit_cost`）。代理请求必须带 `um=<用户模型ID>` 按用户模型计费；用户模型和所属分组都必须启用，`channel_models.credit_cost` 已不参与计费，渠道只负责上游接入。余额存在 `app_users.credit_balance`，变动记入 `credit_transactions`（`type` 取 `consume` / `refund` / `admin_adjust`，受既有 CHECK 约束限制）。
 
-扣费发生在 Go 代理层（`internal/handler/proxy_handler.go`）：从 `um` 查用户模型单价，转发上游前先扣点，上游返回非 2xx 或请求未能发出时自动退回。普通用户对托管渠道发起写请求必须带有效 `um`，缺失/停用/候选不匹配都会返回 403，不能靠省略 `um` 绕过扣点；multipart 请求会缓存到临时文件解析 `model` 后按同一规则校验（上限 512MB），Gemini 这类把模型放在 URL 路径的协议会从 `/models/<model>` 解析模型。`seconds` 与 `duration` 必须一致，查询参数与请求体冲突时返回 400，时长限制为 1-3600 秒。没有 `um` 只允许管理员切到「渠道」模式调试，且不扣平台点数。
+扣费发生在 Go 代理层（`internal/handler/proxy_handler.go`）：从 `um` 查用户模型单价，转发上游前先扣点，上游返回非 2xx 或请求未能发出时自动退回。普通用户对托管渠道发起写请求必须带有效 `um`，缺失/停用/候选不匹配都会返回 403，不能靠省略 `um` 绕过扣点；multipart 请求会缓存到临时文件解析 `model` 后按同一规则校验（上限 512MB），Gemini 这类把模型放在 URL 路径的协议会从 `/models/<model>` 解析模型。`seconds` 与 `duration` 必须一致，查询参数与请求体冲突时返回 400，时长限制为 1-3600 秒。清晰度从 JSON 的 `resolution`/`vquality`/`size`/`quality`、`parameters` 内同名字段、Gemini 的 `generationConfig.imageConfig.imageSize` 以及 multipart 的同名字段中提取；视频统一成价格档位，图片按前端尺寸预设精确识别 1K/2K/4K 后再生成「清晰度|质量」组合；多个来源不一致时按最高档计费，避免少扣。是否按图片档位计费由服务端解析的目标接口路径决定（`/images/generations`、`/images/edits`），不依赖请求体是否带可选 `quality`；图片没有质量字段时按该清晰度所有质量档位取最高价。Gemini 的 `generationConfig.imageConfig.imageSize` 只在渠道协议确实是 Gemini 时生效；query 里的清晰度参数不参与计价。没有 `um` 只允许管理员切到「渠道」模式调试，且不扣平台点数。
 
 结算退款使用 `credit_transactions.request_id` 定位消费流水：`outcome=success` 把 `settled_success` 永久置为 true；失败结算只在 `refunded=false AND settled_success=false` 时条件更新并退余额。成功后再报失败不会退款；重复结算、首次退款临时失败后重试、服务重启后补结算都幂等，不依赖进程内状态。
 
@@ -131,7 +131,7 @@ WHERE id = $2 AND credit_balance >= $1
 用户端不再直接看到渠道模型，而是看到 `user_models`。一个用户模型可以绑定多个 `channel_models` 作为候选（`user_model_candidates`），按 `sort_order` 依次尝试，前一个失败自动换下一个，全部失败才向用户报错。候选可以来自同一个渠道的不同密钥（例如两把密钥各有一个同名模型做降级），这些密钥的 `api_format` 必须一致；跨协议要拆成不同的用户模型。分组（`user_model_groups`）用于把模型按「低质量 / 高质量」这类维度归类展示。
 
 - `user_model_groups`：`name`、`sort_order`、`enabled`
-- `user_models`：`group_id`、`name`（用户看到的名称）、`capabilities`（jsonb，**由候选渠道模型的能力并集自动维护，不要手填**）、`credit_cost`、`sort_order`、`enabled`
+- `user_models`：`group_id`、`name`（用户看到的名称）、`capabilities`（jsonb，**由候选渠道模型的能力并集自动维护，不要手填**）、`credit_cost`、`billing_mode`、`price_tiers`（jsonb，视频按 480p/720p/768p/1080p/2K/4K，图片按 `1K|low` 这类「清晰度|质量」组合覆盖单价，值与 `credit_cost` 同为内部整数单位）、`default_quality`、`sort_order`、`enabled`
 - `user_model_candidates`：`user_model_id`、`channel_model_id`、`sort_order`（即重试顺序）
 
 管理接口 `/go-api/admin/user-model-groups`、`/go-api/admin/user-models`；用户端只读 `/go-api/user-models`（分组 + 启用模型）和 `/go-api/user-models/:id/candidates`（按顺序返回可用渠道模型，停用的渠道或模型会被过滤）。

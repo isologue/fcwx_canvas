@@ -58,6 +58,22 @@ func (h *AdminCreditHandler) Adjust(c *gin.Context) {
 	response.OK(c, gin.H{"balance": service.CentsToCredits(balance)})
 }
 
+// AllHistory 查看所有用户的点数流水，支持用户名、类型、关键词、日期和分页筛选。
+func (h *AdminCreditHandler) AllHistory(c *gin.Context) {
+	filter, err := historyFilterFromQuery(c, "")
+	if err != nil {
+		response.Fail(c, 400, err.Error())
+		return
+	}
+	filter.Username = c.Query("username")
+	result, err := h.service.HistoryFiltered(filter)
+	if err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"transactions": result.Transactions, "total": result.Total})
+}
+
 // History 查看指定用户的点数流水。
 func (h *AdminCreditHandler) History(c *gin.Context) {
 	userID := c.Param("userId")

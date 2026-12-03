@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -68,7 +69,8 @@ func (s *CreditService) UserModelAllowsCandidate(userModelID, credentialID, mode
 }
 
 // UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
-func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64, string, error) {
+// qualities 是请求里识别到的清晰度候选，按档位价取最高的一档。
+func (s *CreditService) UserModelCost(userModelID string, seconds int64, imageContext bool, qualities ...string) (int64, string, error) {
 	var item model.UserModel
 	if err := s.db.Model(&model.UserModel{}).
 		Joins("JOIN user_model_groups g ON g.id = user_models.group_id").
@@ -76,7 +78,7 @@ func (s *CreditService) UserModelCost(userModelID string, seconds int64) (int64,
 		First(&item).Error; err != nil {
 		return 0, "", ErrUnknownModel
 	}
-	cost := item.CreditCost
+	cost, _ := UserModelUnitPrice(item, qualities, imageContext)
 	if item.BillingMode == "per_second" {
 		if seconds <= 0 {
 			seconds = 1
@@ -346,41 +348,122 @@ func (s *CreditService) Adjust(userID string, amount int64, reason string, opera
 // TransactionView 是下发给用户的流水记录。
 type TransactionView struct {
 	ID           string  `json:"id"`
+	UserID       string  `json:"userId,omitempty"`
+	Username     string  `json:"username,omitempty"`
+	DisplayName  string  `json:"displayName,omitempty"`
 	Amount       float64 `json:"amount"`
 	Type         string  `json:"type"`
 	Reason       string  `json:"reason"`
 	BalanceAfter float64 `json:"balanceAfter"`
 	ModelID      string  `json:"modelId,omitempty"`
+	Refunded     bool    `json:"refunded"`
 	CreatedAt    string  `json:"createdAt"`
 }
 
-// History 返回用户的点数流水，最新的在前。
+// HistoryFilter 是点数流水的筛选条件。
+type HistoryFilter struct {
+	UserID   string
+	Username string
+	Type     string
+	Keyword  string
+	Start    *time.Time
+	End      *time.Time
+	Page     int
+	PageSize int
+}
+
+// HistoryResult 是分页后的点数流水。
+type HistoryResult struct {
+	Transactions []TransactionView
+	Total        int64
+}
+
+// History 返回用户的点数流水，最新的在前。保留旧调用方式给管理员用户详情页。
 func (s *CreditService) History(userID string, limit int) ([]TransactionView, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	result, err := s.HistoryFiltered(HistoryFilter{UserID: userID, Page: 1, PageSize: limit})
+	return result.Transactions, err
+}
+
+// HistoryFiltered 按用户、用户名、类型、关键词和时间范围筛选流水。
+func (s *CreditService) HistoryFiltered(filter HistoryFilter) (HistoryResult, error) {
+	page := filter.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	query := s.db.Model(&model.CreditTransaction{}).
+		Joins("LEFT JOIN app_users u ON u.id = credit_transactions.user_id")
+	if userID := strings.TrimSpace(filter.UserID); userID != "" {
+		query = query.Where("credit_transactions.user_id = ?", userID)
+	}
+	if username := strings.TrimSpace(filter.Username); username != "" {
+		like := "%" + username + "%"
+		query = query.Where("u.username ILIKE ? OR u.display_name ILIKE ?", like, like)
+	}
+	if kind := strings.TrimSpace(filter.Type); kind != "" {
+		query = query.Where("credit_transactions.type = ?", kind)
+	}
+	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
+		like := "%" + keyword + "%"
+		query = query.Where("credit_transactions.reason ILIKE ? OR credit_transactions.model_id ILIKE ? OR u.username ILIKE ? OR u.display_name ILIKE ?", like, like, like, like)
+	}
+	if filter.Start != nil {
+		query = query.Where("credit_transactions.created_at >= ?", *filter.Start)
+	}
+	if filter.End != nil {
+		query = query.Where("credit_transactions.created_at < ?", *filter.End)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return HistoryResult{}, err
 	}
 	var rows []model.CreditTransaction
-	if err := s.db.Where("user_id = ?", userID).Order("created_at DESC NULLS LAST").Limit(limit).Find(&rows).Error; err != nil {
-		return nil, err
+	if err := query.Select("credit_transactions.*").Order("credit_transactions.created_at DESC NULLS LAST").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
+		return HistoryResult{}, err
+	}
+	userIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		userIDs = append(userIDs, row.UserID)
+	}
+	names := map[string]model.User{}
+	if len(userIDs) > 0 {
+		var users []model.User
+		if err := s.db.Select("id, username, display_name").Where("id IN ?", userIDs).Find(&users).Error; err != nil {
+			return HistoryResult{}, err
+		}
+		for _, user := range users {
+			names[user.ID] = user
+		}
 	}
 	views := make([]TransactionView, 0, len(rows))
 	for _, row := range rows {
 		view := TransactionView{
 			ID:           row.ID,
+			UserID:       row.UserID,
 			Amount:       CentsToCredits(row.Amount),
 			Type:         row.Type,
 			Reason:       row.Reason,
 			BalanceAfter: CentsToCredits(row.BalanceAfter),
+			Refunded:     row.Refunded,
 			CreatedAt:    formatTime(row.CreatedAt),
+		}
+		if user, ok := names[row.UserID]; ok {
+			view.Username = user.Username
+			view.DisplayName = user.DisplayName
 		}
 		if row.ModelID != nil {
 			view.ModelID = *row.ModelID
 		}
 		views = append(views, view)
 	}
-	return views, nil
+	return HistoryResult{Transactions: views, Total: total}, nil
 }
-
 func nullableID(value string) *string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {

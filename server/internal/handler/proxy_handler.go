@@ -66,11 +66,19 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	if credentialID == "" {
 		credentialID = strings.TrimSpace(c.GetHeader("X-Canvas-Channel"))
 	}
+	apiFormat := ""
+	if credentialID != "" {
+		if format, formatErr := h.service.CredentialAPIFormat(credentialID); formatErr == nil {
+			apiFormat = format
+		}
+	}
+	imageEndpoint := isImageBillingEndpoint(targetURL)
 
 	var body io.Reader
 	var modelName string
 	var rawBody []byte
 	var multipartSeconds int64
+	var multipartQualities []string
 	var multipartParsed bool
 	var multipartHasSeconds bool
 	contentType := strings.ToLower(c.GetHeader("Content-Type"))
@@ -132,6 +140,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		multipartSeconds = fields.Seconds
 		multipartParsed = true
 		multipartHasSeconds = fields.HasSeconds
+		multipartQualities = billingCandidates(fields.Resolutions, fields.Qualities, imageEndpoint)
 	}
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
 	seconds, bodyHasSeconds, err := extractSecondsField(rawBody)
@@ -164,8 +173,13 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		response.Abort(c, 400, 400, fmt.Sprintf("时长需要在 1-%d 秒之间", maxBillingSeconds))
 		return
 	}
+	qualities, imageContext := extractBillingQualities(rawBody, apiFormat, imageEndpoint)
+	if multipartParsed {
+		qualities = multipartQualities
+		imageContext = imageEndpoint
+	}
 	billableWrite := c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead
-	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, billableWrite, requestID)
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, imageContext, qualities, billableWrite, requestID)
 	if err != nil {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
@@ -492,7 +506,7 @@ func extractModelName(raw []byte) string {
 }
 
 // chargeBeforeGenerate 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
-func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, billableWrite bool, requestID string) (service.ChargeResult, error) {
+func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, imageContext bool, qualities []string, billableWrite bool, requestID string) (service.ChargeResult, error) {
 	if !billableWrite {
 		return service.ChargeResult{Skipped: true}, nil
 	}
@@ -514,7 +528,7 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 		}
 		return service.ChargeResult{}, service.ErrUserModelRequired
 	}
-	cost, displayName, err := h.credits.UserModelCost(userModelID, seconds)
+	cost, displayName, err := h.credits.UserModelCost(userModelID, seconds, imageContext, qualities...)
 	if err != nil {
 		return service.ChargeResult{}, service.ErrUserModelUnavailable
 	}
@@ -539,9 +553,11 @@ var errMultipartBodyTooLarge = errors.New("multipart body too large")
 const maxMultipartBillableBodyBytes = 512 << 20 // 512 MiB
 
 type multipartBillingFields struct {
-	Model      string
-	Seconds    int64
-	HasSeconds bool
+	Model       string
+	Seconds     int64
+	HasSeconds  bool
+	Resolutions []string
+	Qualities   []string
 }
 
 // bufferMultipartBody 把 multipart 请求体落到临时文件，解析 model/seconds/duration 后再从头转发。
@@ -609,6 +625,24 @@ func bufferMultipartBody(c *gin.Context) (*os.File, multipartBillingFields, erro
 				return nil, multipartBillingFields{}, errors.New("seconds 与 duration 不一致")
 			}
 			fields.Seconds, fields.HasSeconds = parsed, true
+		case "resolution", "vquality", "size":
+			value, err := io.ReadAll(io.LimitReader(part, 128))
+			if err != nil {
+				cleanup()
+				return nil, multipartBillingFields{}, err
+			}
+			if text := strings.TrimSpace(string(value)); text != "" {
+				fields.Resolutions = append(fields.Resolutions, text)
+			}
+		case "quality":
+			value, err := io.ReadAll(io.LimitReader(part, 128))
+			if err != nil {
+				cleanup()
+				return nil, multipartBillingFields{}, err
+			}
+			if text := strings.TrimSpace(string(value)); text != "" {
+				fields.Qualities = append(fields.Qualities, text)
+			}
 		}
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -675,6 +709,93 @@ func extractSecondsField(raw []byte) (int64, bool, error) {
 		}
 	}
 	return values[0], true, nil
+}
+
+// isImageBillingEndpoint 只认真正的图片接口，避免由请求体字段猜测上下文。
+func isImageBillingEndpoint(targetURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return false
+	}
+	path := strings.ToLower(parsed.Path)
+	return strings.Contains(path, "/images/generations") || strings.Contains(path, "/images/edits")
+}
+
+// extractBillingQualities 从 JSON 请求体里取清晰度/质量候选。
+// 同时返回原始清晰度（视频用）和「清晰度|质量」组合（图片用）。
+// apiFormat 与 imageContext 由服务端根据渠道协议和目标接口确定，不能由请求体字段猜测。
+func extractBillingQualities(raw []byte, apiFormat string, imageContext bool) ([]string, bool) {
+	if len(raw) == 0 {
+		return nil, imageContext
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, imageContext
+	}
+	// 只有渠道协议确实是 Gemini 时，generationConfig.imageConfig.imageSize 才是实际生效字段；
+	// 其他协议里的同名字段只是转发附带的额外参数，不能覆盖真实 size/quality。
+	if strings.EqualFold(apiFormat, "gemini") {
+		if generationConfig, ok := payload["generationConfig"].(map[string]any); ok {
+			if imageConfig, ok := generationConfig["imageConfig"].(map[string]any); ok {
+				if imageSize, ok := imageConfig["imageSize"].(string); ok && strings.TrimSpace(imageSize) != "" {
+					return billingCandidates([]string{imageSize}, nil, true), true
+				}
+			}
+		}
+	}
+	resolutions := make([]string, 0, 4)
+	qualities := make([]string, 0, 2)
+	addString := func(target *[]string, value any) {
+		switch typed := value.(type) {
+		case string:
+			if text := strings.TrimSpace(typed); text != "" {
+				*target = append(*target, text)
+			}
+		case float64:
+			*target = append(*target, strconv.FormatFloat(typed, 'f', -1, 64))
+		}
+	}
+	for _, key := range []string{"resolution", "vquality", "size"} {
+		addString(&resolutions, payload[key])
+	}
+	addString(&qualities, payload["quality"])
+	if parameters, ok := payload["parameters"].(map[string]any); ok {
+		for _, key := range []string{"resolution", "vquality", "size"} {
+			addString(&resolutions, parameters[key])
+		}
+		addString(&qualities, parameters["quality"])
+	}
+	return billingCandidates(resolutions, qualities, imageContext), imageContext
+}
+
+func billingCandidates(resolutions, qualities []string, imageContext bool) []string {
+	candidates := make([]string, 0, len(resolutions)+len(qualities)+len(resolutions)*5)
+	candidates = append(candidates, resolutions...)
+	candidates = append(candidates, qualities...)
+	if !imageContext {
+		return candidates
+	}
+	for _, resolution := range resolutions {
+		imageResolution := service.NormalizeImageResolution(resolution)
+		if imageResolution == "" {
+			continue
+		}
+		matched := make([]string, 0, len(qualities))
+		for _, quality := range qualities {
+			if imageQuality := service.NormalizeImageQuality(quality); imageQuality != "" {
+				matched = append(matched, imageQuality)
+			}
+		}
+		// 没有质量字段（Gemini imageSize）或质量是 auto 这类无法识别值时，
+		// 把所有质量档位都作为候选，计价时会取最高价，避免少扣。
+		if len(matched) == 0 {
+			matched = service.ImageQualityKeys()
+		}
+		for _, quality := range matched {
+			candidates = append(candidates, imageResolution+"|"+quality)
+		}
+	}
+	return candidates
 }
 
 // extractSeconds 从请求体里取时长，供按秒计费用；取不到按 1 秒算。

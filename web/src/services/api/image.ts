@@ -3,7 +3,7 @@ import { assertModelAvailable } from "@/stores/use-config-store";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
 import axios from "axios";
 
-import { buildAiProxyUrl, buildApiUrl, inferModelApiFormat, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { dataUrlToFile, normalizeImageSource } from "@/lib/image-utils";
@@ -116,8 +116,6 @@ const IMAGE_TASK_MAX_ATTEMPTS = 240;
 const IMAGE_TASK_MAX_CONSECUTIVE_ERRORS = 5;
 const IMAGE_TASK_MAX_INITIAL_NOT_FOUND = 3;
 const asyncUnsupported = new Set<string>();
-
-type ImageTaskExecutionError = Error & { imageTaskExecution?: true };
 
 const GEMINI_SUPPORTED_RATIOS = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9", "9:21"];
 
@@ -358,79 +356,7 @@ async function requestImagesWithAsyncFallback(input: {
 }) {
     const start = await startImagesWithAsyncFallback(input);
     if (start.mode === "immediate") return start.images;
-    try {
-        return await pollImageTask({ ...input.config, apiFormat: start.task.provider }, start.task, input.parseImmediate, input.options);
-    } catch (error) {
-        throw markImageTaskExecutionError(error);
-    }
-}
-
-function alternateImageApiFormat(apiFormat: AiConfig["apiFormat"]): "openai" | "gemini" | undefined {
-    if (apiFormat === "openai") return "gemini";
-    if (apiFormat === "gemini") return "openai";
-    return undefined;
-}
-
-function shouldTryAlternateImageApiFormat(config: AiConfig, alternate: "openai" | "gemini") {
-    const inferred = inferModelApiFormat(config.model);
-    return !inferred || inferred === alternate;
-}
-
-function markImageTaskExecutionError(error: unknown) {
-    if (error instanceof Error) {
-        (error as ImageTaskExecutionError).imageTaskExecution = true;
-        return error;
-    }
-    const wrapped = new Error(String(error || "图片任务执行失败")) as ImageTaskExecutionError;
-    wrapped.imageTaskExecution = true;
-    return wrapped;
-}
-
-function imageRequestErrorStatus(error: unknown) {
-    const validStatus = (value: unknown) => typeof value === "number" && value >= 100 && value <= 599 ? value : undefined;
-    if (axios.isAxiosError(error)) return validStatus(error.response?.status);
-    if (isRecord(error)) {
-        const status = validStatus(error.status);
-        if (status) return status;
-        if (isRecord(error.responseResult)) return validStatus(error.responseResult.code);
-    }
-    return undefined;
-}
-
-function imageRequestErrorText(error: unknown) {
-    const messages = [error instanceof Error ? error.message : "", readAxiosError(error, "")];
-    if (axios.isAxiosError(error)) messages.push(readApiErrorMessage(error.response?.data));
-    if (isRecord(error) && error.responseResult) {
-        try {
-            messages.push(JSON.stringify(error.responseResult));
-        } catch {
-            // Ignore non-serializable response payloads.
-        }
-    }
-    return messages.filter(Boolean).join(" ");
-}
-
-function isLikelyProtocolMismatchError(error: unknown) {
-    if (isRequestCancelled(error) || isRecord(error) && error.imageContentRefused) return false;
-    const status = imageRequestErrorStatus(error);
-    const text = imageRequestErrorText(error);
-    if (/gemini.*(?:(?:mask|蒙版).*(?:unsupported|not support|不支持)|(?:unsupported|not support|不支持).*(?:mask|蒙版))/i.test(text)) return true;
-    if (status && [401, 403, 408, 425, 429].includes(status)) return false;
-    if (status && status >= 500) return false;
-    if (status && ![400, 404, 405, 415, 422].includes(status)) return false;
-    if (status && [404, 405, 415].includes(status)) return true;
-    return /(?:field|parameter|body|json|schema|payload|request|image|images|contents|parts|endpoint|method|unsupported|unmarshal|parse|invalid)/i.test(text);
-}
-
-async function withImageApiFormatFallback<T>(config: AiConfig, run: (requestConfig: AiConfig) => Promise<T>, options?: { hasMask?: boolean }) {
-    try {
-        return await run(config);
-    } catch (error) {
-        const alternate = alternateImageApiFormat(config.apiFormat);
-        if (isRecord(error) && error.imageTaskExecution) throw error;
-        if (!alternate || !shouldTryAlternateImageApiFormat(config, alternate) || !isLikelyProtocolMismatchError(error) || (options?.hasMask && alternate === "gemini")) throw error;
-        return run({ ...config, apiFormat: alternate });
-    }
+    return pollImageTask({ ...input.config, apiFormat: start.task.provider }, start.task, input.parseImmediate, input.options);
 }
 
 function parseRequiredImages(payload: unknown, preferred: (payload: unknown) => GeneratedImage[] | null) {
@@ -1326,11 +1252,7 @@ async function requestOpenAiEdit(config: AiConfig, prompt: string, references: R
 
 async function finishImageGenerationStart(config: AiConfig, start: ImageGenerationStart, options?: RequestOptions) {
     if (start.mode === "immediate") return start.images;
-    try {
-        return await pollImageTask({ ...config, apiFormat: start.task.provider }, start.task, (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload), options);
-    } catch (error) {
-        throw markImageTaskExecutionError(error);
-    }
+    return pollImageTask({ ...config, apiFormat: start.task.provider }, start.task, (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload), options);
 }
 
 export async function createImageGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], mask?: ReferenceImage, options?: RequestOptions): Promise<ImageGenerationStart> {
@@ -1339,13 +1261,11 @@ export async function createImageGenerationTask(config: AiConfig, prompt: string
     const requestConfig = { ...resolveModelRequestConfig(config, model), count: "1" };
     const requestPrompt = references.length ? buildImageReferencePromptText(prompt, references) : prompt;
     try {
-        const start = await withImageApiFormatFallback(requestConfig, async (activeConfig) => {
-            if (activeConfig.apiFormat === "gemini") {
-                if (mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
-                return startGeminiImagesOnce(activeConfig, requestPrompt, references, options);
-            }
-            return references.length ? startOpenAiEdit(activeConfig, requestPrompt, references, mask, 1, options) : startOpenAiGeneration(activeConfig, prompt, 1, options);
-        }, { hasMask: Boolean(mask) });
+        // 渠道协议由管理员配置，错误直接返回，不自动切换协议。
+        if (requestConfig.apiFormat === "gemini" && mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
+        const start = requestConfig.apiFormat === "gemini"
+            ? await startGeminiImagesOnce(requestConfig, requestPrompt, references, options)
+            : references.length ? await startOpenAiEdit(requestConfig, requestPrompt, references, mask, 1, options) : await startOpenAiGeneration(requestConfig, prompt, 1, options);
         if (start.mode === "immediate" && !options?.deferChargeSettlement) void settleGenerationCharge(start.chargeRequestId || "", "success");
         return start.mode === "task" ? { ...start, task: { ...start.task, model } } : start;
     } catch (error) {
@@ -1360,10 +1280,9 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     const n = Math.max(1, Math.min(500, Math.floor(Math.abs(Number(config.count)) || 1)));
     return withGenerationLog({ ...config, model: config.model || config.imageModel, count: String(n) }, "image generation", async () => {
         try {
-            return await withImageApiFormatFallback(requestConfig, async (activeConfig) => {
-                if (activeConfig.apiFormat === "gemini") return requestGeminiImages(activeConfig, prompt, [], n, options);
-                return requestOpenAiGeneration(activeConfig, prompt, n, options);
-            });
+            return await (requestConfig.apiFormat === "gemini"
+                ? requestGeminiImages(requestConfig, prompt, [], n, options)
+                : requestOpenAiGeneration(requestConfig, prompt, n, options));
         } catch (error) {
             throw requestError(error, "请求失败");
         }
@@ -1377,13 +1296,10 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const requestPrompt = buildImageReferencePromptText(prompt, references);
     return withGenerationLog({ ...config, model: config.model || config.imageModel, count: String(n) }, "image edit", async () => {
         try {
-            return await withImageApiFormatFallback(requestConfig, async (activeConfig) => {
-                if (activeConfig.apiFormat === "gemini") {
-                    if (mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
-                    return requestGeminiImages(activeConfig, requestPrompt, references, n, options);
-                }
-                return requestOpenAiEdit(activeConfig, requestPrompt, references, mask, n, options);
-            }, { hasMask: Boolean(mask) });
+            if (requestConfig.apiFormat === "gemini" && mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
+            return await (requestConfig.apiFormat === "gemini"
+                ? requestGeminiImages(requestConfig, requestPrompt, references, n, options)
+                : requestOpenAiEdit(requestConfig, requestPrompt, references, mask, n, options));
         } catch (error) {
             throw requestError(error, "请求失败");
         }

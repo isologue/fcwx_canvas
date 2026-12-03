@@ -404,7 +404,9 @@ CREATE TABLE public.user_models (
     enabled boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone,
     updated_at timestamp with time zone,
-    billing_mode text DEFAULT 'per_call'::text NOT NULL
+    billing_mode text DEFAULT 'per_call'::text NOT NULL,
+    price_tiers jsonb DEFAULT '{}'::jsonb NOT NULL,
+    default_quality text DEFAULT ''::text NOT NULL
 );
 
 

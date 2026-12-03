@@ -1,5 +1,5 @@
 import { assertModelAvailable } from "@/stores/use-config-store";
-import { inferVideoRatio } from "@/lib/media-size";
+import { computeVideoSize, inferVideoRatio } from "@/lib/media-size";
 import { resolveMediaUrl } from "@/services/file-storage";
 import i18n from "@/i18n";
 import { readFileAsDataUrl } from "@/lib/image-utils";
@@ -192,6 +192,14 @@ export async function storeGeneratedVideo(result: VideoGenerationResult, title =
     throw new Error("视频接口没有返回可播放的视频");
 }
 
+/** 视频请求同时带 resolution 和 size 时，size 必须按所选清晰度生成，避免两个字段互相冲突。 */
+function requestVideoSize(config: AiConfig) {
+    const size = normalizeVideoSize(config.size);
+    if (!size || size === "auto") return "";
+    const match = size.match(/^(\d+)x(\d+)$/);
+    if (!match) return size;
+    return computeVideoSize(normalizeVideoResolution(config.vquality), `${match[1]}:${match[2]}`);
+}
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, captureRequestParams?: CaptureRequestParams, requestFormat = config.referenceImageRequestFormat): Promise<VideoGenerationTaskHandle> {
     const resolvePublicImageUrl = createPublicImageUrlResolver();
     if (requestFormat === "url") {
@@ -209,7 +217,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
             if (options?.signal?.aborted) throw error;
             return createOpenAIVideoTask(config, model, prompt, references, videoReferences, audioReferences, options, captureRequestParams, "form-data");
         }
-        const size = normalizeVideoSize(config.size);
+        const size = requestVideoSize(config);
         const body = {
             model: modelOptionName(model),
             prompt,
@@ -242,7 +250,8 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     const seconds = normalizeVideoSeconds(config.videoSeconds);
     body.append("seconds", seconds);
     body.append("duration", seconds);
-    if (normalizeVideoSize(config.size)) body.append("size", normalizeVideoSize(config.size)!);
+    const requestSize = requestVideoSize(config);
+    if (requestSize) body.append("size", requestSize);
     body.append("resolution", normalizeVideoResolution(config.vquality));
     body.append("preset", "normal");
     const files = await Promise.all(references.slice(0, 7).map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
