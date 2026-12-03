@@ -224,6 +224,9 @@ export default function QuickCreatePage() {
     const scrollRef = useRef<HTMLDivElement>(null);
     const abortRef = useRef<AbortController | null>(null);
     const unmountingRef = useRef(false);
+    // 防止页面卡顿时连续点击发送，短时间内只接受一次提交。
+    const lastSubmitAtRef = useRef(0);
+    const lastSubmitKeyRef = useRef("");
     const [mode, setMode] = useState<CreateMode>("image");
     const [promptsByMode, setPromptsByMode] = useState<Record<CreateMode, string>>({ image: "", video: "", file: "", audio: "" });
     const prompt = promptsByMode[mode];
@@ -1068,7 +1071,7 @@ export default function QuickCreatePage() {
             if (lastSlotNonRetryableRef.current) break;
         }
         const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
-        if (!unmountingRef.current) message.error(lastReason ? `所有渠道都失败了：${lastReason}` : "所有渠道都失败了，请稍后再试或联系管理员");
+        if (!unmountingRef.current) message.error(lastReason ? `失败：${lastReason}` : "生成失败，请稍后重试");
     };
 
     const generate = async (overrideText?: string) => {
@@ -1176,7 +1179,7 @@ export default function QuickCreatePage() {
             }
             if (!succeeded && !controller.signal.aborted && !unmountingRef.current) {
                 const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
-                message.error(lastReason ? `所有渠道都失败了：${lastReason}` : "所有渠道都失败了，请稍后再试或联系管理员");
+                message.error(lastReason ? `失败：${lastReason}` : "生成失败，请稍后重试");
             }
         } finally {
             setActiveUserModelId("");
@@ -1185,6 +1188,17 @@ export default function QuickCreatePage() {
             const settled = logsRef.current.find((entry) => entry.id === log.id);
             if (settled) void logStore.setItem(settled.id, compactImageLogTraces(settled));
         }
+    };
+
+    const submit = () => {
+        const modelValue = mode === "image" ? effectiveConfig.imageModel : mode === "video" ? effectiveConfig.videoModel : mode === "file" ? effectiveConfig.fileModel : effectiveConfig.audioModel;
+        const key = `${mode}:${modelValue || ""}:${prompt.trim()}`;
+        const now = Date.now();
+        // 页面卡顿时同一组参数只接受一次点击；换了模型或提示词可以立即再发。
+        if (key === lastSubmitKeyRef.current && now - lastSubmitAtRef.current < 1500) return;
+        lastSubmitKeyRef.current = key;
+        lastSubmitAtRef.current = now;
+        void generate();
     };
 
     /*
@@ -2268,7 +2282,7 @@ export default function QuickCreatePage() {
                                     onKeyDown={(event) => {
                                         if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                                             event.preventDefault();
-                                            if (!running) void generate();
+                                            submit();
                                         }
                                     }}
                                     rows={2}
@@ -2429,20 +2443,14 @@ export default function QuickCreatePage() {
                                             </span>
                                         </Tooltip>
                                     ) : null}
-                                    {running ? (
-                                        <button type="button" onClick={stop} className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90" aria-label="停止">
-                                            <Square className="size-3.5 text-accent-solid-fg" />
-                                        </button>
-                                    ) : (
-                                        <button
-                                            type="button"
-                                            onClick={() => void generate()}
-                                            className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90 disabled:opacity-40"
-                                            aria-label="生成"
-                                        >
-                                            <ArrowUp className="size-4 text-accent-solid-fg" />
-                                        </button>
-                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={submit}
+                                        className="flex size-8 items-center justify-center rounded-full bg-accent-solid transition hover:opacity-90 disabled:opacity-40"
+                                        aria-label="生成"
+                                    >
+                                        <ArrowUp className="size-4 text-accent-solid-fg" />
+                                    </button>
                                 </div>
                             </div>
                         </div>
