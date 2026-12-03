@@ -238,6 +238,7 @@ export default function QuickCreatePage() {
     const userId = useUserStore((state) => state.user?.id ?? "");
     const isAdmin = useUserStore((state) => state.user?.role === "admin");
     const userModelGroups = useUserModelStore((state) => state.groups);
+    const userModelsLoaded = useUserModelStore((state) => state.loaded);
     const imageUserGroups = useMemo(() => userModelsByCapability(userModelGroups, "image"), [userModelGroups]);
     // 管理员切到「渠道」时用这份列表。
     const imageChannelModels = useMemo(() => selectableModelsByCapability(effectiveConfig, "image"), [effectiveConfig]);
@@ -549,7 +550,7 @@ export default function QuickCreatePage() {
 
     // 用户模型存在、但当前值还是渠道模型时，默认选第一个用户模型。
     useEffect(() => {
-        if (channelMode.image) return;
+        if (!configLoaded || !userModelsLoaded || channelMode.image) return;
         const current = effectiveConfig.imageModel || effectiveConfig.model;
         // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
         if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
@@ -562,11 +563,13 @@ export default function QuickCreatePage() {
             return;
         }
         if (isUserModelValue(current)) return;
+        // 已有有效选择时保留管理员默认值或用户上次选择。
+        if (current) return;
         updateConfig("imageModel", imageUserGroups[0].options[0].value);
-    }, [imageUserGroups, effectiveConfig.imageModel, effectiveConfig.model, channelMode.image, userModelGroups]);
+    }, [configLoaded, imageUserGroups, effectiveConfig.imageModel, effectiveConfig.model, channelMode.image, userModelGroups, userModelsLoaded]);
 
     useEffect(() => {
-        if (channelMode.video) return;
+        if (!configLoaded || !userModelsLoaded || channelMode.video) return;
         const current = effectiveConfig.videoModel || effectiveConfig.model;
         // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
         if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
@@ -579,11 +582,13 @@ export default function QuickCreatePage() {
             return;
         }
         if (isUserModelValue(current)) return;
+        // 已有有效选择时保留管理员默认值或用户上次选择。
+        if (current) return;
         updateConfig("videoModel", videoUserGroups[0].options[0].value);
-    }, [videoUserGroups, effectiveConfig.videoModel, effectiveConfig.model, channelMode.video, userModelGroups]);
+    }, [configLoaded, videoUserGroups, effectiveConfig.videoModel, effectiveConfig.model, channelMode.video, userModelGroups, userModelsLoaded]);
 
     useEffect(() => {
-        if (channelMode.file) return;
+        if (!configLoaded || !userModelsLoaded || channelMode.file) return;
         const current = effectiveConfig.fileModel || effectiveConfig.model;
         // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
         if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
@@ -596,11 +601,13 @@ export default function QuickCreatePage() {
             return;
         }
         if (isUserModelValue(current)) return;
+        // 已有有效选择时保留管理员默认值或用户上次选择。
+        if (current) return;
         updateConfig("fileModel", fileUserGroups[0].options[0].value);
-    }, [fileUserGroups, effectiveConfig.fileModel, effectiveConfig.model, channelMode.file, userModelGroups]);
+    }, [configLoaded, fileUserGroups, effectiveConfig.fileModel, effectiveConfig.model, channelMode.file, userModelGroups, userModelsLoaded]);
 
     useEffect(() => {
-        if (channelMode.audio) return;
+        if (!configLoaded || !userModelsLoaded || channelMode.audio) return;
         const current = effectiveConfig.audioModel || effectiveConfig.model;
         // 指向已删除的用户模型：清掉旧值，避免选择器显示一个不存在的模型。
         if (isUserModelValue(current) && !findUserModel(userModelGroups, current)) {
@@ -613,8 +620,10 @@ export default function QuickCreatePage() {
             return;
         }
         if (isUserModelValue(current)) return;
+        // 已有有效选择时保留管理员默认值或用户上次选择。
+        if (current) return;
         updateConfig("audioModel", audioUserGroups[0].options[0].value);
-    }, [audioUserGroups, effectiveConfig.audioModel, effectiveConfig.model, channelMode.audio, userModelGroups]);
+    }, [configLoaded, audioUserGroups, effectiveConfig.audioModel, effectiveConfig.model, channelMode.audio, userModelGroups, userModelsLoaded]);
 
     // 历史会话与图片创作页共用同一份日志，两边看到的是同一条记录。
     useEffect(() => {

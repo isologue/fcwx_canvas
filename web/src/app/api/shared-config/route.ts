@@ -60,6 +60,8 @@ function withManagedChannels(config: Record<string, unknown>, managed: Awaited<R
     };
     const keep = (value: unknown) => {
         if (typeof value !== "string" || !value) return "";
+        // 用户模型是独立于托管渠道的选择，不能拿渠道模型列表来判断。
+        if (value.startsWith("um:")) return value;
         return allModels.includes(value) ? value : "";
     };
     return {
