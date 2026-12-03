@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { App, Button, Input, Segmented, Select } from "antd";
+import { App, Button, Input, Segmented, Select, Switch } from "antd";
 import { LoaderCircle, Save, Settings2 } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
@@ -19,11 +19,27 @@ const MODEL_FIELDS: Array<{ key: (typeof DEFAULT_FIELDS)[number]; label: string;
     { key: "fileModel", label: "文件模型", capability: "file" },
 ];
 
-const DEFAULT_FIELDS = ["imageModel", "videoModel", "textModel", "audioModel", "fileModel", "resolution", "size", "quality", "count", "vquality", "videoSeconds", "canvasImageCount", "nodeRegenerateBehavior", "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "systemPrompt"] as const;
+const DEFAULT_FIELDS = ["imageModel", "videoModel", "textModel", "audioModel", "fileModel", "resolution", "size", "quality", "background", "count", "vquality", "videoSeconds", "videoMode", "videoGenerateAudio", "videoWatermark", "videoWorkflowId", "reasoningEffort", "canvasImageCount", "nodeRegenerateBehavior", "autoFocusOnSelect", "audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "systemPrompt"] as const;
 
 type DefaultsState = Partial<Pick<AiConfig, (typeof DEFAULT_FIELDS)[number]>>;
 
 const EMPTY: DefaultsState = {};
+
+const WORKFLOW_OPTIONS = [
+    { value: "none", label: "无" },
+    { value: "auto", label: "自动" },
+    { value: "text-to-video", label: "文生视频" },
+    { value: "fl2v", label: "首尾帧" },
+    { value: "multi-reference", label: "多参考" },
+    { value: "cf-fl2v", label: "CF 首尾帧" },
+    { value: "cf-multi-reference", label: "CF 多参考" },
+    { value: "cf-mj", label: "CF-MJ" },
+];
+
+const BOOLEAN_OPTIONS = [
+    { value: "true", label: "开启" },
+    { value: "false", label: "关闭" },
+];
 
 export default function AdminDefaultsPage() {
     const { message } = App.useApp();
@@ -124,11 +140,23 @@ export default function AdminDefaultsPage() {
                                     <Labeled label="张数">
                                         <Input type="number" min={1} max={500} value={(defaults.count as string) || "1"} onChange={(event) => patch("count", event.target.value)} />
                                     </Labeled>
+                                    <Labeled label="背景（图片）">
+                                        <Segmented
+                                            block
+                                            value={(defaults.background as string) || "opaque"}
+                                            options={[
+                                                { value: "opaque", label: "不透明" },
+                                                { value: "transparent", label: "透明" },
+                                            ]}
+                                            onChange={(value) => patch("background", value === "transparent" ? "transparent" : "")}
+                                        />
+                                    </Labeled>
                                 </div>
                             </section>
 
                             <section className="rounded-xl border border-line bg-surface p-4">
-                                <h2 className="mb-3 text-sm font-semibold text-fg">视频与画布</h2>
+                                <h2 className="mb-1 text-sm font-semibold text-fg">视频默认参数</h2>
+                                <p className="mb-3 text-xs text-fg-muted">清晰度、时长、模式等参数会按渠道协议自动收敛；工作流仅 MiniMax 协议生效，部分模型可能忽略不支持的参数。</p>
                                 <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                                     <Labeled label="视频清晰度">
                                         <Select
@@ -137,13 +165,56 @@ export default function AdminDefaultsPage() {
                                             options={[
                                                 { value: "480", label: "480p" },
                                                 { value: "720", label: "720p" },
+                                                { value: "768", label: "768p" },
                                                 { value: "1080", label: "1080p" },
+                                                { value: "2K", label: "2K" },
+                                                { value: "4K", label: "4K" },
                                             ]}
                                             onChange={(value) => patch("vquality", value)}
                                         />
                                     </Labeled>
                                     <Labeled label="视频时长（秒）">
                                         <Input type="number" min={1} value={(defaults.videoSeconds as string) || "5"} onChange={(event) => patch("videoSeconds", event.target.value)} />
+                                    </Labeled>
+                                    <Labeled label="生成模式">
+                                        <Segmented
+                                            block
+                                            value={(defaults.videoMode as string) || "reference"}
+                                            options={[
+                                                { value: "reference", label: "全能参考" },
+                                                { value: "frames", label: "首尾帧" },
+                                            ]}
+                                            onChange={(value) => patch("videoMode", value)}
+                                        />
+                                    </Labeled>
+                                    <Labeled label="生成音频">
+                                        <Segmented block value={(defaults.videoGenerateAudio as string) || "true"} options={BOOLEAN_OPTIONS} onChange={(value) => patch("videoGenerateAudio", value)} />
+                                    </Labeled>
+                                    <Labeled label="水印">
+                                        <Segmented block value={(defaults.videoWatermark as string) || "false"} options={BOOLEAN_OPTIONS} onChange={(value) => patch("videoWatermark", value)} />
+                                    </Labeled>
+                                    <Labeled label="工作流（MiniMax）">
+                                        <Select className="w-full" value={(defaults.videoWorkflowId as string) || "none"} options={WORKFLOW_OPTIONS} onChange={(value) => patch("videoWorkflowId", value)} />
+                                    </Labeled>
+                                </div>
+                            </section>
+
+                            <section className="rounded-xl border border-line bg-surface p-4">
+                                <h2 className="mb-3 text-sm font-semibold text-fg">文本与画布默认参数</h2>
+                                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                                    <Labeled label="文本思考强度">
+                                        <Select
+                                            className="w-full"
+                                            value={(defaults.reasoningEffort as string) || "auto"}
+                                            options={[
+                                                { value: "auto", label: "自动" },
+                                                { value: "low", label: "低" },
+                                                { value: "medium", label: "中" },
+                                                { value: "high", label: "高" },
+                                                { value: "xhigh", label: "极高" },
+                                            ]}
+                                            onChange={(value) => patch("reasoningEffort", value)}
+                                        />
                                     </Labeled>
                                     <Labeled label="画布一次生成张数">
                                         <Input type="number" min={1} max={10} value={(defaults.canvasImageCount as string) || "3"} onChange={(event) => patch("canvasImageCount", event.target.value)} />
@@ -158,6 +229,11 @@ export default function AdminDefaultsPage() {
                                             ]}
                                             onChange={(value) => patch("nodeRegenerateBehavior", value)}
                                         />
+                                    </Labeled>
+                                    <Labeled label="画布选中节点自动聚焦">
+                                        <div className="flex h-8 items-center">
+                                            <Switch checked={Boolean(defaults.autoFocusOnSelect)} onChange={(checked) => patch("autoFocusOnSelect", checked)} />
+                                        </div>
                                     </Labeled>
                                 </div>
                             </section>
