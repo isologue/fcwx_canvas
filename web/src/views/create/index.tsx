@@ -223,6 +223,7 @@ export default function QuickCreatePage() {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const abortRef = useRef<AbortController | null>(null);
+    const unmountingRef = useRef(false);
     const [mode, setMode] = useState<CreateMode>("image");
     const [promptsByMode, setPromptsByMode] = useState<Record<CreateMode, string>>({ image: "", video: "", file: "", audio: "" });
     const prompt = promptsByMode[mode];
@@ -625,6 +626,7 @@ export default function QuickCreatePage() {
             })
             .catch(() => undefined);
         return () => {
+            unmountingRef.current = true;
             // 卸载（切菜单）时只中止图片槽位（有 task 可续）；视频/文件/音频让请求在后台跑完并落库。
             itemAbortsRef.current.forEach((controller, key) => {
                 if (!key.startsWith("media:")) controller.abort();
@@ -1066,7 +1068,7 @@ export default function QuickCreatePage() {
             if (lastSlotNonRetryableRef.current) break;
         }
         const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
-        message.error(lastReason ? `所有渠道都失败了：${lastReason}` : "所有渠道都失败了，请稍后再试或联系管理员");
+        if (!unmountingRef.current) message.error(lastReason ? `所有渠道都失败了：${lastReason}` : "所有渠道都失败了，请稍后再试或联系管理员");
     };
 
     const generate = async (overrideText?: string) => {
@@ -1172,7 +1174,7 @@ export default function QuickCreatePage() {
                 // 本地转存失败、点数不足、内容拒绝等换渠道也没用，直接停，避免静默重试。
                 if (lastSlotErrorRef.current.includes("转存") || lastSlotNonRetryableRef.current) break;
             }
-            if (!succeeded && !controller.signal.aborted) {
+            if (!succeeded && !controller.signal.aborted && !unmountingRef.current) {
                 const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
                 message.error(lastReason ? `所有渠道都失败了：${lastReason}` : "所有渠道都失败了，请稍后再试或联系管理员");
             }
