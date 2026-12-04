@@ -837,6 +837,16 @@ export default function QuickCreatePage() {
         }
     };
 
+    // 上游 trace 缺失时的兜底日志参数：MJ 实际请求不带 size/quality/resolution，日志也不能伪造这些字段。
+    const fallbackImageLogParams = (text: string, config: AiConfig, referenceCount: number) => {
+        const base = {
+            model: modelOptionName(config.model),
+            prompt: text,
+            ...buildReferenceAssetLogParams({ images: referenceCount }),
+        };
+        if (config.apiFormat === "midjourney") return { ...base, n: 1 };
+        return { ...base, size: config.size, quality: config.quality, resolution: config.resolution };
+    };
     const reportImageCall = (input: {
         text: string;
         config: AiConfig;
@@ -849,14 +859,7 @@ export default function QuickCreatePage() {
         stored?: { storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string };
     }) => {
         // 调用日志要能看到上游原始请求/响应：优先用真实 HTTP trace，没有才退回基础参数。
-        const requestParams = input.trace?.requestParams ?? {
-            prompt: input.text,
-            model: modelOptionName(input.config.model),
-            size: input.config.size,
-            quality: input.config.quality,
-            resolution: input.config.resolution,
-            ...buildReferenceAssetLogParams({ images: input.referenceCount ?? 0 }),
-        };
+        const requestParams = input.trace?.requestParams ?? fallbackImageLogParams(input.text, input.config, input.referenceCount ?? 0);
         void reportAiCall({
             kind: "image",
             model: modelOptionName(input.config.model),
@@ -976,14 +979,7 @@ export default function QuickCreatePage() {
                 upstreamDurationSeconds: (Date.now() - startedAt) / 1000,
                 requestParams:
                     trace.requestParams ??
-                    {
-                        prompt: text,
-                        model: modelOptionName(config.model),
-                        size: config.size,
-                        quality: config.quality,
-                        resolution: config.resolution,
-                        ...buildReferenceAssetLogParams({ images: refs.length }),
-                    },
+                    fallbackImageLogParams(text, config, refs.length),
                 responseResult: buildAiErrorResponseResult(error) ?? trace.responseResult,
                 errorMessage: message2,
             });

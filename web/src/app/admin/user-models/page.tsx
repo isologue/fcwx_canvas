@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, InputNumber, Modal, Select, Switch, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { GripVertical, Download, Plus, Trash2, Upload } from "lucide-react";
+import { ChevronDown, ChevronUp, GripVertical, Download, Plus, Trash2, Upload } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS } from "@/app/admin/components/capability-picker";
@@ -179,6 +179,19 @@ export default function AdminUserModelsPage() {
         setGroups((prev) => [...prev, draft]);
     };
 
+    const moveGroup = (group: Group, direction: -1 | 1) => {
+        const index = groups.findIndex((item) => item.id === group.id);
+        const target = index + direction;
+        if (index < 0 || target < 0 || target >= groups.length) return;
+        const previous = new Map(groups.map((item) => [item.id, item.sortOrder]));
+        const ordered = groups.map((item, order) => ({ ...item, sortOrder: order }));
+        [ordered[index], ordered[target]] = [ordered[target], ordered[index]];
+        const next = ordered.map((item, order) => ({ ...item, sortOrder: order }));
+        setGroups(next);
+        for (const item of next) {
+            if (!isDraft(item) && previous.get(item.id) !== item.sortOrder) void saveGroup(item, { sortOrder: item.sortOrder });
+        }
+    };
     const createGroup = async (group: Group) => {
         const name = group.name.trim();
         if (!name) {
@@ -577,8 +590,25 @@ export default function AdminUserModelsPage() {
                                         />
                                     </div>
                                     <span className="text-xs text-fg-faint">排序</span>
-                                    <div className="w-16">
-                                        <InlineNumber value={group.sortOrder} min={0} onCommit={(next) => void saveGroup(group, { sortOrder: next })} />
+                                    <div className="flex flex-col items-center">
+                                        <button
+                                            type="button"
+                                            aria-label="分组上移"
+                                            disabled={groups.findIndex((item) => item.id === group.id) <= 0}
+                                            onClick={() => moveGroup(group, -1)}
+                                            className="rounded p-0.5 text-fg-faint transition hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-25"
+                                        >
+                                            <ChevronUp className="size-3.5" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            aria-label="分组下移"
+                                            disabled={groups.findIndex((item) => item.id === group.id) >= groups.length - 1}
+                                            onClick={() => moveGroup(group, 1)}
+                                            className="rounded p-0.5 text-fg-faint transition hover:bg-surface-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-25"
+                                        >
+                                            <ChevronDown className="size-3.5" />
+                                        </button>
                                     </div>
                                     <Switch size="small" checked={group.enabled} onChange={(next) => void saveGroup(group, { enabled: next })} />
                                     <Button size="small" onClick={() => setBatchTarget(group)}>
