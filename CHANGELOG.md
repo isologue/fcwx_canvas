@@ -2,6 +2,8 @@
 
 ## Unreleased
 
++ [清理] 移除 GHCR 自动构建 workflow，镜像继续由 Docker Hub 发布。
+
 ## v0.21.3 - 2026-12-04
 
 + [优化] MJ 质量参数提示部分版本不支持。
