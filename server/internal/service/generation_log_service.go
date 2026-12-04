@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 )
 
 // 低于此长度不当作二进制内容，避免把普通长文本误判成 base64。
 const compactBinaryMinLength = 4096
+
+// 同步接口没有上游 task，切页后仍可能在后台请求；超过这个时间仍无结果才判中断。
+const syncImagePendingTTL = 11 * time.Minute
 
 // 判断一个字符串是否整段是 base64（可带 data URI 前缀）。
 var base64ValuePattern = regexp.MustCompile(`^(?:data:[^;,]+;base64,)?[A-Za-z0-9+/\r\n]+={0,2}$`)
@@ -308,6 +312,14 @@ func normalizeImageLogItem(item map[string]any) map[string]any {
 	task, hasTask := item["task"].(map[string]any)
 	pollable := hasTask && task != nil && (status == "waiting" || status == "creating")
 	if !pollable {
+		// 同步图片请求没有 task，但页面切走后旧实例仍会跑完；在 TTL 内保留生成中，
+		// 等后台结果写回或前端重新发起，避免切页回来立刻显示中断。
+		if pending, _ := item["syncPending"].(bool); pending && (status == "waiting" || status == "creating") {
+			startedAt := numberOrZero(item["taskCreatedAt"])
+			if startedAt > 0 && time.Since(time.UnixMilli(int64(startedAt))) < syncImagePendingTTL {
+				return item
+			}
+		}
 		item["status"] = "failed"
 		delete(item, "task")
 		item["error"] = "生成已中断，未保存可恢复的任务或图片，请重新生成"

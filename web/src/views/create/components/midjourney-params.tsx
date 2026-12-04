@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, Input, InputNumber, Popover, Select, Switch } from "antd";
 import { SlidersHorizontal } from "lucide-react";
 
@@ -31,6 +31,7 @@ const AR_OPTIONS = [
     { value: "21:9", label: "21:9" },
 ];
 
+// 只管理这些参数；提示词里的其它内容（包括手写的 --sref / --cref 等）保持原样。
 const QUALITY_OPTIONS = [
     { value: "", label: "不指定" },
     { value: "0.25", label: "0.25" },
@@ -40,7 +41,6 @@ const QUALITY_OPTIONS = [
     { value: "4", label: "4" },
 ];
 
-// 只管理这些参数；提示词里的其它内容（包括手写的 --sref / --cref 等）保持原样。
 const VALUE_FLAGS = ["ar", "s", "q", "chaos", "seed", "weird", "iw"] as const;
 const BOOL_FLAGS = ["raw", "tile", "hd"] as const;
 
@@ -114,6 +114,47 @@ function updatePrompt(prompt: string, params: MjParams): string {
     return suffix ? `${base}${base ? " " : ""}${suffix}` : base;
 }
 
+function MjField({ label, flag, hint, children }: { label: string; flag: string; hint: string; children: ReactNode }) {
+    return (
+        <label className="flex min-w-0 flex-col gap-1">
+            <span className="flex items-center justify-between gap-2 text-xs text-fg-muted">
+                <span>{label}</span>
+                <span className="shrink-0 text-fg-faint">{flag}</span>
+            </span>
+            {children}
+            <span className="text-[10px] leading-4 text-fg-faint">{hint}</span>
+        </label>
+    );
+}
+
+function MjToggle({
+    label,
+    flag,
+    hint,
+    checked,
+    onChange,
+    className = "",
+}: {
+    label: string;
+    flag: string;
+    hint?: string;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+    className?: string;
+}) {
+    return (
+        <div className={`flex items-center justify-between rounded-md border border-line px-2.5 py-1.5 ${className}`}>
+            <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs text-fg-muted">
+                    <span>{label}</span>
+                    <span className="text-fg-faint">{flag}</span>
+                </div>
+                {hint ? <div className="mt-0.5 text-[10px] leading-4 text-fg-faint">{hint}</div> : null}
+            </div>
+            <Switch size="small" checked={checked} onChange={onChange} />
+        </div>
+    );
+}
 /**
  * Midjourney 参数气泡：配置后把参数追加到提示词末尾。
  *
@@ -136,73 +177,63 @@ export function MidjourneyParamsButton({ prompt, onChange }: { prompt: string; o
     };
 
     const content = (
-        <div className="w-[300px]">
-            <p className="mb-3 text-xs text-fg-muted">配置后会追加到提示词末尾；关闭气泡不会移除已追加的参数。</p>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-2">
-                <label className="text-xs text-fg-muted">
-                    比例 <span className="text-fg-faint">--ar</span>
-                    <Select className="mt-1 w-full" size="small" value={params.ar || ""} options={AR_OPTIONS} onChange={(value) => update({ ...params, ar: value || undefined })} />
-                </label>
-                <label className="text-xs text-fg-muted">
-                    质量 <span className="text-fg-faint">--q</span>
+        <div className="w-[360px]">
+            <p className="mb-3 text-xs text-fg-muted">配置后会追加到提示词末尾；关闭气泡不会移除已追加的参数。质量参数仅部分 MJ 版本支持，上游拒绝时请改为不指定。</p>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                <MjField label="比例" flag="--ar" hint="按画面方向选择，可不指定">
+                    <Select className="w-full" size="small" value={params.ar || ""} options={AR_OPTIONS} onChange={(value) => update({ ...params, ar: value || undefined })} />
+                </MjField>
+                <MjField label="质量" flag="--q" hint="0.25 / 0.5 / 1 / 2 / 4；部分 MJ 版本不支持">
                     <Select
-                        className="mt-1 w-full"
+                        className="w-full"
                         size="small"
                         value={params.q === null || params.q === undefined ? "" : String(params.q)}
                         options={QUALITY_OPTIONS}
                         onChange={(value) => update({ ...params, q: value ? Number(value) : null })}
                     />
-                </label>
-                <label className="text-xs text-fg-muted">
-                    风格化 <span className="text-fg-faint">--s</span>
-                    <InputNumber className="mt-1 w-full" size="small" min={0} max={1000} value={params.s ?? null} onChange={(value) => update({ ...params, s: value })} />
-                </label>
-                <label className="text-xs text-fg-muted">
-                    差异 <span className="text-fg-faint">--chaos</span>
-                    <InputNumber className="mt-1 w-full" size="small" min={0} max={100} value={params.chaos ?? null} onChange={(value) => update({ ...params, chaos: value })} />
-                </label>
-                <label className="text-xs text-fg-muted">
-                    种子 <span className="text-fg-faint">--seed</span>
-                    <InputNumber className="mt-1 w-full" size="small" min={0} max={4294967295} value={params.seed ?? null} onChange={(value) => update({ ...params, seed: value })} />
-                </label>
-                <label className="text-xs text-fg-muted">
-                    怪诞 <span className="text-fg-faint">--weird</span>
-                    <InputNumber className="mt-1 w-full" size="small" min={0} max={3000} value={params.weird ?? null} onChange={(value) => update({ ...params, weird: value })} />
-                </label>
-                <label className="text-xs text-fg-muted">
-                    参考图权重 <span className="text-fg-faint">--iw</span>
-                    <InputNumber className="mt-1 w-full" size="small" min={0} max={3} step={0.1} value={params.iw ?? null} onChange={(value) => update({ ...params, iw: value })} />
-                </label>
-                <div className="col-span-2">
-                    <div className="text-xs text-fg-muted">
-                        排除内容 <span className="text-fg-faint">--no</span>
+                </MjField>                <MjField label="风格化" flag="--s" hint="0 – 1000，数值越高越艺术化">
+                    <InputNumber className="w-full" size="small" min={0} max={1000} placeholder="0 – 1000" value={params.s ?? null} onChange={(value) => update({ ...params, s: value })} />
+                </MjField>
+                <MjField label="差异" flag="--chaos" hint="0 – 100，数值越高越发散">
+                    <InputNumber className="w-full" size="small" min={0} max={100} placeholder="0 – 100" value={params.chaos ?? null} onChange={(value) => update({ ...params, chaos: value })} />
+                </MjField>
+                <MjField label="种子" flag="--seed" hint="0 – 4294967295，用于复现同一结果">
+                    <InputNumber className="w-full" size="small" min={0} max={4294967295} placeholder="0 – 4294967295" value={params.seed ?? null} onChange={(value) => update({ ...params, seed: value })} />
+                </MjField>
+                <MjField label="怪诞" flag="--weird" hint="0 – 3000，数值越高越怪诞">
+                    <InputNumber className="w-full" size="small" min={0} max={3000} placeholder="0 – 3000" value={params.weird ?? null} onChange={(value) => update({ ...params, weird: value })} />
+                </MjField>
+                <MjField label="参考图权重" flag="--iw" hint="0 – 3，数值越高越贴近参考图">
+                    <InputNumber className="w-full" size="small" min={0} max={3} step={0.1} placeholder="0 – 3" value={params.iw ?? null} onChange={(value) => update({ ...params, iw: value })} />
+                </MjField>
+                <div className="col-span-2 flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-xs text-fg-muted">
+                        <span>排除内容</span>
+                        <span className="text-fg-faint">--no</span>
                     </div>
-                    <Input className="mt-1" size="small" placeholder="例如：文字，水印" value={params.no || ""} onChange={(event) => update({ ...params, no: event.target.value })} />
+                    <Input size="small" placeholder="例如：文字，水印" value={params.no || ""} onChange={(event) => update({ ...params, no: event.target.value })} />
+                    <span className="text-[10px] text-fg-faint">多个排除词用空格分隔</span>
                 </div>
-                <label className="flex items-center justify-between text-xs text-fg-muted">
-                    原始风格 <span className="text-fg-faint">--raw</span>
-                    <Switch size="small" checked={Boolean(params.raw)} onChange={(checked) => update({ ...params, raw: checked })} />
-                </label>
-                <label className="flex items-center justify-between text-xs text-fg-muted">
-                    平铺 <span className="text-fg-faint">--tile</span>
-                    <Switch size="small" checked={Boolean(params.tile)} onChange={(checked) => update({ ...params, tile: checked })} />
-                </label>
-                <label className="col-span-2 flex items-center justify-between text-xs text-fg-muted">
-                    <span>
-                        HD 模式 <span className="text-fg-faint">--hd</span>
-                        <span className="ml-1 text-[10px] text-fg-faint">可能提高成本/耗时，效果依版本而定</span>
-                    </span>
-                    <Switch size="small" checked={Boolean(params.hd)} onChange={(checked) => update({ ...params, hd: checked })} />
-                </label>
             </div>
-            <div className="mt-3 flex justify-end">
+            <div className="mt-3 grid grid-cols-2 gap-2">
+                <MjToggle label="原始风格" flag="--raw" checked={Boolean(params.raw)} onChange={(checked) => update({ ...params, raw: checked })} />
+                <MjToggle label="平铺" flag="--tile" checked={Boolean(params.tile)} onChange={(checked) => update({ ...params, tile: checked })} />
+            </div>
+            <MjToggle
+                className="mt-2 w-full"
+                label="HD 模式"
+                flag="--hd"
+                hint="可能提高成本/耗时，效果依版本而定"
+                checked={Boolean(params.hd)}
+                onChange={(checked) => update({ ...params, hd: checked })}
+            />
+            <div className="mt-3 flex justify-end border-t border-line pt-2">
                 <Button size="small" type="text" onClick={() => update({})}>
                     清空参数
                 </Button>
             </div>
         </div>
     );
-
     return (
         <Popover open={open} onOpenChange={setOpen} trigger="click" placement="topLeft" content={content} title="Midjourney 参数">
             <button type="button" className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition ${activeCount ? "border-fg bg-surface-hover" : "border-line hover:bg-surface-hover"}`}>

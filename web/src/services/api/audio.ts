@@ -179,6 +179,8 @@ function statusMessage(status: number | undefined, fallback: string) {
     if (status === 404) return "接口地址不存在（404），请检查 Base URL 和模型选择";
     if (status === 502) return "网关错误（502），接口服务暂时不可用，请稍后重试";
     if (status === 503) return "服务繁忙（503），请稍后重试";
+    if (status === 500) return "请求失败（HTTP 500），上游或代理服务异常，请查看调用日志或稍后重试";
+    if (status === 504) return "网关超时（504），上游长时间没有响应，请稍后重试";
     return status ? `请求失败（HTTP ${status}），请检查 Base URL 和 API Key 是否正确` : fallback;
 }
 

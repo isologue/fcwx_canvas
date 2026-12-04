@@ -24,7 +24,7 @@ import { referenceImageBytes, referenceImageFileError, referenceImagesError } fr
 import { isNonRetryableGenerationError, shortGenerationError } from "@/lib/generation-retry";
 import { isMediaSourceUsable } from "@/lib/media-source";
 import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
-import { buildAiErrorResponseResult, buildReferenceAssetLogParams, reportAiCall } from "@/services/ai-call-log";
+import { buildAiErrorRequestParams, buildAiErrorResponseResult, buildReferenceAssetLogParams, reportAiCall } from "@/services/ai-call-log";
 import { requestAudioGenerationWithCharge, storeGeneratedAudio } from "@/services/api/audio";
 import { audioFormatLabel, audioFormatOptions, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
 import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
@@ -367,7 +367,11 @@ export default function QuickCreatePage() {
 
     const persistLog = useCallback((logId: string) => {
         const latest = logsRef.current.find((entry) => entry.id === logId);
-        if (latest) void logStore.setItem(latest.id, compactImageLogTraces(latest));
+        if (latest) {
+            const compact = compactImageLogTraces(latest);
+            void logStore.setItem(latest.id, compact);
+            if (unmountingRef.current) window.dispatchEvent(new CustomEvent("fcwx:image-log-updated", { detail: compact }));
+        }
     }, []);
 
     const patchItem = useCallback(
@@ -495,6 +499,27 @@ export default function QuickCreatePage() {
         }
         mediaLogIdRef.current = log.videos?.length || log.files?.length || log.audios?.length ? activeLogId : null;
     }, [activeLogId, logs]);
+    // 同步图片请求没有 task，切页后会在旧实例后台完成；监听落库事件，把最终结果同步回新页面。
+    useEffect(() => {
+        const onImageLogUpdated = (event: Event) => {
+            const incoming = (event as CustomEvent<GenerationLog>).detail;
+            if (!incoming?.id) return;
+            const current = logsRef.current;
+            const existing = current.find((entry) => entry.id === incoming.id);
+            if (!existing) {
+                setLogState([incoming, ...current]);
+                return;
+            }
+            const incomingItems = new Map(incoming.items.map((item) => [item.id, item]));
+            const items = existing.items.map((item) => incomingItems.get(item.id) ?? item);
+            const existingIds = new Set(existing.items.map((item) => item.id));
+            for (const item of incoming.items) if (!existingIds.has(item.id)) items.push(item);
+            const merged = finalizeImageLog({ ...existing, items });
+            setLogState(current.map((entry) => (entry.id === merged.id ? merged : entry)));
+        };
+        window.addEventListener("fcwx:image-log-updated", onImageLogUpdated);
+        return () => window.removeEventListener("fcwx:image-log-updated", onImageLogUpdated);
+    }, [setLogState]);
     // 旧页面卸载后，视频/文件/音频请求会继续在后台跑；监听它们写回的最新记录，避免新页面一直停在生成中。
     useEffect(() => {
         const onMediaLogUpdated = (event: Event) => {
@@ -648,9 +673,12 @@ export default function QuickCreatePage() {
             .catch(() => undefined);
         return () => {
             unmountingRef.current = true;
-            // 卸载（切菜单）时只中止图片槽位（有 task 可续）；视频/文件/音频让请求在后台跑完并落库。
+            // 有上游 task 的图片可以暂停后续跑；同步请求（没有 task）继续在后台完成并落库，切页不取消。
             itemAbortsRef.current.forEach((controller, key) => {
-                if (!key.startsWith("media:")) controller.abort();
+                if (key.startsWith("media:")) return;
+                const [logId, itemId] = key.split(":");
+                const item = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+                if (item?.task) controller.abort();
             });
         };
     }, [setLogState]);
@@ -833,7 +861,11 @@ export default function QuickCreatePage() {
         } finally {
             // 转存结果要落回本地记录，否则刷新后还是上游临时地址。
             const latest = logsRef.current.find((entry) => entry.id === input.logId);
-            if (latest) void logStore.setItem(latest.id, compactImageLogTraces(latest));
+            if (latest) {
+                const compact = compactImageLogTraces(latest);
+                void logStore.setItem(latest.id, compact);
+                if (unmountingRef.current) window.dispatchEvent(new CustomEvent("fcwx:image-log-updated", { detail: compact }));
+            }
         }
     };
 
@@ -896,7 +928,7 @@ export default function QuickCreatePage() {
         const startedAt = Date.now();
         // trace 保留上游原始请求/响应，最终写进调用日志；失败时也要带上。
         let trace: { requestParams?: unknown; responseResult?: unknown } = {};
-        patchItem(logId, itemId, { status: "creating", taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
+        patchItem(logId, itemId, { status: "creating", syncPending: true, taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
         try {
             const start = await createImageGenerationTask(config, text, refs, mask, { signal, deferChargeSettlement: true });
             const chargeRequestId = start.mode === "immediate" ? start.chargeRequestId : start.task?.chargeRequestId;
@@ -979,6 +1011,7 @@ export default function QuickCreatePage() {
                 upstreamDurationSeconds: (Date.now() - startedAt) / 1000,
                 requestParams:
                     trace.requestParams ??
+                    buildAiErrorRequestParams(error) ??
                     fallbackImageLogParams(text, config, refs.length),
                 responseResult: buildAiErrorResponseResult(error) ?? trace.responseResult,
                 errorMessage: message2,
@@ -1139,7 +1172,7 @@ export default function QuickCreatePage() {
         abortRef.current = controller;
         const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1", userModelId };
         const requestMeta: ItemRequestMeta = { model: userModel?.name || model, userModelId, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
-        const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const, requestMeta }));
+        const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const, syncPending: true, taskCreatedAt: Date.now(), requestMeta }));
         /*
          * 同一次会话里多次生成要累加，不能把上一次的结果冲掉。
          * 只有点了「新建」（activeLogId 为空）才另起一条记录。
@@ -1307,7 +1340,7 @@ export default function QuickCreatePage() {
             ...log,
             model: imageModel,
             status: "生成中",
-            items: [...log.items, { id: itemId, status: "creating", requestMeta }],
+            items: [...log.items, { id: itemId, status: "creating", syncPending: true, taskCreatedAt: Date.now(), requestMeta }],
         }));
         const controller = new AbortController();
         abortRef.current = controller;

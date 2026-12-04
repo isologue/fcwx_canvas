@@ -49,6 +49,8 @@ export type ImageGenerationLogItem = {
     requestMeta?: ItemRequestMeta;
     task?: ImageGenerationTask;
     progress?: number;
+    /** 同步请求没有 task，切页后台完成期间保留生成中状态。 */
+    syncPending?: boolean;
     taskCreatedAt?: number;
     resultReceivedAt?: number;
     waitingDurationMs?: number;
