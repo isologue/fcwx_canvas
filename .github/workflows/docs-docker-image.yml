@@ -1,8 +1,7 @@
 name: Docs Docker image
 
+# 默认不跟随 tag 自动构建 GHCR；需要时手动触发。
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:

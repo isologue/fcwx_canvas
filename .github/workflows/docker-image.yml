@@ -1,8 +1,7 @@
 name: Docker image
 
+# 默认不跟随 tag 自动构建 GHCR；本仓库使用 Docker Hub 发布。
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
