@@ -60,9 +60,12 @@ function aiHeaders(config: AiConfig, contentType?: string) {
 }
 
 // 视频任务结束时上报一条 AI 调用日志（每个任务只报一次）。函数名沿用以兼容调用方。
+const reportedVideoTaskLogs = new Set<string>();
 export async function settleVideoTaskCredits(task: VideoGenerationTask, status: "success" | "failed", extra?: { errorMessage?: string; result?: unknown; upstreamDurationSeconds?: number; localProcessingDurationSeconds?: number }) {
-    if (!task.logReported) {
+    const logKey = `${task.provider}:${task.id}:${task.createdAt}`;
+    if (!task.logReported && !reportedVideoTaskLogs.has(logKey)) {
         task.logReported = true;
+        reportedVideoTaskLogs.add(logKey);
         void reportAiCall({
             kind: "video",
             model: task.logModel || task.model,

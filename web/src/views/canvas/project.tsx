@@ -375,6 +375,7 @@ function InfiniteCanvasPage() {
     const isGroupingRef = useRef(false);
     const pendingConnectionCreateRef = useRef(pendingConnectionCreate);
     const generationRequestsRef = useRef(new Map<string, CanvasGenerationRequest>());
+    const canvasUnmountedRef = useRef(false);
     const canvasTaskTimersRef = useRef(new Map<string, number>());
     const activeCanvasTaskIdsRef = useRef(new Set<string>());
     const canvasTaskWaitersRef = useRef(new Map<string, CanvasTaskWaiter>());
@@ -470,6 +471,7 @@ function InfiniteCanvasPage() {
 
     const pollCanvasGenerationTask = useCallback(
         async (nodeId: string, manual = false) => {
+            if (canvasUnmountedRef.current) return;
             const node = nodesRef.current.find((item) => item.id === nodeId);
             const task = node?.metadata?.generationTask;
             if (!node || !task || activeCanvasTaskIdsRef.current.has(nodeId)) return;
@@ -507,6 +509,7 @@ function InfiniteCanvasPage() {
                               );
                     canvasPollErrorsRef.current.delete(nodeId);
                 } catch (pollError) {
+                    if (canvasUnmountedRef.current) return;
                     if (isGenerationCanceled(pollError)) {
                         canvasPollErrorsRef.current.delete(nodeId);
                         markCanvasTaskCanceled(nodeId, task.id);
@@ -530,6 +533,7 @@ function InfiniteCanvasPage() {
                     if (manual) message.warning(pollError instanceof Error ? `查询失败，将自动重试：${pollError.message}` : "查询失败，将自动重试");
                     return;
                 }
+                if (canvasUnmountedRef.current) return;
                 if (state.status === "pending") {
                     const now = Date.now();
                     setNodes((prev) =>
@@ -937,8 +941,12 @@ function InfiniteCanvasPage() {
 
     useEffect(
         () => () => {
+            canvasUnmountedRef.current = true;
             canvasTaskTimersRef.current.forEach((timer) => window.clearTimeout(timer));
             canvasTaskTimersRef.current.clear();
+            // 离开画布后旧实例不能继续轮询/本地处理，否则新实例恢复任务时会重复下载、上传和上报日志。
+            generationRequestsRef.current.forEach((request) => request.controller.abort());
+            generationRequestsRef.current.clear();
         },
         [],
     );
