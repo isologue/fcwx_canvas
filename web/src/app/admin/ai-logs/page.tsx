@@ -59,8 +59,8 @@ export default function AdminAiLogsPage() {
     const [keyword, setKeyword] = useState("");
     const [detail, setDetail] = useState<AiCallLog | null>(null);
 
-    const load = useCallback(async () => {
-        setLoading(true);
+    const load = useCallback(async (silent = false) => {
+        if (!silent) setLoading(true);
         try {
             const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
             if (kind) query.set("kind", kind);
@@ -75,14 +75,22 @@ export default function AdminAiLogsPage() {
             setLogs(payload.data?.logs || []);
             setTotal(payload.data?.total || 0);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "加载失败");
+            if (!silent) message.error(error instanceof Error ? error.message : "加载失败");
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
     }, [page, pageSize, kind, status, keyword, message]);
 
     useEffect(() => {
         void load();
+    }, [load]);
+
+    // 画布里的异步任务会在后台完成，日志页保持静默刷新，切出去也能看到新记录。
+    useEffect(() => {
+        const timer = window.setInterval(() => {
+            if (document.visibilityState === "visible") void load(true);
+        }, 10_000);
+        return () => window.clearInterval(timer);
     }, [load]);
 
     const columns: ColumnsType<AiCallLog> = [

@@ -371,3 +371,7 @@ function readSizeDimensions(size: string) {
 }
 
 export function videoModeLabel(value: string) { return value === "reference" ? "全能参考" : "首尾帧"; }
+
+export function videoWorkflowLabel(value: string) {
+    return miniMaxWorkflowOptions.find((item) => item.value === (value || "none"))?.label || value || "无";
+}

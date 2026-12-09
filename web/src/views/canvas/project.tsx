@@ -109,6 +109,16 @@ import type { ReferenceAudio } from "@/types/media";
 // 内置节点注册到统一注册表(模块加载时执行一次)
 registerBuiltinNodes();
 
+type BackgroundCanvasTaskOutcome =
+    | { kind: "video"; video: UploadedFile; waitingDurationMs: number; renderDurationMs: number; width: number; height: number; x: number; y: number }
+    | { kind: "image"; image: UploadedImage; waitingDurationMs: number; renderDurationMs: number; width: number; height: number; x: number; y: number }
+    | { kind: "error"; error: string };
+
+// 画布组件卸载后，旧实例继续把已经提交的异步任务处理完；新实例只接管结果，避免重复轮询和本地转存。
+const backgroundCanvasTaskKeys = new Set<string>();
+const backgroundCanvasTaskOutcomes = new Map<string, BackgroundCanvasTaskOutcome>();
+const backgroundCanvasTaskKey = (projectId: string, nodeId: string, taskId: string) => `${projectId}:${nodeId}:${taskId}`;
+
 type CanvasClipboard = {
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
@@ -452,6 +462,43 @@ function InfiniteCanvasPage() {
         [clearCanvasTaskTimer],
     );
 
+    // 旧实例卸载后把异步结果留给新实例；新实例不再重复轮询，只应用结果并触发项目保存。
+    const publishBackgroundOutcome = useCallback(
+        (nodeId: string, taskId: string, outcome?: BackgroundCanvasTaskOutcome) => {
+            const key = backgroundCanvasTaskKey(projectId, nodeId, taskId);
+            backgroundCanvasTaskKeys.delete(key);
+            if (!canvasUnmountedRef.current) return;
+            if (outcome) backgroundCanvasTaskOutcomes.set(key, outcome);
+            window.dispatchEvent(new CustomEvent("fcwx:canvas-task-finished", { detail: { projectId, nodeId, taskId } }));
+        },
+        [projectId],
+    );
+
+    const applyBackgroundOutcome = useCallback((nodeId: string, outcome: BackgroundCanvasTaskOutcome) => {
+        setNodes((prev) =>
+            prev.map((item) => {
+                if (item.id !== nodeId) return item;
+                if (outcome.kind === "error") {
+                    return { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, generationTask: undefined, errorDetails: outcome.error } };
+                }
+                return {
+                    ...item,
+                    width: outcome.width,
+                    height: outcome.height,
+                    position: { x: outcome.x, y: outcome.y },
+                    metadata: {
+                        ...item.metadata,
+                        ...(outcome.kind === "image" ? imageMetadata(outcome.image) : videoMetadata(outcome.video)),
+                        generationTask: undefined,
+                        waitingDurationMs: outcome.waitingDurationMs,
+                        renderDurationMs: outcome.renderDurationMs,
+                        errorDetails: undefined,
+                    },
+                };
+            }),
+        );
+    }, []);
+
     const markCanvasTaskCanceled = useCallback(
         (nodeId: string, taskId: string) => {
             const current = nodesRef.current.find((item) => item.id === nodeId);
@@ -471,10 +518,10 @@ function InfiniteCanvasPage() {
 
     const pollCanvasGenerationTask = useCallback(
         async (nodeId: string, manual = false) => {
-            if (canvasUnmountedRef.current) return;
             const node = nodesRef.current.find((item) => item.id === nodeId);
             const task = node?.metadata?.generationTask;
             if (!node || !task || activeCanvasTaskIdsRef.current.has(nodeId)) return;
+            backgroundCanvasTaskKeys.add(backgroundCanvasTaskKey(projectId, nodeId, task.id));
             activeCanvasTaskIdsRef.current.add(nodeId);
             clearCanvasTaskTimer(nodeId);
             const controller = generationRequestsRef.current.get(nodeId)?.controller;
@@ -509,10 +556,10 @@ function InfiniteCanvasPage() {
                               );
                     canvasPollErrorsRef.current.delete(nodeId);
                 } catch (pollError) {
-                    if (canvasUnmountedRef.current) return;
                     if (isGenerationCanceled(pollError)) {
                         canvasPollErrorsRef.current.delete(nodeId);
                         markCanvasTaskCanceled(nodeId, task.id);
+                        publishBackgroundOutcome(nodeId, task.id, { kind: "error", error: "生成请求已取消，请重新生成" });
                         return;
                     }
                     const pollErrors = (canvasPollErrorsRef.current.get(nodeId) || 0) + 1;
@@ -533,7 +580,6 @@ function InfiniteCanvasPage() {
                     if (manual) message.warning(pollError instanceof Error ? `查询失败，将自动重试：${pollError.message}` : "查询失败，将自动重试");
                     return;
                 }
-                if (canvasUnmountedRef.current) return;
                 if (state.status === "pending") {
                     const now = Date.now();
                     setNodes((prev) =>
@@ -618,6 +664,7 @@ function InfiniteCanvasPage() {
                     chargeSettled = true;
                     const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
                     const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
+                    publishBackgroundOutcome(nodeId, task.id, { kind: "image", image: uploaded, waitingDurationMs, renderDurationMs, width: size.width, height: size.height, x: node.position.x, y: node.position.y });
                     setNodes((prev) =>
                         prev.map((item) =>
                             item.id === nodeId
@@ -672,6 +719,16 @@ function InfiniteCanvasPage() {
                 }
                 const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
                 const size = fitNodeSize(video.width || node.width, video.height || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                publishBackgroundOutcome(nodeId, task.id, {
+                    kind: "video",
+                    video,
+                    waitingDurationMs,
+                    renderDurationMs,
+                    width: size.width,
+                    height: size.height,
+                    x: node.position.x + node.width / 2 - size.width / 2,
+                    y: node.position.y + node.height / 2 - size.height / 2,
+                });
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === nodeId
@@ -699,6 +756,7 @@ function InfiniteCanvasPage() {
                     return;
                 }
                 const errorDetails = error instanceof Error ? error.message : "生成失败";
+                publishBackgroundOutcome(nodeId, task.id, { kind: "error", error: errorDetails });
                 if (!chargeSettled) {
                     void settleGenerationCharge(task.chargeRequestId || "", "failed", errorDetails);
                     chargeSettled = true;
@@ -727,7 +785,7 @@ function InfiniteCanvasPage() {
                 activeCanvasTaskIdsRef.current.delete(nodeId);
             }
         },
-        [clearCanvasTaskTimer, effectiveConfig, finishCanvasTask, markCanvasTaskCanceled, message, projectId, scheduleCanvasTaskPoll],
+        [clearCanvasTaskTimer, effectiveConfig, finishCanvasTask, markCanvasTaskCanceled, message, projectId, publishBackgroundOutcome, scheduleCanvasTaskPoll],
     );
 
     useLayoutEffect(() => {
@@ -935,18 +993,38 @@ function InfiniteCanvasPage() {
         nodesRef.current.forEach((node) => {
             if (node.metadata?.status !== NODE_STATUS_LOADING || !node.metadata.generationTask || resumedCanvasTaskIdsRef.current.has(node.id)) return;
             resumedCanvasTaskIdsRef.current.add(node.id);
+            const key = backgroundCanvasTaskKey(projectId, node.id, node.metadata.generationTask.id);
+            const outcome = backgroundCanvasTaskOutcomes.get(key);
+            if (outcome) {
+                backgroundCanvasTaskOutcomes.delete(key);
+                backgroundCanvasTaskKeys.delete(key);
+                applyBackgroundOutcome(node.id, outcome);
+                return;
+            }
+            // 旧画布实例还在后台处理同一个任务时，新实例只等结果，不再开第二条轮询。
+            if (backgroundCanvasTaskKeys.has(key)) return;
             scheduleCanvasTaskPoll(node.id, 100);
         });
-    }, [projectLoaded, scheduleCanvasTaskPoll]);
+    }, [applyBackgroundOutcome, projectId, projectLoaded, scheduleCanvasTaskPoll]);
+
+    useEffect(() => {
+        if (!projectLoaded) return;
+        const onTaskFinished = (event: Event) => {
+            const detail = (event as CustomEvent<{ projectId: string; nodeId: string; taskId: string }>).detail;
+            if (!detail || detail.projectId !== projectId) return;
+            const key = backgroundCanvasTaskKey(detail.projectId, detail.nodeId, detail.taskId);
+            const outcome = backgroundCanvasTaskOutcomes.get(key);
+            if (!outcome) return;
+            backgroundCanvasTaskOutcomes.delete(key);
+            applyBackgroundOutcome(detail.nodeId, outcome);
+        };
+        window.addEventListener("fcwx:canvas-task-finished", onTaskFinished);
+        return () => window.removeEventListener("fcwx:canvas-task-finished", onTaskFinished);
+    }, [applyBackgroundOutcome, projectId, projectLoaded]);
 
     useEffect(
         () => () => {
             canvasUnmountedRef.current = true;
-            canvasTaskTimersRef.current.forEach((timer) => window.clearTimeout(timer));
-            canvasTaskTimersRef.current.clear();
-            // 离开画布后旧实例不能继续轮询/本地处理，否则新实例恢复任务时会重复下载、上传和上报日志。
-            generationRequestsRef.current.forEach((request) => request.controller.abort());
-            generationRequestsRef.current.clear();
         },
         [],
     );
@@ -1123,7 +1201,7 @@ function InfiniteCanvasPage() {
     const createConnectedNode = useCallback(
         (type: CanvasNodeType.Image | CanvasNodeType.Text | CanvasNodeType.Config | CanvasNodeType.Video | CanvasNodeType.Audio, pending: PendingConnectionCreate) => {
             const metadata = type === CanvasNodeType.Config ? { model: effectiveConfig.imageModel || effectiveConfig.model, resolution: effectiveConfig.resolution, size: effectiveConfig.size, count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count) } : undefined;
-            const newNode = createCanvasNode(type, pending.position, metadata);
+            const newNode = type === CanvasNodeType.Video ? applyNodeConfigPatch(createCanvasNode(type, pending.position, metadata), { size: effectiveConfig.size }) : createCanvasNode(type, pending.position, metadata);
             const connection = normalizeConnection(pending.connection.nodeId, newNode.id, [...nodesRef.current, newNode], pending.connection.handleType);
             if (!connection) {
                 message.warning("配置节点之间不能连接");
@@ -1331,7 +1409,7 @@ function InfiniteCanvasPage() {
                           count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
                       }
                     : undefined;
-            const newNode = createCanvasNode(type, targetPosition, configMetadata);
+            const newNode = type === CanvasNodeType.Video ? applyNodeConfigPatch(createCanvasNode(type, targetPosition, configMetadata), { size: effectiveConfig.size }) : createCanvasNode(type, targetPosition, configMetadata);
 
             setNodes((prev) => [...prev, newNode]);
             setSelectedNodeIds(new Set([newNode.id]));
@@ -2473,6 +2551,7 @@ function InfiniteCanvasPage() {
         // 节点里的视频参数用的是 seconds / generateAudio / watermark 这些短键名。
         if (typeof patch.seconds === "string") updateConfig("videoSeconds", patch.seconds);
         if (typeof patch.videoMode === "string") updateConfig("videoMode", patch.videoMode);
+        if (typeof patch.videoWorkflowId === "string") updateConfig("videoWorkflowId", patch.videoWorkflowId);
         if (typeof patch.generateAudio === "string") updateConfig("videoGenerateAudio", patch.generateAudio);
         if (typeof patch.watermark === "string") updateConfig("videoWatermark", patch.watermark);
         if (typeof patch.vquality === "string") updateConfig("vquality", patch.vquality);
