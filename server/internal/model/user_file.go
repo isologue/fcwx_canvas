@@ -10,12 +10,15 @@ import (
 // 之所以不落磁盘，是为了让单机部署也能随数据库一起备份迁移；
 // 文件量大时可以再叠加 WebDAV 作为外部镜像，见 StorageService。
 type UserFile struct {
-	UserID     string    `gorm:"column:user_id;type:text;primaryKey" json:"userId"`
-	StorageKey string    `gorm:"column:storage_key;type:text;primaryKey" json:"storageKey"`
-	MimeType   string    `gorm:"column:mime_type;type:text;not null" json:"mimeType"`
-	Bytes      int64     `gorm:"column:bytes;type:bigint;not null;default:0" json:"bytes"`
-	Content    []byte    `gorm:"column:content;not null" json:"-"`
-	UpdatedAt  time.Time `gorm:"column:updated_at;not null;default:now()" json:"updatedAt"`
+	UserID     string `gorm:"column:user_id;type:text;primaryKey" json:"userId"`
+	StorageKey string `gorm:"column:storage_key;type:text;primaryKey" json:"storageKey"`
+	// JobID 记录这条文件由哪个生成任务写入，与文件内容在同一次保存里落库。
+	// 进程在「产物已保存、产物键尚未落库」之间崩溃时，重启可据此反查产物。
+	JobID     string    `gorm:"column:job_id;type:text;not null;default:''" json:"jobId"`
+	MimeType  string    `gorm:"column:mime_type;type:text;not null" json:"mimeType"`
+	Bytes     int64     `gorm:"column:bytes;type:bigint;not null;default:0" json:"bytes"`
+	Content   []byte    `gorm:"column:content;not null" json:"-"`
+	UpdatedAt time.Time `gorm:"column:updated_at;not null;default:now()" json:"updatedAt"`
 }
 
 func (UserFile) TableName() string { return "user_files" }

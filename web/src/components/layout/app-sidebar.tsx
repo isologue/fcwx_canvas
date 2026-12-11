@@ -1,7 +1,7 @@
 "use client";
 
 import type { LucideIcon } from "lucide-react";
-import { Bot, Coins, Database, FileText, GalleryHorizontal, Images, Layers, Plug, ScrollText, Settings2, Sparkles, Ticket, Users, Video, Wallet, Wand2 } from "lucide-react";
+import { Bot, Coins, Cpu, Database, FileText, GalleryHorizontal, Images, Layers, Plug, ScrollText, Settings2, Sparkles, Ticket, Users, Video, Wallet, Wand2 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -51,6 +51,7 @@ export function AppSidebar({ collapsed = false }: { collapsed?: boolean } = {}) 
                           { href: "/admin/resources", label: "资源管理", icon: Database },
                           { href: "/admin/users", label: "用户管理", icon: Users },
                           { href: "/admin/ai-logs", label: "调用日志", icon: ScrollText },
+                          { href: "/admin/generation-jobs", label: "生成任务", icon: Cpu },
                       ],
                   },
               ]

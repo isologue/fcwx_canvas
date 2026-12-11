@@ -41,7 +41,7 @@ test("migration only checks data types with local records and preserves existing
         return Response.json({ code: 0, data: { logs: [{ id: "server" }] } });
     }) as typeof fetch;
     expect((await migrateLocalDataToServer(user)).migrated).toBe(false);
-    expect(urls).toEqual(["/api/user/logs/image"]);
+    expect(urls).toEqual(["/go-api/user/logs/image"]);
 });
 
 test("failed or malformed server reads never trigger migration writes or set the completion marker", async () => {

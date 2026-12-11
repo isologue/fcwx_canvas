@@ -5,12 +5,12 @@ import { Check, ChevronRight, Group, Video, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { resolveGenerationModels } from "@/hooks/use-user-model-picker";
-import { createImageGenerationTask, pollImageGenerationTask, requestImageQuestion, type ImageGenerationTask } from "@/services/api/image";
+import { requestImageJob, requestImageQuestion } from "@/services/api/image";
 import { fetchCanvasProject, flushCanvasProjectSaves, queueCanvasProjectSave } from "@/services/api/canvas-projects";
-import { buildAiErrorRequestParams, buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
-import { requestAudioGenerationWithCharge, storeGeneratedAudio } from "@/services/api/audio";
-import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationTask } from "@/services/api/video";
-import { defaultConfig, modelOptionName, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { requestAudioJob } from "@/services/api/audio";
+import { requestVideoJob } from "@/services/api/video";
+import { cancelGenerationJob, generationJobFailure, generationJobItemUrl, generationJobItems, isGenerationUnfinishedError, isJobFinished, readGenerationJob, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
+import { defaultConfig, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { createVideoThumbnail, resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
@@ -18,12 +18,11 @@ import { storageFileUrl } from "@/services/storage-url";
 import { registerGeneratedTextResource } from "@/services/api/resources";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
-import { isMediaSourceUsable } from "@/lib/media-source";
 import { referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
+import { isNonRetryableGenerationError } from "@/lib/generation-retry";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { consumePendingGenerationCharges, settleGenerationCharge } from "@/services/ai-request-guard";
 import { isUserModelValue, userModelIdOf } from "@/stores/use-user-model-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
@@ -104,7 +103,7 @@ import {
     type ViewportTransform,
 } from "@/types/canvas";
 import type { ReferenceImage } from "@/types/image";
-import type { ReferenceAudio } from "@/types/media";
+import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
 // 内置节点注册到统一注册表(模块加载时执行一次)
 registerBuiltinNodes();
@@ -138,8 +137,6 @@ type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> & {
 
 type CanvasSelectionMode = "group" | "batch-download" | "batch-replace" | null;
 
-type CanvasTaskWaiter = { resolve: (value: UploadedImage | UploadedFile) => void; reject: (error: unknown) => void };
-
 type CanvasGenerationRequest = {
     targetNodeId: string;
     originNodeId: string;
@@ -168,71 +165,11 @@ const IMAGE_PROMPT_REVERSE_PRESET = `请根据参考图片反推一段适合用�
 2. 覆盖主体、构图、风格、光线、色彩、材质、镜头和氛围。
 3. 尽量写成可直接用于生图模型的完整提示词。`;
 
-// 画布页图片生成上报 AI 调用日志（在拿到 storageKey 之后调用）。失败静默。
-function reportCanvasImageLog(
-    config: AiConfig,
-    prompt: string,
-    uploaded: { storageKey?: string; width?: number; height?: number; mimeType?: string; bytes?: number },
-    referenceImageCount = 0,
-    hasMask = false,
-    startedAt: number,
-    trace?: { requestParams?: unknown; responseResult?: unknown },
-    resultReceivedAt = Date.now(),
-    completedAt = Date.now(),
-) {
-    const model = modelOptionName(config.model);
-    void reportAiCall({
-        kind: "image",
-        model,
-        status: "success",
-        reason: `image generation: ${model}`,
-        durationSeconds: generationDurationSeconds(startedAt),
-        upstreamDurationSeconds: generationDurationSeconds(startedAt, resultReceivedAt),
-        localProcessingDurationSeconds: generationDurationSeconds(resultReceivedAt, completedAt),
-        requestParams:
-            trace?.requestParams ??
-            {
-                prompt,
-                model,
-                size: config.size,
-                aspectRatio: config.size,
-                quality: config.quality,
-                resolution: config.resolution,
-                count: config.count,
-                ...buildReferenceAssetLogParams({ images: referenceImageCount, hasMask }),
-            },
-        responseResult: {
-            upstreamResponse: trace?.responseResult ?? null,
-            localResult: { count: 1, items: [{ storageKey: uploaded.storageKey, width: uploaded.width, height: uploaded.height, mimeType: uploaded.mimeType, bytes: uploaded.bytes }] },
-        },
-    });
-}
-
-function reportCanvasImageError(config: AiConfig, prompt: string, error: unknown, referenceImageCount: number, hasMask: boolean, startedAt: number, resultReceivedAt?: number) {
-    const model = modelOptionName(config.model);
-    void reportAiCall({
-        kind: "image",
-        model,
-        status: "failed",
-        reason: `image generation: ${model}`,
-        durationSeconds: generationDurationSeconds(startedAt),
-        upstreamDurationSeconds: generationDurationSeconds(startedAt, resultReceivedAt),
-        ...(resultReceivedAt ? { localProcessingDurationSeconds: generationDurationSeconds(resultReceivedAt) } : {}),
-        requestParams:
-            buildAiErrorRequestParams(error) ??
-            {
-                prompt,
-                model,
-                size: config.size,
-                aspectRatio: config.size,
-                quality: config.quality,
-                resolution: config.resolution,
-                count: config.count,
-                ...buildReferenceAssetLogParams({ images: referenceImageCount, hasMask }),
-            },
-        responseResult: buildAiErrorResponseResult(error),
-        errorMessage: error instanceof Error ? error.message : String(error),
-    });
+// 后端生成任务的结果已经是本站资源：按任务产物直接组装节点需要的媒体信息。
+function mediaFromJobItem(kind: "image" | "video", item: GenerationJobItem, fallback: { width: number; height: number }): UploadedImage | UploadedFile {
+    const url = generationJobItemUrl(item);
+    if (kind === "image") return { url, storageKey: item.storageKey, width: item.width || fallback.width, height: item.height || fallback.height, bytes: item.bytes, mimeType: item.mimeType || "image/png" };
+    return { url, storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "video/mp4", width: item.width, height: item.height };
 }
 
 export default function CanvasPage() {
@@ -388,7 +325,10 @@ function InfiniteCanvasPage() {
     const canvasUnmountedRef = useRef(false);
     const canvasTaskTimersRef = useRef(new Map<string, number>());
     const activeCanvasTaskIdsRef = useRef(new Set<string>());
-    const canvasTaskWaitersRef = useRef(new Map<string, CanvasTaskWaiter>());
+    // 当前实例正在 await 的 jobId：这些任务的完成由等待方处理，轮询只做兜底展示。
+    const awaitedCanvasJobIdsRef = useRef(new Set<string>());
+    // 节点 -> 正在执行的后端任务 id：停止生成时要取消服务端任务（音频没有节点任务态，只能靠这张表）。
+    const runningCanvasJobIdsRef = useRef(new Map<string, string>());
     // 连续查询任务失败的上限：超过后按任务失败处理并退点，避免无限重试一直占着扣点。
     const canvasPollErrorsRef = useRef(new Map<string, number>());
     const resumedCanvasTaskIdsRef = useRef(new Set<string>());
@@ -437,8 +377,8 @@ function InfiniteCanvasPage() {
     const scheduleCanvasTaskPoll = useCallback(
         (nodeId: string, delay?: number) => {
             clearCanvasTaskTimer(nodeId);
-            const task = nodesRef.current.find((node) => node.id === nodeId)?.metadata?.generationTask;
-            const pollDelay = delay ?? (task?.kind === "video" ? videoTaskPollInterval({ provider: task.provider as VideoGenerationTask["provider"] }) : 5000);
+            // 后端任务自带进度，4 秒查一次足够；手动刷新会立即再查。
+            const pollDelay = delay ?? 4000;
             canvasTaskTimersRef.current.set(
                 nodeId,
                 window.setTimeout(() => {
@@ -446,18 +386,6 @@ function InfiniteCanvasPage() {
                     void pollCanvasTaskRef.current(nodeId);
                 }, pollDelay),
             );
-        },
-        [clearCanvasTaskTimer],
-    );
-
-    const finishCanvasTask = useCallback(
-        (nodeId: string, value?: UploadedImage | UploadedFile, error?: unknown) => {
-            clearCanvasTaskTimer(nodeId);
-            const waiter = canvasTaskWaitersRef.current.get(nodeId);
-            canvasTaskWaitersRef.current.delete(nodeId);
-            if (!waiter) return;
-            if (error) waiter.reject(error);
-            else if (value) waiter.resolve(value);
         },
         [clearCanvasTaskTimer],
     );
@@ -499,427 +427,307 @@ function InfiniteCanvasPage() {
         );
     }, []);
 
-    const markCanvasTaskCanceled = useCallback(
-        (nodeId: string, taskId: string) => {
-            const current = nodesRef.current.find((item) => item.id === nodeId);
-            if (current?.metadata?.generationTask?.id !== taskId) return;
-            const error = new Error("生成请求已取消，请重新生成");
+    // 后端任务进度同步到节点：等待时长与百分比都从 job 状态换算，UI 无需改动。
+    const updateCanvasJobProgress = useCallback(
+        (nodeId: string, job: GenerationJobView) => {
+            const task = nodesRef.current.find((item) => item.id === nodeId)?.metadata?.generationTask;
+            if (!task || task.id !== job.id) return;
+            const now = Date.now();
             setNodes((prev) =>
                 prev.map((item) =>
-                    item.id === nodeId && item.metadata?.generationTask?.id === taskId
-                        ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, generationTask: undefined, errorDetails: error.message } }
+                    item.id === nodeId
+                        ? {
+                              ...item,
+                              metadata: {
+                                  ...item.metadata,
+                                  waitingDurationMs: Math.max(0, now - task.createdAt),
+                                  generationTask: { ...task, phase: "waiting", progress: job.progress, lastPolledAt: now },
+                              },
+                          }
                         : item,
                 ),
             );
-            finishCanvasTask(nodeId, undefined, error);
         },
-        [finishCanvasTask],
+        [setNodes],
     );
 
+    // 任务失败/取消统一收尾：清掉任务态、写错误、把结果交给可能在后台的新实例。
+    const failCanvasTask = useCallback(
+        (nodeId: string, task: CanvasGenerationTaskMetadata, errorDetails: string) => {
+            const current = nodesRef.current.find((item) => item.id === nodeId)?.metadata?.generationTask;
+            if (!current || current.id !== task.id) {
+                backgroundCanvasTaskKeys.delete(backgroundCanvasTaskKey(projectId, nodeId, task.id));
+                return;
+            }
+            const failedAt = Date.now();
+            setNodes((prev) =>
+                prev.map((item) =>
+                    item.id === nodeId
+                        ? {
+                              ...item,
+                              metadata: {
+                                  ...item.metadata,
+                                  status: NODE_STATUS_ERROR,
+                                  generationTask: undefined,
+                                  waitingDurationMs: task.resultReceivedAt ? Math.max(0, task.resultReceivedAt - task.createdAt) : Math.max(0, failedAt - task.createdAt),
+                                  errorDetails,
+                              },
+                          }
+                        : item,
+                ),
+            );
+            publishBackgroundOutcome(nodeId, task.id, { kind: "error", error: errorDetails });
+        },
+        [projectId, publishBackgroundOutcome, setNodes],
+    );
+
+    // 任务成功后把服务端产物写回节点：字段与原上传/转存路径完全一致（storageKey/宽高/体积/MIME）。
+    const applyCanvasJobMedia = useCallback(
+        (nodeId: string, task: CanvasGenerationTaskMetadata, job: GenerationJobView): UploadedImage | UploadedFile | null => {
+            if (job.status !== "succeeded") return null;
+            const item = generationJobItems(job)[0];
+            if (!item) return null;
+            const node = nodesRef.current.find((entry) => entry.id === nodeId);
+            const fallback = node
+                ? { width: node.width, height: node.height }
+                : { width: NODE_DEFAULT_SIZE[task.kind === "image" ? CanvasNodeType.Image : CanvasNodeType.Video].width, height: NODE_DEFAULT_SIZE[task.kind === "image" ? CanvasNodeType.Image : CanvasNodeType.Video].height };
+            const resultReceivedAt = Date.now();
+            const waitingDurationMs = Math.max(0, resultReceivedAt - task.createdAt);
+            const renderDurationMs = 0;
+            if (task.kind === "image") {
+                const image = mediaFromJobItem("image", item, fallback) as UploadedImage;
+                if (!node) {
+                    backgroundCanvasTaskKeys.delete(backgroundCanvasTaskKey(projectId, nodeId, task.id));
+                    return image;
+                }
+                const size = fitNodeSize(image.width, image.height, node.width, node.height);
+                publishBackgroundOutcome(nodeId, task.id, { kind: "image", image, waitingDurationMs, renderDurationMs, width: size.width, height: size.height, x: node.position.x, y: node.position.y });
+                setNodes((prev) =>
+                    prev.map((entry) =>
+                        entry.id === nodeId
+                            ? { ...entry, width: size.width, height: size.height, metadata: { ...entry.metadata, ...imageMetadata(image), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined } }
+                            : entry,
+                    ),
+                );
+                return image;
+            }
+            const video = mediaFromJobItem("video", item, fallback) as UploadedFile;
+            if (!node) {
+                backgroundCanvasTaskKeys.delete(backgroundCanvasTaskKey(projectId, nodeId, task.id));
+                return video;
+            }
+            const size = fitNodeSize(video.width || node.width, video.height || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+            publishBackgroundOutcome(nodeId, task.id, {
+                kind: "video",
+                video,
+                waitingDurationMs,
+                renderDurationMs,
+                width: size.width,
+                height: size.height,
+                x: node.position.x + node.width / 2 - size.width / 2,
+                y: node.position.y + node.height / 2 - size.height / 2,
+            });
+            setNodes((prev) =>
+                prev.map((entry) =>
+                    entry.id === nodeId
+                        ? {
+                              ...entry,
+                              width: size.width,
+                              height: size.height,
+                              position: { x: entry.position.x + entry.width / 2 - size.width / 2, y: entry.position.y + entry.height / 2 - size.height / 2 },
+                              metadata: { ...entry.metadata, ...videoMetadata(video), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
+                          }
+                        : entry,
+                ),
+            );
+            return video;
+        },
+        [projectId, publishBackgroundOutcome, setNodes],
+    );
+
+    // 续查后端任务：用于「刷新结果」按钮，以及刷新/重进画布后接管仍在执行的任务。
     const pollCanvasGenerationTask = useCallback(
         async (nodeId: string, manual = false) => {
             const node = nodesRef.current.find((item) => item.id === nodeId);
             const task = node?.metadata?.generationTask;
             if (!node || !task || activeCanvasTaskIdsRef.current.has(nodeId)) return;
-            backgroundCanvasTaskKeys.add(backgroundCanvasTaskKey(projectId, nodeId, task.id));
             activeCanvasTaskIdsRef.current.add(nodeId);
             clearCanvasTaskTimer(nodeId);
-            const controller = generationRequestsRef.current.get(nodeId)?.controller;
-            // 用建任务时解析出的具体渠道模型：node.metadata.model 可能是用户模型（um:xxx），拿它查渠道会报「渠道不可用」。
-            const taskModel = task.model || node.metadata?.model || "";
-            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, task.kind), model: taskModel };
-            let resultReceivedAt: number | undefined;
-            let chargeSettled = false;
+            backgroundCanvasTaskKeys.add(backgroundCanvasTaskKey(projectId, nodeId, task.id));
             try {
-                let state;
-                try {
-                    state =
-                        task.kind === "image"
-                            ? await pollImageGenerationTask(
-                                  generationConfig,
-                                  { id: task.id, provider: task.provider as ImageGenerationTask["provider"], model: taskModel, requestParams: task.requestParams, createResponse: task.createResponse, pollPath: task.pollPath, pollUrl: task.pollUrl, chargeRequestId: task.chargeRequestId },
-                                  { signal: controller?.signal, deferChargeSettlement: true },
-                              )
-                            : await pollVideoGenerationTask(
-                                  generationConfig,
-                                  {
-                                      id: task.id,
-                                      provider: task.provider as VideoGenerationTask["provider"],
-                                      model: taskModel,
-                                      createdAt: task.createdAt,
-                                      logModel: task.logModel,
-                                      logParams: task.logParams,
-                                      logReported: task.logReported,
-                                      chargeRequestId: task.chargeRequestId,
-                                  },
-                                  { signal: controller?.signal, deferChargeSettlement: true },
-                              );
-                    canvasPollErrorsRef.current.delete(nodeId);
-                } catch (pollError) {
-                    if (isGenerationCanceled(pollError)) {
-                        canvasPollErrorsRef.current.delete(nodeId);
-                        markCanvasTaskCanceled(nodeId, task.id);
-                        publishBackgroundOutcome(nodeId, task.id, { kind: "error", error: "生成请求已取消，请重新生成" });
-                        return;
-                    }
-                    const pollErrors = (canvasPollErrorsRef.current.get(nodeId) || 0) + 1;
-                    canvasPollErrorsRef.current.set(nodeId, pollErrors);
-                    if (pollErrors >= 20) {
-                        canvasPollErrorsRef.current.delete(nodeId);
-                        throw new Error(`任务状态连续查询失败 ${pollErrors} 次，已停止并退回点数：${pollError instanceof Error ? pollError.message : "网络错误"}`);
-                    }
-                    const now = Date.now();
-                    setNodes((prev) =>
-                        prev.map((item) =>
-                            item.id === nodeId
-                                ? { ...item, metadata: { ...item.metadata, waitingDurationMs: Math.max(0, now - task.createdAt), generationTask: { ...task, lastPolledAt: now } } }
-                                : item,
-                        ),
-                    );
+                const job = await readGenerationJob(task.id);
+                canvasPollErrorsRef.current.delete(nodeId);
+                if (!isJobFinished(job)) {
+                    updateCanvasJobProgress(nodeId, job);
+                    if (awaitedCanvasJobIdsRef.current.has(task.id)) return;
                     scheduleCanvasTaskPoll(nodeId);
-                    if (manual) message.warning(pollError instanceof Error ? `查询失败，将自动重试：${pollError.message}` : "查询失败，将自动重试");
+                    if (manual) message.info(job.progress ? `当前进度 ${job.progress}%` : "任务仍在处理中");
                     return;
                 }
-                if (state.status === "pending") {
-                    const now = Date.now();
-                    setNodes((prev) =>
-                        prev.map((item) =>
-                            item.id === nodeId
-                                ? {
-                                      ...item,
-                                      metadata: {
-                                          ...item.metadata,
-                                          waitingDurationMs: Math.max(0, now - task.createdAt),
-                                          generationTask: { ...task, phase: "waiting", progress: state.progress ?? task.progress, lastPolledAt: now },
-                                      },
-                                  }
-                                : item,
-                        ),
-                    );
-                    scheduleCanvasTaskPoll(nodeId);
-                    if (manual) message.info(state.progress === undefined ? "任务仍在处理中" : `当前进度 ${state.progress}%`);
-                    return;
-                }
-                if (state.status === "failed") {
-                    if (task.kind === "video")
-                        await settleVideoTaskCredits(
-                            { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId },
-                            "failed",
-                            { errorMessage: state.error, result: state.responseResult, upstreamDurationSeconds: generationDurationSeconds(task.createdAt) },
-                        );
-                    const taskError = Object.assign(new Error(state.error), {
-                        requestParams: task.requestParams,
-                        responseResult:
-                            task.kind === "image" && task.createResponse !== undefined
-                                ? { createResponse: task.createResponse, finalResponse: state.responseResult }
-                                : state.responseResult,
-                        aiCallReported: task.kind === "image",
-                    });
-                    if (task.kind === "image") {
-                        reportCanvasImageError(generationConfig, node.metadata?.prompt || "", taskError, task.referenceImageCount ?? node.metadata?.references?.length ?? 0, Boolean(task.hasMask), task.createdAt);
-                    }
-                    throw taskError;
-                }
-
-                resultReceivedAt = Date.now();
-                const waitingDurationMs = Math.max(0, resultReceivedAt - task.createdAt);
-                setNodes((prev) =>
-                    prev.map((item) =>
-                        item.id === nodeId
-                            ? {
-                                  ...item,
-                                  metadata: {
-                                      ...item.metadata,
-                                      waitingDurationMs,
-                                      renderDurationMs: 0,
-                                      generationTask: { ...task, phase: "rendering", progress: 100, resultReceivedAt, lastPolledAt: resultReceivedAt },
-                                  },
-                              }
-                            : item,
-                    ),
-                );
-
-                if (task.kind === "image") {
-                    if (!("images" in state) || !state.images[0]) throw new Error("图片任务完成，但没有返回图片");
-                    const rawImage = state.images[0];
-                    let uploaded: UploadedImage | null = null;
-                    let storageFailure = "";
-                    try {
-                        uploaded = await uploadImage(rawImage.dataUrl, { title: (node.metadata?.prompt || node.title).slice(0, 80), source: "generated", metadata: { projectId, nodeId } });
-                    } catch (error) {
-                        storageFailure = error instanceof Error ? error.message : "图片本地处理失败";
-                    }
-                    if (!uploaded) {
-                        if (!(await isMediaSourceUsable(rawImage.dataUrl, "image"))) {
-                            if (!chargeSettled) {
-                                void settleGenerationCharge(task.chargeRequestId || "", "failed", "图片源数据不可用");
-                                chargeSettled = true;
-                            }
-                            throw new Error("图片源数据不可用");
-                        }
-                        uploaded = { url: rawImage.dataUrl, storageKey: "", width: node.width, height: node.height, bytes: 0, mimeType: "image/png" };
-                        message.warning("图片转存失败，已使用源地址，访问可能较慢");
-                    }
-                    void settleGenerationCharge(task.chargeRequestId || "", "success");
-                    chargeSettled = true;
-                    const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
-                    const size = fitNodeSize(uploaded.width, uploaded.height, node.width, node.height);
-                    publishBackgroundOutcome(nodeId, task.id, { kind: "image", image: uploaded, waitingDurationMs, renderDurationMs, width: size.width, height: size.height, x: node.position.x, y: node.position.y });
-                    setNodes((prev) =>
-                        prev.map((item) =>
-                            item.id === nodeId
-                                ? {
-                                      ...item,
-                                      width: size.width,
-                                      height: size.height,
-                                      metadata: { ...item.metadata, ...imageMetadata(uploaded!), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
-                                  }
-                                : item,
-                        ),
-                    );
-                    reportCanvasImageLog(generationConfig, node.metadata?.prompt || "", uploaded, task.referenceImageCount ?? node.metadata?.references?.length ?? 0, Boolean(task.hasMask), task.createdAt, {
-                        requestParams: task.requestParams,
-                        responseResult: storageFailure ? { upstreamResponse: task.createResponse === undefined ? state.responseResult : { createResponse: task.createResponse, finalResponse: state.responseResult }, localError: `图片转存失败：${storageFailure}` } : task.createResponse === undefined ? state.responseResult : { createResponse: task.createResponse, finalResponse: state.responseResult },
-                    }, resultReceivedAt, Date.now());
-                    finishCanvasTask(nodeId, uploaded);
-                    return;
-                }
-
-                if (!("result" in state)) throw new Error("视频任务完成，但没有返回视频");
-                let video: UploadedFile | null = null;
-                let storageFailure = "";
-                try {
-                    video = await storeGeneratedVideo(state.result, (node.metadata?.prompt || node.title).slice(0, 80));
-                } catch (error) {
-                    storageFailure = error instanceof Error ? error.message : "视频本地处理失败";
-                }
-                const logTask = { id: task.id, provider: task.provider as VideoGenerationTask["provider"], model: task.model, createdAt: task.createdAt, logModel: task.logModel, logParams: task.logParams, logReported: task.logReported, chargeRequestId: task.chargeRequestId };
-                if (!video) {
-                    const localUrl = state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
-                    if (!localUrl) {
-                        const errorMessage = storageFailure || "视频接口没有返回可播放的视频";
-                        if (!chargeSettled) {
-                            void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
-                            chargeSettled = true;
-                        }
-                        await settleVideoTaskCredits(logTask, "failed", { errorMessage, result: { upstreamResponse: state.result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: (Date.now() - resultReceivedAt) / 1000 });
-                        throw new Error(errorMessage);
-                    }
-                    if (!(await isMediaSourceUsable(state.result.blob ?? state.result.url, "video"))) {
-                        const errorMessage = "视频源数据不可用";
-                        if (!chargeSettled) {
-                            void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
-                            chargeSettled = true;
-                        }
-                        await settleVideoTaskCredits(logTask, "failed", { errorMessage, result: { upstreamResponse: state.result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: (Date.now() - resultReceivedAt) / 1000 });
-                        throw new Error(errorMessage);
-                    }
-                    video = { url: localUrl, storageKey: "", bytes: state.result.blob?.size || 0, mimeType: state.result.blob?.type || "video/mp4" };
-                    message.warning("视频转存失败，已使用源地址，访问可能较慢");
-                }
-                const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
-                const size = fitNodeSize(video.width || node.width, video.height || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                publishBackgroundOutcome(nodeId, task.id, {
-                    kind: "video",
-                    video,
-                    waitingDurationMs,
-                    renderDurationMs,
-                    width: size.width,
-                    height: size.height,
-                    x: node.position.x + node.width / 2 - size.width / 2,
-                    y: node.position.y + node.height / 2 - size.height / 2,
-                });
-                setNodes((prev) =>
-                    prev.map((item) =>
-                        item.id === nodeId
-                            ? {
-                                  ...item,
-                                  width: size.width,
-                                  height: size.height,
-                                  position: { x: item.position.x + item.width / 2 - size.width / 2, y: item.position.y + item.height / 2 - size.height / 2 },
-                                  metadata: { ...item.metadata, ...videoMetadata(video!), generationTask: undefined, waitingDurationMs, renderDurationMs, errorDetails: undefined },
-                              }
-                            : item,
-                    ),
-                );
-                await settleVideoTaskCredits(
-                    logTask,
-                    "success",
-                    { result: { upstreamResponse: state.result.responseResult ?? null, ...(video.storageKey ? { localResult: { storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType, durationMs: video.durationMs } } : { localError: `视频转存失败：${storageFailure}` }) }, upstreamDurationSeconds: waitingDurationMs / 1000, localProcessingDurationSeconds: renderDurationMs / 1000 },
-                );
-                void settleGenerationCharge(task.chargeRequestId || "", "success");
-                chargeSettled = true;
-                finishCanvasTask(nodeId, video);
+                // 当前实例正在 await 的任务由等待方收尾，这里不重复应用结果。
+                if (awaitedCanvasJobIdsRef.current.has(task.id)) return;
+                if (job.status === "succeeded") applyCanvasJobMedia(nodeId, task, job);
+                else failCanvasTask(nodeId, task, job.status === "cancelled" ? "生成请求已取消，请重新生成" : generationJobFailure(job));
             } catch (error) {
-                if (isGenerationCanceled(error)) {
-                    markCanvasTaskCanceled(nodeId, task.id);
+                const pollErrors = (canvasPollErrorsRef.current.get(nodeId) || 0) + 1;
+                canvasPollErrorsRef.current.set(nodeId, pollErrors);
+                if (pollErrors >= 20) {
+                    canvasPollErrorsRef.current.delete(nodeId);
+                    failCanvasTask(nodeId, task, `任务状态连续查询失败 ${pollErrors} 次：${error instanceof Error ? error.message : "网络错误"}`);
                     return;
                 }
-                const errorDetails = error instanceof Error ? error.message : "生成失败";
-                publishBackgroundOutcome(nodeId, task.id, { kind: "error", error: errorDetails });
-                if (!chargeSettled) {
-                    void settleGenerationCharge(task.chargeRequestId || "", "failed", errorDetails);
-                    chargeSettled = true;
-                }
-                const failedAt = Date.now();
-                setNodes((prev) =>
-                    prev.map((item) =>
-                        item.id === nodeId
-                            ? {
-                                  ...item,
-                                  metadata: {
-                                      ...item.metadata,
-                                      status: NODE_STATUS_ERROR,
-                                      generationTask: undefined,
-                                      waitingDurationMs: resultReceivedAt ? Math.max(0, resultReceivedAt - task.createdAt) : Math.max(0, failedAt - task.createdAt),
-                                      renderDurationMs: resultReceivedAt ? Math.max(0, failedAt - resultReceivedAt) : item.metadata?.renderDurationMs,
-                                      errorDetails,
-                                  },
-                              }
-                            : item,
-                    ),
-                );
-                finishCanvasTask(nodeId, undefined, error);
-                if (manual) message.error(errorDetails);
+                scheduleCanvasTaskPoll(nodeId);
+                if (manual) message.warning(error instanceof Error ? `查询失败，将自动重试：${error.message}` : "查询失败，将自动重试");
             } finally {
                 activeCanvasTaskIdsRef.current.delete(nodeId);
             }
         },
-        [clearCanvasTaskTimer, effectiveConfig, finishCanvasTask, markCanvasTaskCanceled, message, projectId, publishBackgroundOutcome, scheduleCanvasTaskPoll],
+        [applyCanvasJobMedia, clearCanvasTaskTimer, failCanvasTask, message, projectId, scheduleCanvasTaskPoll, updateCanvasJobProgress],
     );
 
     useLayoutEffect(() => {
         pollCanvasTaskRef.current = pollCanvasGenerationTask;
     }, [pollCanvasGenerationTask]);
 
-    const waitForCanvasTask = useCallback(
-        (nodeId: string) =>
-            new Promise<UploadedImage | UploadedFile>((resolve, reject) => {
-                canvasTaskWaitersRef.current.set(nodeId, { resolve, reject });
-                scheduleCanvasTaskPoll(nodeId, 100);
-            }),
-        [scheduleCanvasTaskPoll],
-    );
-
     const runCanvasImageGeneration = useCallback(
         async (params: { targetNodeId: string; originNodeId: string; config: AiConfig; prompt: string; references?: ReferenceImage[]; mask?: ReferenceImage; signal?: AbortSignal }) => {
             const createdAt = Date.now();
-            try {
-                // 用户模型按候选顺序尝试；普通渠道模型直接用。
-                const imageModels = await resolveGenerationModels(params.config.model);
-                const imageConfig = { ...params.config, userModelId: isUserModelValue(params.config.model) ? userModelIdOf(params.config.model) : "" };
-                let start: Awaited<ReturnType<typeof createImageGenerationTask>> | null = null;
-                let lastImageError: unknown = null;
-                for (const attemptModel of imageModels) {
-                    try {
-                        start = await createImageGenerationTask({ ...imageConfig, model: attemptModel }, params.prompt, params.references || [], params.mask, { signal: params.signal, deferChargeSettlement: true });
-                        break;
-                    } catch (error) {
-                        if (params.signal?.aborted) throw error;
-                        lastImageError = error;
-                    }
-                }
-                if (!start) throw lastImageError ?? new Error("图片生成失败");
-                if (start.mode === "immediate") {
-                    const resultReceivedAt = Date.now();
-                    const image = start.images[0];
-                    if (!image) throw new Error("图片接口没有返回图片");
-                    let uploaded: UploadedImage | null = null;
-                    let storageFailure = "";
-                    try {
-                        uploaded = await uploadImage(image.dataUrl, { title: params.prompt.slice(0, 80), source: "generated", metadata: { projectId, nodeId: params.targetNodeId, originNodeId: params.originNodeId } });
-                    } catch (error) {
-                        storageFailure = error instanceof Error ? error.message : "图片本地处理失败";
-                    }
-                    if (!uploaded) {
-                        if (!(await isMediaSourceUsable(image.dataUrl, "image"))) {
-                            void settleGenerationCharge(start.chargeRequestId || "", "failed", "图片源数据不可用");
-                            throw new Error("图片源数据不可用");
+            // 用户模型按候选顺序尝试；只有「任务还没提交成功」时才换下一个候选渠道。
+            const imageModels = await resolveGenerationModels(params.config.model);
+            if (!imageModels.length) throw new Error("这个模型暂时没有可用渠道，请联系管理员");
+            const imageConfig = { ...params.config, userModelId: isUserModelValue(params.config.model) ? userModelIdOf(params.config.model) : "" };
+            const submitted: { task: CanvasGenerationTaskMetadata | null } = { task: null };
+            let lastImageError: unknown = null;
+            for (const attemptModel of imageModels) {
+                try {
+                    const outcome = await requestImageJob({ ...imageConfig, model: attemptModel }, params.prompt, params.references || [], params.mask, {
+                        signal: params.signal,
+                        onSubmitted: (job) => {
+                            const task: CanvasGenerationTaskMetadata = { id: job.id, kind: "image", provider: "job", model: job.model || attemptModel, createdAt, phase: "waiting", referenceImageCount: params.references?.length || 0, hasMask: Boolean(params.mask) };
+                            submitted.task = task;
+                            awaitedCanvasJobIdsRef.current.add(job.id);
+                            runningCanvasJobIdsRef.current.set(params.targetNodeId, job.id);
+                            backgroundCanvasTaskKeys.add(backgroundCanvasTaskKey(projectId, params.targetNodeId, job.id));
+                            setNodes((prev) => prev.map((item) => (item.id === params.targetNodeId ? { ...item, metadata: { ...item.metadata, generationTask: task, waitingDurationMs: 0, renderDurationMs: 0 } } : item)));
+                        },
+                        onProgress: (job) => updateCanvasJobProgress(params.targetNodeId, job),
+                    });
+                    const task = submitted.task as CanvasGenerationTaskMetadata | null;
+                    if (!task) throw new Error("图片生成任务没有返回任务 ID");
+                    awaitedCanvasJobIdsRef.current.delete(task.id);
+                    runningCanvasJobIdsRef.current.delete(params.targetNodeId);
+                    const media = applyCanvasJobMedia(params.targetNodeId, task, outcome.job);
+                    if (!media) throw new Error(generationJobFailure(outcome.job));
+                    return media as UploadedImage;
+                } catch (error) {
+                    lastImageError = error;
+                    const task = submitted.task as CanvasGenerationTaskMetadata | null;
+                    if (task) {
+                        awaitedCanvasJobIdsRef.current.delete(task.id);
+                        runningCanvasJobIdsRef.current.delete(params.targetNodeId);
+                        if (params.signal?.aborted) {
+                            backgroundCanvasTaskKeys.delete(backgroundCanvasTaskKey(projectId, params.targetNodeId, task.id));
+                        } else if (isGenerationUnfinishedError(error)) {
+                            // 只是查不到状态（网络抖动/5xx），后台任务还在跑：
+                            // 保留 generationTask 让节点继续按原 jobId 轮询，不能判生成失败。
+                            scheduleCanvasTaskPoll(params.targetNodeId);
+                        } else {
+                            // 任务已经提交（服务端已扣点）：失败就是生成失败，不再换渠道重试。
+                            failCanvasTask(params.targetNodeId, task, error instanceof Error ? error.message : "图片生成失败");
                         }
-                        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-                        uploaded = { url: image.dataUrl, storageKey: "", width: spec.width, height: spec.height, bytes: 0, mimeType: "image/png" };
-                        message.warning("图片转存失败，已使用源地址，访问可能较慢");
+                        throw error;
                     }
-                    void settleGenerationCharge(start.chargeRequestId || "", "success");
-                    const renderDurationMs = Math.max(0, Date.now() - resultReceivedAt);
-                    setNodes((prev) =>
-                        prev.map((item) =>
-                            item.id === params.targetNodeId
-                                ? { ...item, metadata: { ...item.metadata, waitingDurationMs: resultReceivedAt - createdAt, renderDurationMs, generationTask: undefined } }
-                                : item,
-                        ),
-                    );
-                    reportCanvasImageLog(params.config, params.prompt, uploaded, params.references?.length || 0, Boolean(params.mask), createdAt, {
-                        requestParams: start.requestParams,
-                        responseResult: storageFailure ? { upstreamResponse: start.responseResult, localError: `图片转存失败：${storageFailure}` } : start.responseResult,
-                    }, resultReceivedAt, Date.now());
-                    return uploaded;
+                    if (params.signal?.aborted) throw error;
+                    // 提交阶段遇到点数不足、内容拒绝这类与渠道无关的错误，换候选也没用，直接停。
+                    if (isNonRetryableGenerationError(error)) throw error;
                 }
-                const task: CanvasGenerationTaskMetadata = { ...start.task, kind: "image", createdAt, phase: "waiting", referenceImageCount: params.references?.length || 0, hasMask: Boolean(params.mask) };
-                resumedCanvasTaskIdsRef.current.add(params.targetNodeId);
-                setNodes((prev) => prev.map((item) => (item.id === params.targetNodeId ? { ...item, metadata: { ...item.metadata, generationTask: task, waitingDurationMs: 0, renderDurationMs: 0 } } : item)));
-                return (await waitForCanvasTask(params.targetNodeId)) as UploadedImage;
-            } catch (error) {
-                if (!isGenerationCanceled(error) && !(error && typeof error === "object" && (error as { aiCallReported?: boolean }).aiCallReported)) {
-                    reportCanvasImageError(
-                        params.config,
-                        params.prompt,
-                        error,
-                        params.references?.length || 0,
-                        Boolean(params.mask),
-                        createdAt,
-                        error && typeof error === "object" ? (error as { resultReceivedAt?: number }).resultReceivedAt : undefined,
-                    );
-                }
-                throw error;
             }
+            throw lastImageError ?? new Error("图片生成失败");
         },
-        [projectId, waitForCanvasTask],
+        [applyCanvasJobMedia, failCanvasTask, projectId, updateCanvasJobProgress],
     );
 
     const runCanvasVideoGeneration = useCallback(
-        async (params: { targetNodeId: string; config: AiConfig; prompt: string; references: ReferenceImage[]; videoReferences: Parameters<typeof createVideoGenerationTask>[3]; audioReferences: Parameters<typeof createVideoGenerationTask>[4]; signal?: AbortSignal }) => {
+        async (params: { targetNodeId: string; config: AiConfig; prompt: string; references: ReferenceImage[]; videoReferences: ReferenceVideo[]; audioReferences: ReferenceAudio[]; signal?: AbortSignal }) => {
             const createdAt = Date.now();
-            // 用户模型按候选顺序尝试建任务。
+            // 用户模型按候选顺序尝试；只有「任务还没提交成功」时才换下一个候选渠道。
             const videoModels = await resolveGenerationModels(params.config.model);
+            if (!videoModels.length) throw new Error("这个模型暂时没有可用渠道，请联系管理员");
             const videoConfig = { ...params.config, userModelId: isUserModelValue(params.config.model) ? userModelIdOf(params.config.model) : "" };
-            let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
+            const submitted: { task: CanvasGenerationTaskMetadata | null } = { task: null };
             let lastVideoError: unknown = null;
             for (const attemptModel of videoModels) {
                 try {
-                    task = await createVideoGenerationTask({ ...videoConfig, model: attemptModel }, params.prompt, params.references, params.videoReferences, params.audioReferences, { signal: params.signal });
-                    break;
+                    const outcome = await requestVideoJob({ ...videoConfig, model: attemptModel }, params.prompt, params.references, params.videoReferences, params.audioReferences, {
+                        signal: params.signal,
+                        onSubmitted: (job) => {
+                            const task: CanvasGenerationTaskMetadata = { id: job.id, kind: "video", provider: "job", model: job.model || attemptModel, createdAt, phase: "waiting" };
+                            submitted.task = task;
+                            awaitedCanvasJobIdsRef.current.add(job.id);
+                            runningCanvasJobIdsRef.current.set(params.targetNodeId, job.id);
+                            backgroundCanvasTaskKeys.add(backgroundCanvasTaskKey(projectId, params.targetNodeId, job.id));
+                            setNodes((prev) => prev.map((item) => (item.id === params.targetNodeId ? { ...item, metadata: { ...item.metadata, generationTask: task, waitingDurationMs: 0, renderDurationMs: 0 } } : item)));
+                        },
+                        onProgress: (job) => updateCanvasJobProgress(params.targetNodeId, job),
+                    });
+                    const task = submitted.task as CanvasGenerationTaskMetadata | null;
+                    if (!task) throw new Error("视频生成任务没有返回任务 ID");
+                    awaitedCanvasJobIdsRef.current.delete(task.id);
+                    runningCanvasJobIdsRef.current.delete(params.targetNodeId);
+                    const media = applyCanvasJobMedia(params.targetNodeId, task, outcome.job);
+                    if (!media) throw new Error(generationJobFailure(outcome.job));
+                    return media as UploadedFile;
                 } catch (error) {
-                    if (params.signal?.aborted) throw error;
                     lastVideoError = error;
+                    const task = submitted.task as CanvasGenerationTaskMetadata | null;
+                    if (task) {
+                        awaitedCanvasJobIdsRef.current.delete(task.id);
+                        runningCanvasJobIdsRef.current.delete(params.targetNodeId);
+                        if (params.signal?.aborted) {
+                            backgroundCanvasTaskKeys.delete(backgroundCanvasTaskKey(projectId, params.targetNodeId, task.id));
+                        } else if (isGenerationUnfinishedError(error)) {
+                            // 查询不通不等于生成失败：保留任务并按原 jobId 继续轮询。
+                            scheduleCanvasTaskPoll(params.targetNodeId);
+                        } else {
+                            failCanvasTask(params.targetNodeId, task, error instanceof Error ? error.message : "视频生成失败");
+                        }
+                        throw error;
+                    }
+                    if (params.signal?.aborted) throw error;
+                    // 提交阶段遇到点数不足、内容拒绝这类与渠道无关的错误，换候选也没用，直接停。
+                    if (isNonRetryableGenerationError(error)) throw error;
                 }
             }
-            if (!task) throw lastVideoError ?? new Error("视频生成失败");
-            const metadata: CanvasGenerationTaskMetadata = { ...task, kind: "video", createdAt, phase: "waiting" };
-            resumedCanvasTaskIdsRef.current.add(params.targetNodeId);
-            setNodes((prev) => prev.map((item) => (item.id === params.targetNodeId ? { ...item, metadata: { ...item.metadata, generationTask: metadata, waitingDurationMs: 0, renderDurationMs: 0 } } : item)));
-            return (await waitForCanvasTask(params.targetNodeId)) as UploadedFile;
+            throw lastVideoError ?? new Error("视频生成失败");
         },
-        [waitForCanvasTask],
+        [applyCanvasJobMedia, failCanvasTask, projectId, updateCanvasJobProgress],
     );
 
     const stopGenerationByRunningId = useCallback((runningId: string) => {
         const affectedNodeIds = new Set<string>();
         const affectedRequests = [...generationRequestsRef.current.values()].filter((request) => request.runningNodeId === runningId);
-        // 只消费本次停止涉及的请求，别把别的画布/节点的在途扣点也一起结算掉。
-        consumePendingGenerationCharges("用户停止画布生成", affectedRequests.map((request) => request.controller.signal));
         affectedRequests.forEach((request) => {
+            // 主动停止要同时取消服务端任务，否则任务会照常跑完并按成功扣点。
+            const task = nodesRef.current.find((node) => node.id === request.targetNodeId)?.metadata?.generationTask;
+            if (task) {
+                awaitedCanvasJobIdsRef.current.delete(task.id);
+                backgroundCanvasTaskKeys.delete(backgroundCanvasTaskKey(projectId, request.targetNodeId, task.id));
+            }
+            const jobId = runningCanvasJobIdsRef.current.get(request.targetNodeId) || task?.id;
+            if (jobId) {
+                runningCanvasJobIdsRef.current.delete(request.targetNodeId);
+                void cancelGenerationJob(jobId).catch(() => undefined);
+            }
             request.controller.abort();
             generationRequestsRef.current.delete(request.targetNodeId);
             clearCanvasTaskTimer(request.targetNodeId);
-            finishCanvasTask(request.targetNodeId, undefined, new DOMException("Aborted", "AbortError"));
             affectedNodeIds.add(request.targetNodeId);
             affectedNodeIds.add(request.originNodeId);
         });
         setRunningNodeId((current) => (current === runningId ? null : current));
         if (!affectedNodeIds.size) return;
         setNodes((prev) => prev.map((node) => (affectedNodeIds.has(node.id) && node.metadata?.status === NODE_STATUS_LOADING ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationTask: undefined, errorDetails: undefined } } : node)));
-    }, [clearCanvasTaskTimer, finishCanvasTask]);
+    }, [clearCanvasTaskTimer, projectId]);
 
     const confirmStopGeneration = useCallback(
         (nodeId: string) => {
@@ -3464,26 +3272,16 @@ function InfiniteCanvasPage() {
                     if (!isEmptyAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
                     try {
-                        const audioOutcome = await requestAudioGenerationWithCharge({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, effectivePrompt, { signal: controller.signal });
-                        let audio: UploadedFile | null = null;
-                        let storageFailure = "";
-                        try {
-                            audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, effectivePrompt.slice(0, 80));
-                        } catch (error) {
-                            storageFailure = error instanceof Error ? error.message : "音频本地转存失败";
-                        }
-                        if (!audio) {
-                            if (!(await isMediaSourceUsable(audioOutcome.result, "audio"))) {
-                                void settleGenerationCharge(audioOutcome.chargeRequestId, "failed", "音频源数据不可用");
-                                throw new Error("音频源数据不可用");
-                            }
-                            const localUrl = typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result);
-                            audio = { url: localUrl, storageKey: "", bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size, mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg" };
-                            message.warning("音频转存失败，已使用源地址，访问可能较慢");
-                        }
-                        void settleGenerationCharge(audioOutcome.chargeRequestId, "success");
-                        setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio!), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
+                        const { items } = await requestAudioJob({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, effectivePrompt, {
+                            signal: controller.signal,
+                            onSubmitted: (job) => runningCanvasJobIdsRef.current.set(audioId, job.id),
+                        });
+                        const item = items[0];
+                        if (!item) throw new Error("音频生成任务没有返回音频");
+                        const audio: UploadedFile = { url: generationJobItemUrl(item), storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "audio/mpeg" };
+                        setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
                     } finally {
+                        runningCanvasJobIdsRef.current.delete(audioId);
                         finishGenerationRequest(audioId, controller);
                     }
                     return;
@@ -3693,25 +3491,19 @@ function InfiniteCanvasPage() {
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {
-                    const audioOutcome = await requestAudioGenerationWithCharge({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, prompt, { signal: controller.signal });
-                    let audio: UploadedFile | null = null;
-                    let storageFailure = "";
+                    let audio: UploadedFile;
                     try {
-                        audio = await storeGeneratedAudio(audioOutcome.result, generationConfig.audioFormat, prompt.slice(0, 80));
-                    } catch (error) {
-                        storageFailure = error instanceof Error ? error.message : "音频本地转存失败";
+                        const { items } = await requestAudioJob({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, prompt, {
+                            signal: controller.signal,
+                            onSubmitted: (job) => runningCanvasJobIdsRef.current.set(node.id, job.id),
+                        });
+                        const item = items[0];
+                        if (!item) throw new Error("音频生成任务没有返回音频");
+                        audio = { url: generationJobItemUrl(item), storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "audio/mpeg" };
+                    } finally {
+                        runningCanvasJobIdsRef.current.delete(node.id);
                     }
-                    if (!audio) {
-                        if (!(await isMediaSourceUsable(audioOutcome.result, "audio"))) {
-                            void settleGenerationCharge(audioOutcome.chargeRequestId, "failed", "音频源数据不可用");
-                            throw new Error("音频源数据不可用");
-                        }
-                        const localUrl = typeof audioOutcome.result === "string" ? audioOutcome.result : URL.createObjectURL(audioOutcome.result);
-                        audio = { url: localUrl, storageKey: "", bytes: typeof audioOutcome.result === "string" ? 0 : audioOutcome.result.size, mimeType: typeof audioOutcome.result === "string" ? "audio/mpeg" : audioOutcome.result.type || "audio/mpeg" };
-                        message.warning("音频转存失败，已使用源地址，访问可能较慢");
-                    }
-                    void settleGenerationCharge(audioOutcome.chargeRequestId, "success");
-                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, ...audioMetadata(audio!), prompt, ...buildAudioGenerationMetadata(generationConfig) } } : item)));
+                    setNodes((prev) => prev.map((entry) => (entry.id === node.id ? { ...entry, metadata: { ...entry.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(generationConfig) } } : entry)));
                     return;
                 }
 

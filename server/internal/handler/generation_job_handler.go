@@ -1,0 +1,193 @@
+package handler
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/isologue/fcwx/server/internal/middleware"
+	"github.com/isologue/fcwx/server/internal/response"
+	"github.com/isologue/fcwx/server/internal/service"
+)
+
+// maxJobUploadBytes 是任务提交允许的最大请求体。
+// 视频带参考图走 multipart 时会比较大，但超过这个量级基本不是正常生成请求。
+const maxJobUploadBytes = 192 << 20 // 192 MiB
+
+// GenerationJobHandler 暴露后端生成任务的提交与查询接口。
+//
+// 非流式生成（图片 / 视频 / 音频 / 可编辑文件）都由服务端持有执行，
+// 浏览器只在提交后轮询状态，因此切页、刷新、关闭都不影响任务。
+//
+// 提交接口直接接收「本来要发给上游代理的原始请求体」，上游地址和渠道线索走查询参数，
+// 所以前端不需要按协议再实现一套请求体序列化，服务端也不需要理解各种协议。
+type GenerationJobHandler struct {
+	service  *service.GenerationJobService
+	settings *service.GenerationJobSettingsService
+}
+
+func NewGenerationJobHandler(service *service.GenerationJobService, settings *service.GenerationJobSettingsService) *GenerationJobHandler {
+	return &GenerationJobHandler{service: service, settings: settings}
+}
+
+// Create 提交一个生成任务。
+func (h *GenerationJobHandler) Create(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	targetURL := strings.TrimSpace(c.Query("url"))
+	if targetURL == "" {
+		response.Abort(c, 400, 400, "缺少上游地址")
+		return
+	}
+	contentType := strings.TrimSpace(c.GetHeader("Content-Type"))
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxJobUploadBytes+1))
+	if err != nil {
+		response.Abort(c, 400, 400, "读取请求体失败")
+		return
+	}
+	if int64(len(body)) > maxJobUploadBytes {
+		response.Abort(c, 413, 413, "请求体过大，无法提交生成任务")
+		return
+	}
+	job, err := h.service.Create(service.CreateGenerationJobInput{
+		UserID:        session.ID,
+		UserRole:      session.Role,
+		Kind:          c.Query("kind"),
+		Model:         c.Query("model"),
+		TargetURL:     targetURL,
+		Method:        c.Query("method"),
+		Header:        filterJobHeaders(c.Request.Header),
+		Body:          body,
+		ContentType:   contentType,
+		CredentialID:  c.Query("credential"),
+		UserModelID:   c.Query("um"),
+		RequestParams: strings.TrimSpace(c.Query("requestParams")),
+	})
+	if err != nil {
+		abortJobError(c, err)
+		return
+	}
+	response.OK(c, job)
+}
+
+// Get 查询单个任务状态。
+func (h *GenerationJobHandler) Get(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	job, err := h.service.Get(session.ID, c.Param("id"))
+	if err != nil {
+		abortJobError(c, err)
+		return
+	}
+	response.OK(c, job)
+}
+
+// List 查询当前用户最近的生成任务。
+func (h *GenerationJobHandler) List(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	jobs, err := h.service.List(session.ID, atoiDefault(c.Query("limit"), 50))
+	if err != nil {
+		response.Fail(c, 500, err.Error())
+		return
+	}
+	response.OK(c, gin.H{"jobs": jobs})
+}
+
+// Cancel 取消任务。
+func (h *GenerationJobHandler) Cancel(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	job, err := h.service.Cancel(session.ID, c.Param("id"))
+	if err != nil {
+		abortJobError(c, err)
+		return
+	}
+	response.OK(c, job)
+}
+
+// ReadSettings 读取管理员配置的队列参数。
+func (h *GenerationJobHandler) ReadSettings(c *gin.Context) {
+	response.OK(c, h.settings.Read())
+}
+
+// SaveSettings 保存队列参数，保存后立即生效。
+func (h *GenerationJobHandler) SaveSettings(c *gin.Context) {
+	var input service.GenerationJobSettings
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Abort(c, 400, 400, "请求体格式错误")
+		return
+	}
+	settings, err := h.settings.Write(input)
+	if err != nil {
+		response.Abort(c, 400, 400, err.Error())
+		return
+	}
+	response.OK(c, settings)
+}
+
+// jobHeaderAllowList 是任务请求允许从浏览器带过来的头。
+//
+// 生成请求只需要内容协商和鉴权：
+//   - 托管渠道的 key 由服务端按 credential 注入，浏览器带的是占位符；
+//   - 用户自填密钥的渠道（本地模式）浏览器带真实 key，这里也放行，
+//     任务记录里同样只落经服务端处理的头，不额外暴露给前端。
+var jobHeaderAllowList = map[string]bool{
+	"content-type":   true,
+	"accept":         true,
+	"authorization":  true,
+	"x-goog-api-key": true,
+	"x-api-key":      true,
+}
+
+// filterJobHeaders 只保留白名单内的请求头，其余一概丢弃（含 cookie、referer 等）。
+func filterJobHeaders(source http.Header) http.Header {
+	out := make(http.Header, len(source))
+	for key, values := range source {
+		if !jobHeaderAllowList[strings.ToLower(key)] {
+			continue
+		}
+		for _, value := range values {
+			out.Add(key, value)
+		}
+	}
+	return out
+}
+
+// abortJobError 把业务错误翻译成对应状态码。
+func abortJobError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrInsufficientCredit):
+		response.Abort(c, 402, 402, err.Error())
+	case errors.Is(err, service.ErrUserModelRequired),
+		errors.Is(err, service.ErrUserModelUnavailable),
+		errors.Is(err, service.ErrUserModelMismatch),
+		errors.Is(err, service.ErrModelUnidentifiable):
+		response.Abort(c, 403, 403, err.Error())
+	case errors.Is(err, service.ErrJobInvalid), errors.Is(err, service.ErrInvalidBillingSeconds):
+		response.Abort(c, 400, 400, err.Error())
+	case errors.Is(err, service.ErrJobTooManyPending):
+		response.Abort(c, 429, 429, err.Error())
+	case errors.Is(err, service.ErrJobNotFound):
+		response.Abort(c, 404, 404, err.Error())
+	case errors.Is(err, service.ErrJobNotOwner):
+		response.Abort(c, 403, 403, err.Error())
+	default:
+		response.Fail(c, 500, err.Error())
+	}
+}

@@ -97,4 +97,4 @@ docker compose -f docker-compose.local.yml up -d --build
 
 ## 数据说明
 
-当前主应用的画布、我的素材、生成记录和大部分偏好仍默认保存在浏览器本地；共享 AI 配置、渠道密钥与用户账户会写入 Postgres。第三方提示词由 Next.js route 拉取后缓存在运行实例内存里，不需要额外挂载数据目录。
+当前主应用的画布、我的素材、生成记录和大部分偏好仍默认保存在浏览器本地；共享 AI 配置、渠道密钥与用户账户会写入 Postgres（真实密钥只存在 Postgres 的加密列，浏览器只拿到占位符 `__CANVAS_MANAGED_KEY__`）。第三方提示词由 Next.js route 拉取后缓存在运行实例内存里，不需要额外挂载数据目录。

@@ -44,7 +44,7 @@ func (h *ImportHandler) importMedia(c *gin.Context, kind string) {
 		response.Abort(c, 400, 400, "请求格式错误")
 		return
 	}
-	result, err := h.service.Import(service.ImportInput{
+	result, err := h.service.Import(c.Request.Context(), service.ImportInput{
 		UserID:     session.ID,
 		URL:        input.URL,
 		Title:      input.Title,

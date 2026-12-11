@@ -54,7 +54,6 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	// 前端用 ?credential= 指明使用哪把密钥（渠道下的接入点），服务端据此取真实密钥/协议；
 	// 同时兼容 X-Canvas-Credential 头。都不传说明请求不带托管密钥，也无法计费。
 	userModelID := strings.TrimSpace(c.Query("um"))
-	requestID := strings.TrimSpace(c.GetHeader("X-Canvas-Request-Id"))
 	credentialID := strings.TrimSpace(c.Query("credential"))
 	if credentialID == "" {
 		// 兼容旧前端缓存的 channel= 参数：迁移后它的值就是密钥 ID。
@@ -100,8 +99,15 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	}
 
 	// Gemini 等协议把模型名放在 URL 路径（/models/<model>:generateContent），body 里没有 model。
-	if modelName == "" {
-		modelName = extractModelFromURL(targetURL)
+	// 地址上的模型才是上游实际路由的模型：body 同时声明了不同的 model 属于自相矛盾，
+	// 必须拒绝，否则可以「按便宜模型校验扣费、按地址调用昂贵模型」。
+	urlModel := extractModelFromURL(targetURL)
+	if urlModel != "" {
+		if modelName != "" && !strings.EqualFold(modelName, urlModel) {
+			response.Abort(c, 400, 400, fmt.Sprintf("请求体模型 %q 与地址中的模型 %q 不一致", modelName, urlModel))
+			return
+		}
+		modelName = urlModel
 	}
 
 	// BYOK：用户绑定 MOAI 且渠道属于同一条中转时，用用户自己的 API Key，不扣平台点数。
@@ -179,7 +185,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		imageContext = imageEndpoint
 	}
 	billableWrite := c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead
-	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, imageContext, qualities, billableWrite, requestID)
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, imageContext, qualities, billableWrite)
 	if err != nil {
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
@@ -208,7 +214,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	})
 	if err != nil {
 		// 请求根本没发出去，已扣的点数必须退回，否则用户会白扣一次。
-		h.refundAfterFailure(session, charge, requestID, "上游请求失败")
+		h.refundAfterFailure(session, charge, "上游请求失败")
 		switch {
 		case errors.Is(err, service.ErrUpstreamNotAllowed):
 			response.Abort(c, 403, 403, err.Error())
@@ -222,27 +228,9 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		return
 	}
 	defer result.Body.Close()
-
-	// 任务创建响应很小：缓存 JSON 响应，记录上游任务 ID/轮询地址，供失败结算时服务端核实。
-	bodyReader := io.Reader(result.Body)
-	if billableWrite && requestID != "" && result.Status >= 200 && result.Status < 300 && strings.Contains(strings.ToLower(result.Header.Get("Content-Type")), "json") {
-		captured, readErr := io.ReadAll(io.LimitReader(result.Body, maxTaskCaptureBodyBytes+1))
-		if len(captured) > 0 {
-			// 超过上限时把已读前缀和剩余响应一起转发，绝不能只转发前缀。
-			bodyReader = io.MultiReader(bytes.NewReader(captured), result.Body)
-		}
-		if readErr == nil && len(captured) <= maxTaskCaptureBodyBytes {
-			if taskID, pollURL := captureTaskFromResponse(targetURL, captured); taskID != "" {
-				if err := h.credits.SaveChargeTask(session.ID, requestID, taskID, pollURL, targetURL, modelName); err != nil {
-					log.Printf("记录上游任务失败 user=%s request=%s: %v", session.ID, requestID, err)
-				}
-			}
-		}
-	}
-
 	// 上游明确返回失败（4xx/5xx）也退回点数；只认 2xx 为成功。
 	if result.Status < 200 || result.Status >= 300 {
-		h.refundAfterFailure(session, charge, requestID, "上游返回失败")
+		h.refundAfterFailure(session, charge, "上游返回失败")
 	}
 
 	// 原样透传状态码与响应头，保证前端能按上游语义解析（含 SSE 事件流）。
@@ -259,73 +247,9 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 
 	c.Status(result.Status)
 	// 用 io.Copy 逐块转发，流式响应不会被整体缓冲，文本模型的逐字输出可以正常呈现。
-	copyErr := error(nil)
-	if _, err := io.Copy(c.Writer, bodyReader); err != nil {
-		copyErr = err
-	}
-	/*
-	 * 这里不清理待送达登记：任务创建成功后，异步任务可能在中途失败（上游报错 / 超时 / 内容拒绝），
-	 * 那时前端会带同一个 requestId 调 Settle 结算退款。
-	 * 页面在拿到响应前就离开 → sendBeacon 按「已消费」结算（不退款：请求已经发给上游了）。
-	 */
-	_ = copyErr
-}
-
-// Settle 结算一次生成：任务最终失败时幂等退款，成功时只确认消费流水存在。
-//
-// 结算状态完全落在 credit_transactions.request_id/refunded 上，不依赖进程内 map，
-// 因此服务重启、首次退款临时失败后重试都不会丢退款。
-func (h *ProxyHandler) Settle(c *gin.Context) {
-	session, ok := middleware.CurrentSession(c)
-	if !ok {
-		response.Abort(c, 401, 401, "请先登录")
+	if _, err := io.Copy(c.Writer, result.Body); err != nil {
 		return
 	}
-	var input struct {
-		RequestID string `json:"requestId"`
-		Outcome   string `json:"outcome"`
-		Reason    string `json:"reason"`
-	}
-	if err := c.ShouldBindJSON(&input); err != nil || strings.TrimSpace(input.RequestID) == "" {
-		response.Abort(c, 400, 400, "无效的请求 ID")
-		return
-	}
-	requestID := strings.TrimSpace(input.RequestID)
-	if input.Outcome != "failed" {
-		exists, err := h.credits.MarkChargeSettledSuccess(session.ID, requestID)
-		if err != nil {
-			response.Fail(c, 500, "结算失败")
-			return
-		}
-		response.OK(c, gin.H{"settled": exists, "refunded": false})
-		return
-	}
-	reason := strings.TrimSpace(input.Reason)
-	if reason == "" {
-		reason = "生成任务失败，退回点数"
-	}
-	_ = reason
-	/*
-	 * 客户端申报 failed 不能直接退款，但服务端已经记录创建响应里的上游任务 ID/轮询地址。
-	 * 由服务端自己查一次上游终态：确认失败、或已完成但结果源不可访问，才退款。
-	 * 查不到任务信息时保持不退款，避免成功生成后截获 success 改报 failed 套现。
-	 */
-	taskID, pollURL, pollPath, taskModel, credentialID, exists, err := h.credits.ChargeTask(session.ID, requestID)
-	if err != nil {
-		response.Fail(c, 500, "结算失败")
-		return
-	}
-	refunded := false
-	if exists && pollURL != "" && h.verifyTaskFailed(taskID, pollURL, pollPath, taskModel, credentialID) {
-		if _, didRefund, refundErr := h.credits.RefundByRequestID(session.ID, requestID, reason); refundErr != nil {
-			log.Printf("生成失败退点失败 user=%s request=%s: %v", session.ID, requestID, refundErr)
-			response.Fail(c, 500, "退款失败")
-			return
-		} else {
-			refunded = didRefund
-		}
-	}
-	response.OK(c, gin.H{"settled": exists, "refunded": refunded})
 }
 
 // forwardBYOK 用用户自己的 MOAI API Key 转发请求：
@@ -506,7 +430,7 @@ func extractModelName(raw []byte) string {
 }
 
 // chargeBeforeGenerate 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
-func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, imageContext bool, qualities []string, billableWrite bool, requestID string) (service.ChargeResult, error) {
+func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, imageContext bool, qualities []string, billableWrite bool) (service.ChargeResult, error) {
 	if !billableWrite {
 		return service.ChargeResult{Skipped: true}, nil
 	}
@@ -545,7 +469,8 @@ func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID,
 		modelName = displayName
 	}
 	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
-	return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName, requestID)
+	// 代理链路没有前端登记的 requestId，结算与退款按金额直接进行。
+	return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName, "")
 }
 
 var errMultipartBodyTooLarge = errors.New("multipart body too large")
@@ -845,15 +770,8 @@ func parseSecondsValue(value string) int64 {
 }
 
 // refundAfterFailure 在上游失败时退回已扣点数，退款失败只记录日志，不影响返回给前端的结果。
-// 有 requestId 时走数据库幂等退款；旧的直接退款仅作为没有 requestId 的兜底。
-func (h *ProxyHandler) refundAfterFailure(session *auth.Session, charge service.ChargeResult, requestID, reason string) {
+func (h *ProxyHandler) refundAfterFailure(session *auth.Session, charge service.ChargeResult, reason string) {
 	if charge.Skipped || charge.Cost <= 0 {
-		return
-	}
-	if requestID != "" {
-		if _, _, err := h.credits.RefundByRequestID(session.ID, requestID, reason); err != nil {
-			log.Printf("退回点数失败 user=%s request=%s cost=%d: %v", session.ID, requestID, charge.Cost, err)
-		}
 		return
 	}
 	if err := h.credits.Refund(session.ID, charge.Cost, reason); err != nil {

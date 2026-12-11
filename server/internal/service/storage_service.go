@@ -39,11 +39,13 @@ type StoredFile struct {
 type SaveInput struct {
 	UserID     string
 	StorageKey string
-	MimeType   string
-	Title      string
-	Source     string
-	Metadata   map[string]any
-	Content    []byte
+	// JobID 非空表示这份文件是某个生成任务的产物，会随文件内容一起落库。
+	JobID    string
+	MimeType string
+	Title    string
+	Source   string
+	Metadata map[string]any
+	Content  []byte
 }
 
 // Save 保存上传的文件并登记为素材，返回可公开访问的 WebDAV 地址（未启用时为空）。
@@ -56,7 +58,7 @@ func (s *StorageService) Save(input SaveInput) (string, error) {
 				return err
 			}
 		}
-		return upsertFile(tx, input.UserID, input.StorageKey, input.MimeType, int64(len(input.Content)), input.Content)
+		return upsertFile(tx, input.UserID, input.StorageKey, input.MimeType, int64(len(input.Content)), input.Content, input.JobID)
 	})
 	if err != nil {
 		return "", err
@@ -104,16 +106,17 @@ func upsertResource(tx *gorm.DB, input SaveInput, kind string) error {
 	).Error
 }
 
-func upsertFile(tx *gorm.DB, userID, storageKey, mimeType string, bytes int64, content []byte) error {
+func upsertFile(tx *gorm.DB, userID, storageKey, mimeType string, bytes int64, content []byte, jobID string) error {
 	return tx.Exec(`
-		INSERT INTO user_files (user_id, storage_key, mime_type, bytes, content, updated_at)
-		VALUES (?, ?, ?, ?, ?, NOW())
+		INSERT INTO user_files (user_id, storage_key, mime_type, bytes, content, job_id, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, NOW())
 		ON CONFLICT (user_id, storage_key) DO UPDATE SET
 			mime_type = EXCLUDED.mime_type,
 			bytes = EXCLUDED.bytes,
 			content = EXCLUDED.content,
+			job_id = CASE WHEN EXCLUDED.job_id <> '' THEN EXCLUDED.job_id ELSE user_files.job_id END,
 			updated_at = NOW()`,
-		userID, storageKey, mimeType, bytes, content,
+		userID, storageKey, mimeType, bytes, content, jobID,
 	).Error
 }
 

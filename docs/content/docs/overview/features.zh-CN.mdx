@@ -57,7 +57,7 @@ description: 当前项目已实现的主要功能
 
 ## AI 生成
 
-项目默认使用前台直连：前端使用浏览器本地配置的 Base URL、API Key 和 Model 直接请求 OpenAI 兼容接口，不再通过项目服务端转发 AI 请求。
+项目默认由服务端代理：前端只提交渠道 ID（或占位符密钥），Go 在转发前从 `channels` 表解密真实密钥并注入鉴权头，浏览器不接触真实 API Key。
 
 OpenAI 兼容图像和文本能力继续复用现有接口：
 
@@ -165,5 +165,5 @@ Codex App 插件的安装与使用见 [Codex App 插件](/zh-CN/docs/overview/co
 ## 当前限制
 
 - 画布项目和“我的素材”目前只保存在浏览器本地，不会随账号同步。
-- AI API Key 保存在浏览器本地，并由浏览器直接请求配置的 OpenAI 兼容接口；只适合个人或可信环境使用。
+- AI 密钥由服务端托管：浏览器只拿到占位符 `__CANVAS_MANAGED_KEY__`，真实密钥加密存在 `channels` / `channel_credentials`，由 Go 代理在转发前注入；用户侧没有自填渠道密钥的入口，BYOK 只支持绑定 MOAI 账号。
 - 画布更适合桌面端使用，移动端触控体验还未系统完善。

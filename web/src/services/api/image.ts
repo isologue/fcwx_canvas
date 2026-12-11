@@ -1,4 +1,3 @@
-import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
 import { assertModelAvailable } from "@/stores/use-config-store";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
 import axios from "axios";
@@ -11,6 +10,10 @@ import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-s
 import { buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDurationSeconds, prepareAiLogValue, reportAiCall, type AiCallLogKind } from "@/services/ai-call-log";
 import { formDataToCurl } from "@/lib/formdata-curl";
 import type { ReferenceImage } from "@/types/image";
+import { runGenerationJob, jobAuthHeaders, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
+
+/** 后端任务返回的产物与任务信息。 */
+export type GenerationJobOutcome = { job: GenerationJobView; items: GenerationJobItem[] };
 
 export type AiTextMessage = {
     role: "system" | "user" | "assistant";
@@ -217,413 +220,6 @@ function resolveGeminiImageSize(value: string) {
     return normalized === "1K" || normalized === "2K" || normalized === "4K" ? normalized : undefined;
 }
 
-function resolveImageDataUrl(item: Record<string, unknown>) {
-    if (typeof item.b64_json === "string" && item.b64_json) {
-        return `data:image/png;base64,${item.b64_json}`;
-    }
-    if (typeof item.url === "string" && item.url) {
-        return normalizeImageSource(item.url);
-    }
-    return null;
-}
-
-function imageTaskKey(config: AiConfig, endpoint: string) {
-    return `${config.apiFormat}:${config.baseUrl.trim().replace(/\/+$/, "")}:${endpoint}:${config.model}`;
-}
-
-function attachImageRequestParams(error: unknown, requestParams: unknown) {
-    if (error && typeof error === "object") {
-        (error as { requestParams?: unknown }).requestParams = requestParams;
-        return error;
-    }
-    return Object.assign(new Error(String(error || "图片请求失败")), { requestParams });
-}
-
-async function startImagesWithAsyncFallback(input: {
-    key: string;
-    config: AiConfig;
-    create: (asyncMode: boolean) => Promise<unknown>;
-    requestParams: (asyncMode: boolean) => unknown;
-    parseImmediate: (payload: unknown) => GeneratedImage[] | null;
-    pollPath?: OpenAiImagePollPath;
-    /** 只走同步请求：Midjourney 标准接口默认同步返回，不接受 async 扩展。 */
-    syncOnly?: boolean;
-}): Promise<ImageGenerationStart> {
-    const create = async (asyncMode: boolean) => {
-        const requestParams = prepareAiLogValue(input.requestParams(asyncMode));
-        try {
-            return { payload: await input.create(asyncMode), requestParams };
-        } catch (error) {
-            throw attachImageRequestParams(error, requestParams);
-        }
-    };
-    const finishImmediate = (payload: unknown, requestParams: unknown): ImageGenerationStart => {
-        const responseResult = prepareAiLogValue(payload);
-        const chargeRequestId = chargeRequestIdOf(payload);
-        try {
-            return { mode: "immediate", images: parseRequiredImages(payload, input.parseImmediate), requestParams, responseResult, ...(chargeRequestId ? { chargeRequestId } : {}), ...(byokOf(payload) ? { byok: true } : {}) };
-        } catch (error) {
-            throw Object.assign(error instanceof Error ? error : new Error("图片接口没有返回图片"), { requestParams, responseResult });
-        }
-    };
-    if (input.syncOnly) {
-        const result = await create(false);
-        const images = input.parseImmediate(result.payload);
-        if (images?.length) {
-            const chargeRequestId = chargeRequestIdOf(result.payload);
-            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}), ...(byokOf(result.payload) ? { byok: true } : {}) };
-        }
-        const taskId = imageTaskId(result.payload);
-        if (taskId) {
-            const pollUrl = imageTaskPollUrl(result.payload);
-            return {
-                mode: "task",
-                task: {
-                    id: taskId,
-                    provider: "openai",
-                    model: input.config.model,
-                    requestParams: result.requestParams,
-                    createResponse: prepareAiLogValue(result.payload),
-                    ...(chargeRequestIdOf(result.payload) ? { chargeRequestId: chargeRequestIdOf(result.payload) } : {}),
-                    ...(input.pollPath ? { pollPath: input.pollPath } : {}),
-                    ...(pollUrl ? { pollUrl } : {}),
-                    ...(byokOf(result.payload) ? { byok: true } : {}),
-                },
-            };
-        }
-        const reason = readTaskFailure(result.payload);
-        throw attachImageRequestParams(responsePayloadError(reason || "图片接口没有返回图片", result.payload), result.requestParams);
-    }
-    if (asyncUnsupported.has(input.key)) {
-        const result = await create(false);
-        return finishImmediate(result.payload, result.requestParams);
-    }
-    let result: { payload: unknown; requestParams: unknown };
-    try {
-        result = await create(true);
-    } catch (error) {
-        if (!shouldFallbackWithoutAsync(error)) throw error;
-        const fallback = await create(false);
-        asyncUnsupported.add(input.key);
-        return finishImmediate(fallback.payload, fallback.requestParams);
-    }
-    try {
-        const images = input.parseImmediate(result.payload);
-        if (images?.length) {
-            const chargeRequestId = chargeRequestIdOf(result.payload);
-            return { mode: "immediate", images, requestParams: result.requestParams, responseResult: prepareAiLogValue(result.payload), ...(chargeRequestId ? { chargeRequestId } : {}), ...(byokOf(result.payload) ? { byok: true } : {}) };
-        }
-    } catch (error) {
-        if (!shouldFallbackWithoutAsync(error)) {
-            throw Object.assign(attachImageRequestParams(error, result.requestParams), { responseResult: prepareAiLogValue(result.payload) });
-        }
-        const fallback = await create(false);
-        asyncUnsupported.add(input.key);
-        return finishImmediate(fallback.payload, fallback.requestParams);
-    }
-    const taskId = imageTaskId(result.payload);
-    if (taskId) {
-        const pollUrl = imageTaskPollUrl(result.payload);
-        return {
-            mode: "task",
-            task: {
-                id: taskId,
-                provider: input.config.apiFormat === "gemini" ? "gemini" : "openai",
-                model: input.config.model,
-                requestParams: result.requestParams,
-                createResponse: prepareAiLogValue(result.payload),
-                ...(chargeRequestIdOf(result.payload) ? { chargeRequestId: chargeRequestIdOf(result.payload) } : {}),
-                ...(input.pollPath ? { pollPath: input.pollPath } : {}),
-                ...(pollUrl ? { pollUrl } : {}),
-                    ...(byokOf(result.payload) ? { byok: true } : {}),
-            },
-        };
-    }
-    const reason = readTaskFailure(result.payload);
-    if (reason) throw attachImageRequestParams(responsePayloadError(reason, result.payload), result.requestParams);
-    const fallback = await create(false);
-    asyncUnsupported.add(input.key);
-    return finishImmediate(fallback.payload, fallback.requestParams);
-}
-
-async function requestImagesWithAsyncFallback(input: {
-    key: string;
-    config: AiConfig;
-    create: (asyncMode: boolean) => Promise<unknown>;
-    requestParams: (asyncMode: boolean) => unknown;
-    parseImmediate: (payload: unknown) => GeneratedImage[] | null;
-    options?: RequestOptions;
-}) {
-    const start = await startImagesWithAsyncFallback(input);
-    if (start.mode === "immediate") return start.images;
-    return pollImageTask({ ...input.config, apiFormat: start.task.provider }, start.task, input.parseImmediate, input.options);
-}
-
-function parseRequiredImages(payload: unknown, preferred: (payload: unknown) => GeneratedImage[] | null) {
-    const images = preferred(payload) || findTaskImages(payload);
-    if (!images?.length) throw responsePayloadError(readTaskFailure(payload) || "接口没有返回图片", payload);
-    return images;
-}
-
-function tryParseOpenAiImages(payload: unknown) {
-    if (!isRecord(payload)) return null;
-    const message = readPayloadError(payload);
-    if (message) {
-        const error = responsePayloadError(message, payload) as Error & { status?: number };
-        if (typeof payload.code === "number") error.status = payload.code;
-        throw error;
-    }
-    const imageList = [payload.data, payload.images, payload.results].find(Array.isArray);
-    if (!Array.isArray(imageList)) return null;
-    const images = imageList.map((item) => isRecord(item) ? resolveImageDataUrl(item) : null).filter((value): value is string => Boolean(value)).map((dataUrl) => ({ id: nanoid(), dataUrl }));
-    return images.length ? images : null;
-}
-
-function parseImagePayload(payload: unknown) {
-    const images = tryParseOpenAiImages(payload);
-    if (images?.length) return images;
-    const rawKeys = isRecord(payload) ? Object.keys(payload).filter((key) => !["code", "msg", "error"].includes(key)) : [];
-    throw new Error(rawKeys.length
-        ? `接口返回了未知格式的数据（字段：${rawKeys.join("、")}），请检查模型或接口兼容性`
-        : "接口没有返回图片，请检查提示词是否触发安全审核或模型是否支持该操作");
-}
-
-function tryParseGeminiImages(payload: unknown) {
-    if (!isRecord(payload)) return null;
-    validateGeminiPayload(payload as GeminiPayload);
-    if (!Array.isArray(payload.candidates)) return null;
-    const images = (payload as GeminiPayload).candidates
-        ?.flatMap((candidate) => candidate.content?.parts || [])
-        .map((part) => {
-            const inlineData = part.inlineData || (part.inline_data ? { mimeType: part.inline_data.mimeType || part.inline_data.mime_type, data: part.inline_data.data } : undefined);
-            if (inlineData?.data) return `data:${inlineData.mimeType || "image/png"};base64,${inlineData.data}`;
-            const fileUri = part.fileData?.fileUri || part.file_data?.file_uri;
-            return fileUri ? normalizeImageSource(fileUri) : null;
-        })
-        .filter((value): value is string => Boolean(value))
-        .map((dataUrl) => ({ id: nanoid(), dataUrl })) || [];
-    return images.length ? images : null;
-}
-
-function findTaskImages(payload: unknown, depth = 0): GeneratedImage[] | null {
-    if (depth > 4) return null;
-    const direct = tryParseOpenAiImages(payload) || tryParseGeminiImages(payload);
-    if (direct?.length) return direct;
-    if (Array.isArray(payload)) {
-        const images = payload.map((item) => isRecord(item) ? resolveImageDataUrl(item) : null).filter((value): value is string => Boolean(value)).map((dataUrl) => ({ id: nanoid(), dataUrl }));
-        return images.length ? images : null;
-    }
-    if (!isRecord(payload)) return null;
-    for (const key of ["images", "data", "result", "output", "response", "finalResponse"]) {
-        const images = findTaskImages(payload[key], depth + 1);
-        if (images?.length) return images;
-    }
-    return null;
-}
-
-function imageTaskId(payload: unknown): string {
-    if (!isRecord(payload)) return "";
-    if (typeof payload.task === "string" || typeof payload.task === "number") return String(payload.task).trim();
-    for (const key of ["task_id", "taskId"]) {
-        if (typeof payload[key] === "string" || typeof payload[key] === "number") return String(payload[key]).trim();
-    }
-    // Gemini async generateContent returns an operation resource as `name`.
-    if (typeof payload.name === "string" && payload.name.trim()) return payload.name.trim();
-    for (const key of ["task", "data", "result", "response"]) {
-        const id: string = imageTaskId(payload[key]);
-        if (id) return id;
-    }
-    return typeof payload.id === "string" || typeof payload.id === "number" ? String(payload.id).trim() : "";
-}
-
-function imageTaskPollUrl(payload: unknown): string {
-    if (!isRecord(payload)) return "";
-    for (const key of ["poll_url", "pollUrl"]) {
-        if (typeof payload[key] === "string" && /^https?:\/\//i.test(payload[key].trim())) return payload[key].trim();
-    }
-    for (const key of ["task", "data", "result", "response"]) {
-        const url = imageTaskPollUrl(payload[key]);
-        if (url) return url;
-    }
-    return "";
-}
-
-function imageTaskStatus(payload: unknown): string {
-    if (!isRecord(payload)) return "";
-    for (const key of ["status", "state"]) {
-        if (typeof payload[key] === "string") return payload[key].trim().toLowerCase();
-    }
-    if (payload.done === true) return "completed";
-    for (const key of ["task", "data", "result", "response"]) {
-        const status = imageTaskStatus(payload[key]);
-        if (status) return status;
-    }
-    return "";
-}
-
-function imageTaskProgress(payload: unknown): number | undefined {
-    if (!isRecord(payload)) return undefined;
-    for (const key of ["progress", "percentage", "percent"]) {
-        const raw = payload[key];
-        const value = typeof raw === "string" ? Number(raw.replace("%", "")) : raw;
-        if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.min(100, Math.round(value <= 1 ? value * 100 : value)));
-    }
-    for (const key of ["task", "data", "result", "response"]) {
-        const progress = imageTaskProgress(payload[key]);
-        if (progress !== undefined) return progress;
-    }
-    return undefined;
-}
-
-export async function pollImageGenerationTask(config: AiConfig, task: ImageGenerationTask, options?: RequestOptions): Promise<ImageGenerationTaskState> {
-    assertModelAvailable(config, config.model || task.model);
-    const taskConfig = { ...resolveModelRequestConfig(config, task.model), apiFormat: task.provider };
-    // 终态结算：失败退款，成功清登记。
-    const settle = (outcome: "success" | "failed", reason?: string) => void settleGenerationCharge(task.chargeRequestId || "", outcome, reason);
-    try {
-        const response = await requestImageTaskStatus(taskConfig, task, options);
-        const payload = response.data;
-        const errorMessage = readPayloadError(payload);
-        if (errorMessage) {
-            settle("failed", errorMessage);
-            return { status: "failed", error: errorMessage, responseResult: payload };
-        }
-        const images = findTaskImages(payload);
-        const status = imageTaskStatus(payload);
-        if (images?.length && (!status || IMAGE_TASK_SUCCESS.has(status))) {
-            if (!options?.deferChargeSettlement) settle("success");
-            return { status: "completed", images, responseResult: payload };
-        }
-        if (IMAGE_TASK_FAILED.has(status)) {
-            const reason = readTaskFailure(payload) || `图片任务${status === "expired" ? "已过期" : "失败"}`;
-            settle("failed", reason);
-            return { status: "failed", error: reason, responseResult: payload };
-        }
-        if (IMAGE_TASK_SUCCESS.has(status)) {
-            const reason = readTaskFailure(payload) || "图片任务已完成，但没有返回图片";
-            settle("failed", reason);
-            return { status: "failed", error: reason, responseResult: payload };
-        }
-        return { status: "pending", progress: imageTaskProgress(payload) };
-    } catch (error) {
-        if (axios.isAxiosError(error) && error.response && !isTransientTaskError(error)) {
-            const reason = readAxiosError(error, "图片任务查询失败");
-            settle("failed", reason);
-            return { status: "failed", error: reason, responseResult: error.response.data };
-        }
-        throw requestError(error, "图片任务查询失败");
-    }
-}
-
-async function pollImageTask(config: AiConfig, task: ImageGenerationTask, preferred: (payload: unknown) => GeneratedImage[] | null, options?: RequestOptions) {
-    let consecutiveErrors = 0;
-    let initialNotFound = 0;
-    for (let attempt = 0; attempt < IMAGE_TASK_MAX_ATTEMPTS; attempt += 1) {
-        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        try {
-            const response = await requestImageTaskStatus(config, task, options);
-            consecutiveErrors = 0;
-            const payload = response.data;
-            const errorMessage = readPayloadError(payload);
-            if (errorMessage) throw responsePayloadError(errorMessage, payload);
-            const images = preferred(payload) || findTaskImages(payload);
-            const status = imageTaskStatus(payload);
-            if (images?.length && (!status || IMAGE_TASK_SUCCESS.has(status))) return images;
-            if (IMAGE_TASK_FAILED.has(status)) throw responsePayloadError(readTaskFailure(payload) || `图片任务${status === "expired" ? "已过期" : "失败"}`, payload);
-            if (IMAGE_TASK_SUCCESS.has(status)) throw responsePayloadError(readTaskFailure(payload) || "图片任务已完成，但没有返回图片", payload);
-        } catch (error) {
-            if (isRequestCancelled(error)) throw error;
-            const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-            if (status === 404 && initialNotFound < IMAGE_TASK_MAX_INITIAL_NOT_FOUND) {
-                initialNotFound += 1;
-            } else if (isTransientTaskError(error) && consecutiveErrors < IMAGE_TASK_MAX_CONSECUTIVE_ERRORS) {
-                consecutiveErrors += 1;
-            } else {
-                throw error;
-            }
-        }
-        await waitForImageTask(IMAGE_TASK_POLL_INTERVAL_MS, options?.signal);
-    }
-    throw new Error("图片生成任务超时，请稍后重试");
-}
-
-const IMAGE_TASK_SUCCESS = new Set(["success", "successful", "succeeded", "completed", "done", "finished"]);
-const IMAGE_TASK_FAILED = new Set(["failed", "failure", "error", "cancelled", "canceled", "expired"]);
-
-function readImageRefusal(payload: unknown, depth = 0): string {
-    if (!isRecord(payload) || depth > 4) return "";
-    const refusal = typeof payload.refusal === "string" ? payload.refusal.trim() : "";
-    const refused = Boolean(refusal) || payload.outcome === "content_refused";
-    const message = refused ? (typeof payload.message === "string" ? payload.message.trim() : "") || refusal : "";
-    if (message) return message;
-    for (const key of ["result", "data", "response", "finalResponse", "task"]) {
-        const nestedMessage = readImageRefusal(payload[key], depth + 1);
-        if (nestedMessage) return nestedMessage;
-    }
-    return refused ? "上游拒绝了本次图片生成请求" : "";
-}
-
-function readPayloadError(payload: unknown) {
-    if (!isRecord(payload)) return "";
-    const refusal = readImageRefusal(payload);
-    if (refusal) return refusal;
-    if (typeof payload.code === "number" && payload.code !== 0) return typeof payload.msg === "string" ? payload.msg : isRecord(payload.error) && typeof payload.error.message === "string" ? payload.error.message : "请求失败";
-    if (isRecord(payload.error) && typeof payload.error.message === "string") return payload.error.message;
-    return "";
-}
-
-function readTaskFailure(payload: unknown): string {
-    if (!isRecord(payload)) return readApiErrorMessage(payload);
-    const error = readPayloadError(payload);
-    if (error) return error;
-    for (const key of ["fail_reason", "failReason", "failure_reason", "failureReason", "error_message", "reason", "status_message", "detail", "message", "msg"]) {
-        const message = readApiErrorMessage(payload[key]);
-        if (message) return message;
-    }
-    for (const key of ["error", "task", "data", "result", "response"]) {
-        const message = readTaskFailure(payload[key]);
-        if (message) return message;
-    }
-    return "";
-}
-
-function shouldFallbackWithoutAsync(error: unknown) {
-    if (isRequestCancelled(error) || isRecord(error) && error.imageContentRefused) return false;
-    const status = axios.isAxiosError(error) ? error.response?.status : isRecord(error) && typeof error.status === "number" ? error.status : undefined;
-    if (status && [401, 403, 429].includes(status)) return false;
-    if (status && [400, 404, 405, 415, 422].includes(status)) return true;
-    return /(?:unknown|unsupported|not support|unrecognized|unexpected).{0,40}async|async.{0,40}(?:unknown|unsupported|not support|unrecognized|unexpected)/i.test(readAxiosError(error, ""));
-}
-
-function isTransientTaskError(error: unknown) {
-    if (!axios.isAxiosError(error)) return false;
-    const status = error.response?.status;
-    return !error.response || status === 408 || status === 425 || status === 429 || Boolean(status && status >= 500);
-}
-
-function isRequestCancelled(error: unknown) {
-    return axios.isCancel(error) || error instanceof DOMException && error.name === "AbortError";
-}
-
-function waitForImageTask(ms: number, signal?: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException("Aborted", "AbortError"));
-            return;
-        }
-        let timer: ReturnType<typeof setTimeout>;
-        const onAbort = () => {
-            clearTimeout(timer);
-            reject(new DOMException("Aborted", "AbortError"));
-        };
-        timer = setTimeout(() => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-        }, ms);
-        signal?.addEventListener("abort", onAbort, { once: true });
-    });
-}
-
 function readApiErrorMessage(value: unknown): string {
     if (!value) return "";
     if (typeof value === "string") {
@@ -659,17 +255,6 @@ function requestError(error: unknown, fallback: string) {
     return new Error(readAxiosError(error, fallback), { cause: error });
 }
 
-function byokOf(payload: unknown): boolean {
-    return Boolean(payload && typeof payload === "object" && (payload as Record<string, unknown>).__canvasByok);
-}
-
-function responsePayloadError(message: string, responseResult: unknown) {
-    const error = new Error(message) as Error & { responseResult: unknown };
-    error.responseResult = responseResult;
-    if (readImageRefusal(responseResult)) Object.assign(error, { imageContentRefused: true });
-    return error;
-}
-
 function readStatusError(status: number | undefined, fallback: string) {
     if (status === 401 || status === 403) return "鉴权失败，请检查 API Key、套餐权限或模型权限";
     if (status === 429) return "请求被限流或额度不足，请稍后重试";
@@ -690,45 +275,8 @@ function aiApiUrl(config: AiConfig, path: string) {
     return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), proxyUserModelId(config));
 }
 
-async function requestImageTaskStatus(config: AiConfig, task: ImageGenerationTask, options?: RequestOptions) {
-    if (task.pollUrl) {
-        return axios.get<unknown>(buildAiProxyUrl(task.pollUrl, proxyChannelId(config)), {
-            headers: config.apiFormat === "gemini" ? geminiHeaders(config) : aiHeaders(config),
-            signal: options?.signal,
-        });
-    }
-    if (config.apiFormat !== "gemini" && task.pollPath) {
-        try {
-            return await axios.get<unknown>(imageTaskApiUrl(config, task.id), {
-                headers: aiHeaders(config),
-                signal: options?.signal,
-            });
-        } catch (error) {
-            const status = axios.isAxiosError(error) ? error.response?.status : undefined;
-            if (!status || ![400, 404, 405, 415, 422].includes(status)) throw error;
-            return axios.post<unknown>(aiApiUrl(config, task.pollPath), { model: task.model, task_id: task.id }, {
-                headers: aiHeaders(config, "application/json"),
-                signal: options?.signal,
-            });
-        }
-    }
-    return axios.get<unknown>(imageTaskApiUrl(config, task.id), {
-        headers: config.apiFormat === "gemini" ? geminiHeaders(config) : aiHeaders(config),
-        signal: options?.signal,
-    });
-}
-
-function imageTaskApiUrl(config: AiConfig, taskId: string) {
-    if (config.apiFormat !== "gemini") return aiApiUrl(config, `/images/tasks/${encodeURIComponent(taskId)}`);
-    const baseUrl = config.baseUrl.trim().replace(/\/+$/, "").replace(/\/(?:v1beta|v1)$/i, "");
-    if (/^(?:v1beta\/)?operations\//i.test(taskId)) {
-        const operation = taskId.replace(/^v1beta\//i, "");
-        return buildAiProxyUrl(`${baseUrl}/v1beta/${operation}`, proxyChannelId(config));
-    }
-    return buildAiProxyUrl(`${baseUrl}/v1/images/tasks/${encodeURIComponent(taskId)}`, proxyChannelId(config));
-}
-
-function aiHeaders(config: AiConfig, contentType?: string) {
+// 文本流式生成（/responses SSE）仍走这条链路，需要给上游带上渠道密钥头。
+function aiHeaders(config: AiConfig, contentType?: string): Record<string, string> {
     return {
         Authorization: `Bearer ${config.apiKey}`,
         ...(contentType ? { "Content-Type": contentType } : {}),
@@ -814,16 +362,6 @@ function toResponseInput(messages: ResponseInputMessage[]): ResponseInputItem[] 
 function toResponseContent(content: ResponseMessageContent): string | ResponseInputContent[] {
     if (!Array.isArray(content)) return String(content || "");
     return content.map((item) => (item.type === "text" ? { type: "input_text" as const, text: item.text } : { type: "input_image" as const, image_url: item.image_url.url }));
-}
-
-function toResponseTool(tool: ResponseFunctionTool): ResponseApiToolDefinition {
-    return {
-        type: "function",
-        name: tool.function.name,
-        description: tool.function.description,
-        parameters: tool.function.parameters,
-        strict: tool.function.strict,
-    };
 }
 
 function parseToolResponse(payload: ResponseApiPayload): ToolResponseResult {
@@ -1013,23 +551,6 @@ function jsonValue(value: string): unknown {
     }
 }
 
-function toGeminiToolOptions(tools: ResponseFunctionTool[], toolChoice: ToolChoice) {
-    if (!tools.length) return {};
-    const functionDeclarations = tools.map((tool) => ({
-        name: tool.function.name,
-        description: tool.function.description,
-        parameters: tool.function.parameters,
-    }));
-    const functionCallingConfig =
-        typeof toolChoice === "object"
-            ? { mode: "ANY", allowedFunctionNames: [toolChoice.name] }
-            : { mode: toolChoice === "required" ? "ANY" : "AUTO" };
-    return {
-        tools: [{ functionDeclarations }],
-        toolConfig: { functionCallingConfig },
-    };
-}
-
 async function requestGeminiStreamingResponse(config: AiConfig, body: Record<string, unknown>, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
     const response = await fetch(geminiApiUrl(config, "streamGenerateContent", "?alt=sse"), {
         method: "POST",
@@ -1107,112 +628,96 @@ function parseGeminiToolResponse(payload: GeminiPayload): ToolResponseResult {
         });
     return { content, toolCalls };
 }
-
-async function requestGeminiImages(config: AiConfig, prompt: string, references: ReferenceImage[], count: number, options?: RequestOptions) {
-    const requests = Array.from({ length: count }, () => requestGeminiImagesOnce(config, prompt, references, options));
-    return (await Promise.all(requests)).flat();
-}
-
-async function startGeminiImagesOnce(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions) {
-    const parts: GeminiPart[] = [{ text: prompt }];
-    for (const image of references) {
-        parts.push(toGeminiImagePart(await imageToDataUrl(image)));
+/**
+ * 生成一张图片并交给后端任务执行。
+ *
+ * 前端只负责按渠道协议拼好请求体，异步任务、结果下载、点数结算、调用日志都在服务端完成，
+ * 所以这里不再关心 async 开关、轮询与转存。
+ */
+export async function requestImageJob(
+    config: AiConfig,
+    prompt: string,
+    references: ReferenceImage[] = [],
+    mask?: ReferenceImage,
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+): Promise<GenerationJobOutcome> {
+    const model = config.model || config.imageModel;
+    assertModelAvailable(config, model);
+    const requestConfig = { ...resolveModelRequestConfig(config, model), count: "1" };
+    try {
+        const request = await buildImageJobRequest(requestConfig, prompt, references, mask);
+        const outcome = await runGenerationJob({
+            kind: "image",
+            model: requestConfig.model,
+            url: request.url,
+            method: "POST",
+            body: request.body,
+            headers: jobAuthHeaders(requestConfig),
+            credentialId: proxyChannelId(requestConfig),
+            userModelId: proxyUserModelId(requestConfig),
+            requestParams: request.requestParams,
+            signal: options?.signal,
+            onProgress: options?.onProgress,
+            onSubmitted: options?.onSubmitted,
+        });
+        return outcome;
+    } catch (error) {
+        throw requestError(error, "请求失败");
     }
-    const body = {
-        ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config) } }),
-        contents: [{ role: "user", parts }],
-    };
-    return startImagesWithAsyncFallback({
-        key: imageTaskKey(config, "gemini:generateContent"),
-        config,
-        create: async (asyncMode) => (await axios.post<unknown>(geminiApiUrl(config, "generateContent"), asyncMode ? { ...body, async: true } : body, { headers: geminiHeaders(config), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
-        requestParams: (asyncMode) => (asyncMode ? { ...body, async: true } : body),
-        parseImmediate: (payload) => tryParseGeminiImages(payload) || tryParseOpenAiImages(payload),
-    });
 }
 
-async function requestGeminiImagesOnce(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions) {
-    return finishImageGenerationStart(config, await startGeminiImagesOnce(config, prompt, references, options), options);
-}
-
-function parseGeminiImagePayload(payload: GeminiPayload) {
-    const images = tryParseGeminiImages(payload);
-    if (!images?.length) throw new Error("Gemini returned no image");
-    return images;
-}
-
-async function startOpenAiGeneration(config: AiConfig, prompt: string, n: number, options?: RequestOptions) {
-    const isMidjourney = config.apiFormat === "midjourney";
-    const quality = isMidjourney ? "" : normalizeQuality(config.quality);
-    const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution);
-    const background = isMidjourney ? "" : normalizeBackground(config.background);
-    const responseFormat = normalizeImageResponseFormat(config.imageResponseFormat);
-    const body = {
-        model: config.model,
-        prompt: withSystemPrompt(config, prompt),
-        // MJ 一次请求只提交 1 个作业，返回几张候选由上游决定。
-        n: isMidjourney ? 1 : n,
-        ...(quality ? { quality } : {}),
-        ...(requestSize ? { size: requestSize } : {}),
-        ...(background ? { background } : {}),
-        ...(responseFormat ? { response_format: responseFormat } : {}),
-        ...(isMidjourney ? {} : { output_format: IMAGE_OUTPUT_FORMAT }),
-    };
-    return startImagesWithAsyncFallback({
-        key: imageTaskKey(config, "/images/generations"),
-        config,
-        syncOnly: isMidjourney,
-        create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/generations"), asyncMode && !isMidjourney ? { ...body, async: true } : body, { headers: aiHeaders(config, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
-        requestParams: (asyncMode) => (asyncMode && !isMidjourney ? { ...body, async: true } : body),
-        parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
-        pollPath: "/images/generations",
-    });
-}
-
-async function requestOpenAiGeneration(config: AiConfig, prompt: string, n: number, options?: RequestOptions) {
-    return finishImageGenerationStart(config, await startOpenAiGeneration(config, prompt, n, options), options);
-}
-
-async function startOpenAiEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask: ReferenceImage | undefined, n: number, options?: RequestOptions, requestFormat = config.referenceImageRequestFormat) {
+/** 按渠道协议拼出「本来要发给上游」的图片请求体。 */
+async function buildImageJobRequest(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+    if (config.apiFormat === "gemini") {
+        if (mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
+        const parts: GeminiPart[] = [{ text: prompt }];
+        for (const image of references) parts.push(toGeminiImagePart(await imageToDataUrl(image)));
+        const body = {
+            ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config) } }),
+            contents: [{ role: "user", parts }],
+        };
+        return { url: geminiApiTarget(config, "generateContent"), body, requestParams: body };
+    }
     const isMidjourney = config.apiFormat === "midjourney";
     if (isMidjourney && mask) throw new Error("Midjourney 协议不支持蒙版局部重绘");
     const quality = isMidjourney ? "" : normalizeQuality(config.quality);
     const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution);
     const background = isMidjourney ? "" : normalizeBackground(config.background);
     const responseFormat = normalizeImageResponseFormat(config.imageResponseFormat);
-    const requestPrompt = withSystemPrompt(config, prompt);
-
-    if (requestFormat === "form-data") {
+    const requestPrompt = references.length ? buildImageReferencePromptText(prompt, references) : prompt;
+    if (!references.length) {
+        // 参考图为空时走纯文生图，prompt 前要带上渠道的系统提示词。
+        const body = {
+            model: config.model,
+            prompt: withSystemPrompt(config, prompt),
+            n: isMidjourney ? 1 : 1,
+            ...(quality ? { quality } : {}),
+            ...(requestSize ? { size: requestSize } : {}),
+            ...(background ? { background } : {}),
+            ...(responseFormat ? { response_format: responseFormat } : {}),
+            ...(isMidjourney ? {} : { output_format: IMAGE_OUTPUT_FORMAT }),
+        };
+        return { url: buildApiUrl(config.baseUrl, "/images/generations"), body, requestParams: body };
+    }
+    const editPrompt = withSystemPrompt(config, requestPrompt);
+    if (config.referenceImageRequestFormat === "form-data") {
         const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
         const maskFile = mask ? dataUrlToFile({ ...mask, dataUrl: await imageToDataUrl(mask) }) : undefined;
-        const createBody = (asyncMode: boolean) => {
-            const body = new FormData();
-            body.set("model", config.model);
-            body.set("prompt", requestPrompt);
-            body.set("n", isMidjourney ? "1" : String(n));
-            if (responseFormat) body.set("response_format", responseFormat);
-            if (!isMidjourney) {
-                body.set("output_format", IMAGE_OUTPUT_FORMAT);
-                if (quality) body.set("quality", quality);
-                if (requestSize) body.set("size", requestSize);
-                if (background) body.set("background", background);
-                if (asyncMode) body.set("async", "true");
-            }
-            files.forEach((file) => body.append("image[]", file, file.name));
-            if (maskFile && !isMidjourney) body.set("mask", maskFile, maskFile.name);
-            return body;
-        };
-        return startImagesWithAsyncFallback({
-            key: imageTaskKey(config, "/images/edits:multipart"),
-            config,
-            syncOnly: isMidjourney,
-            create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/edits"), createBody(asyncMode), { headers: aiHeaders(config), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
-            requestParams: (asyncMode) => formDataToCurl(createBody(asyncMode), { url: aiApiUrl(config, "/images/edits"), headers: { Authorization: "Bearer ***" } }),
-            parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
-            pollPath: "/images/edits",
-        });
+        const body = new FormData();
+        body.set("model", config.model);
+        body.set("prompt", editPrompt);
+        body.set("n", isMidjourney ? "1" : "1");
+        if (responseFormat) body.set("response_format", responseFormat);
+        if (!isMidjourney) {
+            body.set("output_format", IMAGE_OUTPUT_FORMAT);
+            if (quality) body.set("quality", quality);
+            if (requestSize) body.set("size", requestSize);
+            if (background) body.set("background", background);
+        }
+        files.forEach((file) => body.append("image[]", file, file.name));
+        if (maskFile && !isMidjourney) body.set("mask", maskFile, maskFile.name);
+        return { url: buildApiUrl(config.baseUrl, "/images/edits"), body, requestParams: formDataToCurl(body, { url: buildApiUrl(config.baseUrl, "/images/edits"), headers: { Authorization: "Bearer ***" } }) };
     }
-
     let refs: string[];
     let maskUrl: string | undefined;
     const resolvePublicImageUrl = createPublicImageUrlResolver();
@@ -1222,13 +727,13 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
             mask ? resolvePublicImageUrl(mask) : Promise.resolve(undefined),
         ]);
     } catch (error) {
-        if (options?.signal?.aborted) throw error;
-        return startOpenAiEdit(config, prompt, references, mask, n, options, "form-data");
+        // 参考图无法转成公网地址时退回 multipart，上游可以直接收文件。
+        return buildImageJobRequest({ ...config, referenceImageRequestFormat: "form-data" }, prompt, references, mask);
     }
     const body = {
         model: config.model,
-        prompt: requestPrompt,
-        n: isMidjourney ? 1 : n,
+        prompt: editPrompt,
+        n: isMidjourney ? 1 : 1,
         ...(responseFormat ? { response_format: responseFormat } : {}),
         ...(isMidjourney ? {} : { output_format: IMAGE_OUTPUT_FORMAT }),
         images: refs.map((image_url) => ({ image_url })),
@@ -1237,75 +742,12 @@ async function startOpenAiEdit(config: AiConfig, prompt: string, references: Ref
         ...(requestSize ? { size: requestSize } : {}),
         ...(background ? { background } : {}),
     };
-    return startImagesWithAsyncFallback({
-        key: imageTaskKey(config, "/images/edits"),
-        config,
-        syncOnly: isMidjourney,
-        create: async (asyncMode) => (await axios.post<unknown>(aiApiUrl(config, "/images/edits"), asyncMode && !isMidjourney ? { ...body, async: true } : body, { headers: aiHeaders(config, "application/json"), signal: options?.signal, timeout: IMAGE_REQUEST_TIMEOUT_MS })).data,
-        requestParams: (asyncMode) => (asyncMode && !isMidjourney ? { ...body, async: true } : body),
-        parseImmediate: (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload),
-        pollPath: "/images/edits",
-    });
+    return { url: buildApiUrl(config.baseUrl, "/images/edits"), body, requestParams: body };
 }
 
-async function requestOpenAiEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask: ReferenceImage | undefined, n: number, options?: RequestOptions) {
-    return finishImageGenerationStart(config, await startOpenAiEdit(config, prompt, references, mask, n, options), options);
-}
-
-async function finishImageGenerationStart(config: AiConfig, start: ImageGenerationStart, options?: RequestOptions) {
-    if (start.mode === "immediate") return start.images;
-    return pollImageTask({ ...config, apiFormat: start.task.provider }, start.task, (payload) => tryParseOpenAiImages(payload) || tryParseGeminiImages(payload), options);
-}
-
-export async function createImageGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], mask?: ReferenceImage, options?: RequestOptions): Promise<ImageGenerationStart> {
-    const model = config.model || config.imageModel;
-    assertModelAvailable(config, model);
-    const requestConfig = { ...resolveModelRequestConfig(config, model), count: "1" };
-    const requestPrompt = references.length ? buildImageReferencePromptText(prompt, references) : prompt;
-    try {
-        // 渠道协议由管理员配置，错误直接返回，不自动切换协议。
-        if (requestConfig.apiFormat === "gemini" && mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
-        const start = requestConfig.apiFormat === "gemini"
-            ? await startGeminiImagesOnce(requestConfig, requestPrompt, references, options)
-            : references.length ? await startOpenAiEdit(requestConfig, requestPrompt, references, mask, 1, options) : await startOpenAiGeneration(requestConfig, prompt, 1, options);
-        if (start.mode === "immediate" && !options?.deferChargeSettlement) void settleGenerationCharge(start.chargeRequestId || "", "success");
-        return start.mode === "task" ? { ...start, task: { ...start.task, model } } : start;
-    } catch (error) {
-        void settleGenerationCharge(chargeRequestIdOf(error), "failed", error instanceof Error ? error.message : undefined);
-        throw requestError(error, "请求失败");
-    }
-}
-
-export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions) {
-    assertModelAvailable(config, config.model || config.imageModel);
-    const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
-    const n = Math.max(1, Math.min(500, Math.floor(Math.abs(Number(config.count)) || 1)));
-    return withGenerationLog({ ...config, model: config.model || config.imageModel, count: String(n) }, "image generation", async () => {
-        try {
-            return await (requestConfig.apiFormat === "gemini"
-                ? requestGeminiImages(requestConfig, prompt, [], n, options)
-                : requestOpenAiGeneration(requestConfig, prompt, n, options));
-        } catch (error) {
-            throw requestError(error, "请求失败");
-        }
-    });
-}
-
-export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage, options?: RequestOptions) {
-    assertModelAvailable(config, config.model || config.imageModel);
-    const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
-    const n = Math.max(1, Math.min(500, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const requestPrompt = buildImageReferencePromptText(prompt, references);
-    return withGenerationLog({ ...config, model: config.model || config.imageModel, count: String(n) }, "image edit", async () => {
-        try {
-            if (requestConfig.apiFormat === "gemini" && mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
-            return await (requestConfig.apiFormat === "gemini"
-                ? requestGeminiImages(requestConfig, requestPrompt, references, n, options)
-                : requestOpenAiEdit(requestConfig, requestPrompt, references, mask, n, options));
-        } catch (error) {
-            throw requestError(error, "请求失败");
-        }
-    });
+/** Gemini 目标地址（不带代理包装），供后端任务直接重放。 */
+function geminiApiTarget(config: Pick<AiConfig, "baseUrl" | "model">, action: "generateContent") {
+    return `${geminiBaseUrl(config)}/models/${encodeURIComponent(geminiModelName(config.model))}:${action}`;
 }
 
 function countMessageReferenceImages(messages: ResponseInputMessage[]) {
@@ -1333,27 +775,6 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
             return answer;
         } catch (error) {
             throw requestError(error, "请求失败");
-        }
-    }, buildReferenceAssetLogParams({ images: countMessageReferenceImages(messages) }));
-}
-
-export async function requestToolResponse(config: AiConfig, messages: ResponseInputMessage[], tools: ResponseFunctionTool[], toolChoice: ToolChoice = "auto", onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
-    const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
-    return withGenerationLog({ ...config, model: config.model || config.textModel, count: "1" }, "text tool call", async () => {
-        try {
-            if (requestConfig.apiFormat === "gemini") {
-                return await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages, toGeminiToolOptions(tools, toolChoice)), onDelta, options);
-            }
-            return await requestStreamingResponse(requestConfig, {
-                model: requestConfig.model,
-                input: toResponseInput(withSystemMessage(requestConfig, messages)),
-                tools: tools.map(toResponseTool),
-                tool_choice: toolChoice,
-                parallel_tool_calls: false,
-                ...(requestConfig.reasoningEffort === "auto" ? {} : { reasoning: { effort: requestConfig.reasoningEffort } }),
-            }, onDelta, options);
-        } catch (error) {
-            throw requestError(error, "request failed");
         }
     }, buildReferenceAssetLogParams({ images: countMessageReferenceImages(messages) }));
 }

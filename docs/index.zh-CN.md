@@ -37,7 +37,7 @@
 ## 说明
 
 - 当前画布项目和“我的素材”主要保存在浏览器本地，跨设备可自行配置 WebDAV 同步。
-- AI API Key 保存在浏览器本地，并由前端直接请求 OpenAI 兼容接口。
+- AI 密钥由服务端托管：浏览器只拿到占位符 `__CANVAS_MANAGED_KEY__`，真实密钥加密存在 `channels` / `channel_credentials`，由 Go 代理在转发前注入；用户侧没有自填渠道密钥的入口，BYOK 只支持绑定 MOAI 账号。
 
 ## 原理说明
 

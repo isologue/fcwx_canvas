@@ -9,7 +9,7 @@ description: 用最少步骤把方寸万象跑起来
 
 ## Vercel 部署
 
-在 Vercel 中导入仓库即可，根目录 `vercel.json` 会构建 `web/`。当前版本的 AI 请求由浏览器前台直连用户自己的 OpenAI 兼容地址，不需要额外配置服务端。
+在 Vercel 中导入仓库即可，根目录 `vercel.json` 会构建 `web/`。AI 请求由 Go 服务端代理，需要同时部署后端与 Postgres，不能只靠 Vercel 前端。
 
 ## 本地启动
 
@@ -45,4 +45,4 @@ docker run --rm -p 3000:3000 infinite-canvas
 ## 说明
 
 - 当前画布项目和“我的素材”主要保存在浏览器本地，WebDAV 同步需要用户自行配置。
-- AI API Key 保存在浏览器本地，并由前端直接请求 OpenAI 兼容接口。
+- AI 密钥由服务端托管：浏览器只拿到占位符 `__CANVAS_MANAGED_KEY__`，真实密钥加密存在 `channels` / `channel_credentials`，由 Go 代理在转发前注入；用户侧没有自填渠道密钥的入口，BYOK 只支持绑定 MOAI 账号。

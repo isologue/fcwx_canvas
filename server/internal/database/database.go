@@ -68,6 +68,9 @@ func Migrate(db *gorm.DB) error {
 	if err := ensureChannelCredentials(db); err != nil {
 		return err
 	}
+	if err := ensureUserFileJobID(db); err != nil {
+		return err
+	}
 	if err := ensureTransactionTypeConstraint(db); err != nil {
 		return err
 	}
@@ -159,6 +162,31 @@ func ensureTimestampDefaults(db *gorm.DB) error {
 // 项目未上线，这里直接按新结构重建，不做旧字段兼容：每个旧渠道生成一把
 // 「默认密钥」继承原来的密钥与协议配置，模型平移到这把密钥下，随后删掉旧列。
 // 通过 information_schema 判断是否已经迁移，重复启动安全。
+// ensureUserFileJobID 给已存在的 user_files 补 job_id。
+//
+// job_id 记录这条文件由哪个生成任务写入，与文件内容在同一个事务里落库。
+// 有了它，进程在「产物已保存、产物键尚未落库」之间崩溃时，重启能按任务反查产物：
+// 要么补成功结算，要么退款并把残留清掉，不会出现「退了款还能拿到结果」。
+func ensureUserFileJobID(db *gorm.DB) error {
+	var exists bool
+	if err := db.Raw(`SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_name = 'user_files' AND column_name = 'job_id'
+	)`).Scan(&exists).Error; err != nil {
+		return fmt.Errorf("检查文件表结构失败: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	if err := db.Exec(`ALTER TABLE user_files ADD COLUMN job_id text NOT NULL DEFAULT ''`).Error; err != nil {
+		return fmt.Errorf("补充文件表任务字段失败: %w", err)
+	}
+	if err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_user_files_job_id ON user_files (user_id, job_id)`).Error; err != nil {
+		return fmt.Errorf("建立文件表任务索引失败: %w", err)
+	}
+	return nil
+}
+
 func ensureChannelCredentials(db *gorm.DB) error {
 	var hasLegacy bool
 	if err := db.Raw(`SELECT EXISTS (

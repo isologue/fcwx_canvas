@@ -4,76 +4,70 @@ import axios from "axios";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
-import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
+import { jobAuthHeaders, runGenerationJob, type GenerationJobView } from "@/services/api/generation-jobs";
+import type { GenerationJobOutcome } from "@/services/api/video";
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
 type RequestOptions = { signal?: AbortSignal };
 
-function aiApiUrl(config: AiConfig, path: string) {
-    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), proxyUserModelId(config));
-}
-
-function aiHeaders(config: AiConfig) {
-    return {
-        Authorization: `Bearer ${config.apiKey}`,
-        "Content-Type": "application/json",
-    };
-}
-
 /**
- * 画布等调用方需要「本地转存成功后再结算」时用这个版本：
- * 成功返回音频和 chargeRequestId，由调用方在落盘成功后 settle success；落盘失败则 settle failed 退点。
+ * 按 OpenAI /audio/speech 协议构造请求体。
+ * 旧直连路径与后端任务路径共用，避免两处各写一遍参数拼装。
  */
-export async function requestAudioGenerationWithCharge(config: AiConfig, prompt: string, options?: RequestOptions): Promise<{ result: Blob | string; chargeRequestId: string }> {
-    const startedAt = Date.now();
+function buildAudioRequest(config: AiConfig, prompt: string) {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.audioModel);
     const model = requestConfig.model.trim();
     const format = normalizeAudioFormatValue(config.audioFormat);
     assertAudioConfig(requestConfig, model);
     const instructions = config.audioInstructions.trim();
-    const selectedModel = config.model || config.audioModel;
-    try {
-        const response = await axios.post<Blob>(
-            aiApiUrl(requestConfig, "/audio/speech"),
-            {
-                model,
-                input: prompt,
-                voice: normalizeAudioVoiceValue(config.audioVoice),
-                response_format: format,
-                speed: Number(normalizeAudioSpeedValue(config.audioSpeed)),
-                ...(instructions ? { instructions } : {}),
-            },
-            { headers: aiHeaders(requestConfig), responseType: "blob", signal: options?.signal },
-        );
-        const result = await audioResponseResult(response.data, format);
-        void reportAiCall({
-            kind: "audio",
-            model: modelOptionName(selectedModel),
-            status: "success",
-            reason: `audio generation: ${modelOptionName(selectedModel)}`,
-            durationSeconds: generationDurationSeconds(startedAt),
-            upstreamDurationSeconds: generationDurationSeconds(startedAt),
-            requestParams: { model, voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: Number(normalizeAudioSpeedValue(config.audioSpeed)), promptLength: prompt.length },
-            responseResult: typeof result === "string" ? (/^https?:\/\//i.test(result) ? { url: result } : { data: "base64" }) : { bytes: result.size, mimeType: result.type },
-        });
-        return { result, chargeRequestId: chargeRequestIdOf(response) };
-    } catch (error) {
-        const messageText = readAxiosError(error, "audio generation failed");
-        void reportAiCall({
-            kind: "audio",
-            model: modelOptionName(selectedModel),
-            status: "failed",
-            reason: `audio generation: ${modelOptionName(selectedModel)}`,
-            durationSeconds: generationDurationSeconds(startedAt),
-            upstreamDurationSeconds: generationDurationSeconds(startedAt),
-            requestParams: { model, voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: Number(normalizeAudioSpeedValue(config.audioSpeed)), promptLength: prompt.length },
-            errorMessage: messageText,
-        });
-        void settleGenerationCharge(chargeRequestIdOf(error), "failed", messageText);
-        throw new Error(messageText);
-    }
+    const voice = normalizeAudioVoiceValue(config.audioVoice);
+    const speed = Number(normalizeAudioSpeedValue(config.audioSpeed));
+    return {
+        requestConfig,
+        model,
+        format,
+        url: buildApiUrl(requestConfig.baseUrl, "/audio/speech"),
+        body: {
+            model,
+            input: prompt,
+            voice,
+            response_format: format,
+            speed,
+            ...(instructions ? { instructions } : {}),
+        },
+        logParams: { model, voice, format, speed, promptLength: prompt.length },
+    };
 }
 
+/**
+ * 提交后端音频生成任务（新架构主入口）。
+ *
+ * 前端只拼 /audio/speech 请求体并提交任务；密钥注入、结果转存、点数结算、调用日志都由服务端完成。
+ * 返回的 items 已经是本站资源，用 generationJobItemUrl 取播放地址。
+ */
+export async function requestAudioJob(
+    config: AiConfig,
+    prompt: string,
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+): Promise<GenerationJobOutcome> {
+    const { requestConfig, model, url, body, logParams } = buildAudioRequest(config, prompt);
+    return runGenerationJob({
+        kind: "audio",
+        model,
+        url,
+        method: "POST",
+        body,
+        headers: jobAuthHeaders(requestConfig),
+        // credentialId 让服务端注入托管密钥；userModelId 决定按哪个定价扣点。
+        credentialId: proxyChannelId(requestConfig),
+        userModelId: proxyUserModelId(config),
+        // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
+        requestParams: logParams,
+        signal: options?.signal,
+        onProgress: options?.onProgress,
+        onSubmitted: options?.onSubmitted,
+    });
+}
 
 async function audioPluginResult(result: unknown, format: string): Promise<Blob | string> {
     if (result instanceof Blob) return audioResponseResult(result, format);
@@ -83,13 +77,6 @@ async function audioPluginResult(result: unknown, format: string): Promise<Blob 
     const url = source.startsWith("data:") ? source : `data:${audioMimeType(format)};base64,${source}`;
     const blob = await (await fetch(url)).blob();
     return blob.type.startsWith("audio/") ? blob : new Blob([blob], { type: audioMimeType(format) });
-}
-
-export async function storeGeneratedAudio(input: Blob | string, format = "mp3", title = ""): Promise<UploadedFile> {
-    if (typeof input === "string") return uploadMediaFile(input, "audio", { title, source: "generated" });
-    const blob = input;
-    const audio = blob.type.startsWith("audio/") ? blob : new Blob([blob], { type: audioMimeType(format) });
-    return uploadMediaFile(audio, "audio", { title, source: "generated" });
 }
 
 function assertAudioConfig(config: AiConfig, model: string) {

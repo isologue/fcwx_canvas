@@ -94,5 +94,7 @@ func NewModels() []any {
 		&ShowcaseItem{},
 		&RelayBinding{},
 		&RelayKey{},
+		// 后端生成任务：非流式生成由服务端持有执行，浏览器只提交和查询。
+		&GenerationJob{},
 	}
 }

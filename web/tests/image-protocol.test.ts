@@ -1,76 +1,105 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 
-const calls: Array<{ method: string; url: string; body?: any }> = [];
-let respond: (method: string, url: string, body?: any) => unknown = () => ({});
-const axios = {
-    post: async (url: string, body: unknown) => { calls.push({ method: "POST", url, body }); return { data: respond("POST", url, body) }; },
-    get: async (url: string) => { calls.push({ method: "GET", url }); return { data: respond("GET", url) }; },
-    isAxiosError: (error: any) => Boolean(error?.isAxiosError),
-    isCancel: () => false,
-};
-mock.module("axios", () => ({ default: axios }));
-const { defaultConfig, useConfigStore } = await import("../src/stores/use-config-store");
-const { createImageGenerationTask, requestGeneration, requestEdit } = await import("../src/services/api/image");
-const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jSk0AAAAASUVORK5CYII=";
-const originalFetch = globalThis.fetch;
-function config(capability: "image", protocol: string, name: string) {
-    const channel = { ...defaultConfig.channels[0], id: "test", apiFormat: protocol, apiKey: "test-key", baseUrl: "https://example.com", models: [{ name, capabilities: [capability] }] };
-    return { ...defaultConfig, model: `test::${name}`, imageModel: `test::${name}`, channels: [channel], apiFormat: protocol, apiKey: "test-key", baseUrl: "https://example.com", size: "16:9", resolution: "2K", count: "1", quality: "high" } as typeof defaultConfig;
-}
-beforeEach(() => {
-    calls.length = 0;
-    useConfigStore.setState({ config: { ...defaultConfig, proxyEnabled: false } });
-    globalThis.fetch = mock(async () => Response.json({ code: 0, data: { url: "https://media.example.com/ref.png" } })) as typeof fetch;
+// 新版图片生成只把「要发给上游的请求」提交给后端任务，协议选择集中在 buildImageJobRequest。
+// 这里验证：不同渠道协议拼出的上游地址与请求体不会互相串用，协议错误也不会偷偷换端点。
+
+const storage = new Map<string, string>();
+const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) },
 });
-afterEach(() => { globalThis.fetch = originalFetch; });
 
-// Protocol errors must not switch the administrator-configured endpoint, even for unknown model names.
-for (const protocol of ["openai", "gemini"]) {
+const { defaultConfig } = await import("../src/stores/use-config-store");
+const { requestImageJob } = await import("../src/services/api/image");
+const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jSk0AAAAASUVORK5CYII=";
+
+type Sub = { url: string; body: Record<string, unknown> };
+const submitted: Sub[] = [];
+const originalFetch = globalThis.fetch;
+const originalLocalStorage = previousStorage;
+
+function config(protocol: "openai" | "gemini", name: string) {
+    const channel = { ...defaultConfig.channels[0], id: "test", apiFormat: protocol, apiKey: "test-key", baseUrl: "https://example.com", models: [{ name, capabilities: ["image"] }] };
+    return {
+        ...defaultConfig,
+        model: `test::${name}`,
+        imageModel: `test::${name}`,
+        channels: [channel],
+        apiFormat: protocol,
+        apiKey: "test-key",
+        baseUrl: "https://example.com",
+        size: "16:9",
+        resolution: "2K",
+        count: "1",
+        quality: "high",
+    } as typeof defaultConfig;
+}
+
+// 提交地址是相对路径加查询参数，这里取出上游地址。
+function upstreamUrl(url: string) {
+    const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+    return new URLSearchParams(query).get("url") || "";
+}
+
+function stubFetch() {
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        // FormData 没法当 JSON 读，图片编辑的 multipart 分支单独处理。
+        const raw = init?.body;
+        const body = typeof raw === "string" ? (JSON.parse(raw) as Record<string, unknown>) : { __formData: true };
+        submitted.push({ url: String(url), body });
+        return Response.json({ code: 0, data: { id: "job-1", status: "succeeded", stage: "done", progress: 100, storageKeys: [] } });
+    }) as typeof fetch;
+}
+
+const axiosModule = (await import("axios")).default;
+const originalGet = axiosModule.get;
+
+beforeEach(() => {
+    submitted.length = 0;
+    stubFetch();
+    // 提交后要轮询任务，直接返回成功，避免真发请求。
+    axiosModule.get = (async () => ({ data: { code: 0, data: { id: "job-1", status: "succeeded", stage: "done", progress: 100, storageKeys: [] } } })) as unknown as typeof axiosModule.get;
+});
+afterEach(() => {
+    globalThis.fetch = originalFetch;
+    axiosModule.get = originalGet;
+    if (originalLocalStorage) Object.defineProperty(globalThis, "localStorage", originalLocalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+});
+
+for (const protocol of ["openai", "gemini"] as const) {
     for (const status of [400, 404, 405, 415, 422, 500]) {
-        test(`${protocol} image errors ${status} never retry another protocol`, async () => {
-            respond = () => { throw { isAxiosError: true, response: { status, data: { message: "invalid request contents parameter" } } }; };
-            const cfg = config("image", protocol, `custom-image-${status}`);
-            const ref = { id: "ref", name: "ref.png", type: "image/png", dataUrl: png };
-            for (const invoke of [
-                () => createImageGenerationTask(cfg, "test"),
-                () => createImageGenerationTask(cfg, "test", [ref]),
-                () => requestGeneration(cfg, "test"),
-                () => requestEdit(cfg, "test", [ref]),
-            ]) {
-                calls.length = 0;
-                await expect(invoke()).rejects.toThrow("invalid request contents parameter");
-                expect(calls.length).toBeGreaterThan(0);
-                const targets = calls.filter((call) => call.method === "POST").map((call) => new URL(call.url, "https://canvas.test").searchParams.get("url") || call.url);
-                expect(targets.length).toBe(calls.length);
-                for (const target of targets) {
-                    expect(target.includes(":generateContent")).toBe(protocol === "gemini");
-                    expect(target.includes("/images/")).toBe(protocol === "openai");
-                }
+        test(`${protocol} image submission stays on its own endpoint regardless of upstream ${status}`, async () => {
+            // 上游报错不影响前端拼请求：请求仍然只发给当前协议对应的端点，不会改投另一种协议。
+            await requestImageJob(config(protocol, `custom-image-${status}`), "test").catch(() => undefined);
+            expect(submitted).toHaveLength(1);
+            const target = upstreamUrl(submitted[0].url);
+            expect(target.includes(":generateContent")).toBe(protocol === "gemini");
+            expect(target.includes("/images/")).toBe(protocol === "openai");
+            // 也不会带上另一种协议的标志字段。
+            if (protocol === "gemini") {
+                expect(submitted[0].body).toHaveProperty("contents");
+                expect(submitted[0].body).not.toHaveProperty("prompt");
+            } else {
+                expect(submitted[0].body).toHaveProperty("prompt");
+                expect(submitted[0].body).not.toHaveProperty("contents");
             }
         });
     }
 }
 
-test("Gemini mask editing fails without sending an OpenAI request", async () => {
-    const cfg = config("image", "gemini", "custom-image-mask");
+test("Gemini rejects mask editing before any request is sent", async () => {
+    const cfg = config("gemini", "custom-image-mask");
     const ref = { id: "mask", name: "mask.png", type: "image/png", dataUrl: png };
-    await expect(createImageGenerationTask(cfg, "test", [ref], ref)).rejects.toThrow("Gemini 调用格式暂不支持蒙版编辑");
-    await expect(requestEdit(cfg, "test", [ref], ref)).rejects.toThrow("Gemini 调用格式暂不支持蒙版编辑");
-    expect(calls).toHaveLength(0);
+    await expect(requestImageJob(cfg, "test", [ref], ref)).rejects.toThrow("Gemini 调用格式暂不支持蒙版编辑");
+    expect(submitted).toHaveLength(0);
 });
 
-test("unsupported async still retries synchronously on the same protocol", async () => {
-    for (const protocol of ["openai", "gemini"]) {
-        calls.length = 0;
-        respond = (_method, _url, body) => {
-            if (body?.async) throw { isAxiosError: true, response: { status: 400, data: { message: "unsupported async" } } };
-            return { data: [{ url: "https://media.example.com/result.png" }] };
-        };
-        const result = await createImageGenerationTask(config("image", protocol, "custom-async-support"), "test");
-        expect(result.mode).toBe("immediate");
-        expect(calls).toHaveLength(2);
-        expect(calls[0].url).toBe(calls[1].url);
-        expect(calls[0].body.async).toBe(true);
-        expect(calls[1].body).not.toHaveProperty("async");
-    }
+test("openai text-only generation sends prompt and never a Gemini body", async () => {
+    await requestImageJob(config("openai", "custom-plain"), "a cat");
+    expect(submitted).toHaveLength(1);
+    expect(upstreamUrl(submitted[0].url)).toContain("/images/generations");
+    expect(submitted[0].body).toMatchObject({ prompt: "a cat" });
+    expect(submitted[0].body).not.toHaveProperty("contents");
 });

@@ -30,6 +30,7 @@ const PAGE_TITLES: Array<{ prefix: string; title: string }> = [
     { prefix: "/admin/resources", title: "资源管理" },
     { prefix: "/admin/users", title: "用户管理" },
     { prefix: "/admin/ai-logs", title: "调用日志" },
+    { prefix: "/admin/generation-jobs", title: "生成任务" },
     { prefix: "/canvas", title: "画布" },
 ];
 

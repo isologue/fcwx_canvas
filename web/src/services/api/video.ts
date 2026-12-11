@@ -10,8 +10,8 @@ import { dataUrlToFile } from "@/lib/image-utils";
 import { ensurePublicMediaUrl, getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, generationDurationSeconds, prepareAiLogValue, reportAiCall } from "@/services/ai-call-log";
+import { jobAuthHeaders, runGenerationJob, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
 import { formDataToCurl } from "@/lib/formdata-curl";
-import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
@@ -21,6 +21,12 @@ type MiniMaxVideoResponse = { task_id?: string; id?: string; message?: string; s
 type SdVideoResponse = { task_id?: string; id?: string; object?: string; status?: string; progress?: number | string; created_at?: number; seconds?: number };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type RequestOptions = { signal?: AbortSignal };
+
+/** 后端生成任务的返回：任务视图 + 服务端已经转存好的产物清单。 */
+export type GenerationJobOutcome = { job: GenerationJobView; items: GenerationJobItem[] };
+
+/** 一次「本来要发给上游」的视频请求：地址、请求体和调用日志参数。 */
+type VideoJobRequest = { url: string; body: unknown; logParams: unknown };
 
 function boolConfig(value: string | undefined, fallback: boolean) {
     if (value === "true") return true;
@@ -36,20 +42,22 @@ type CaptureRequestParams = (params: unknown) => void;
 
 /** Results for scripted (plugin) video models, which run their own create+poll in one shot at task creation. */
 
-export function videoTaskPollInterval(task: Pick<VideoGenerationTask, "provider">) {
-    return task.provider === "sd" ? 20_000 : 5_000;
+// 旧直连路径的读接口地址：经 /api/ai-proxy 注入密钥。
+function aiApiUrl(config: AiConfig, path: string) {
+    return buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), proxyUserModelId(config));
 }
 
-function aiApiUrl(config: AiConfig, path: string, extraQuery?: Record<string, string>) {
-    const url = buildAiProxyUrl(buildApiUrl(config.baseUrl, path), proxyChannelId(config), proxyUserModelId(config));
-    if (!extraQuery) return url;
-    const query = new URLSearchParams(extraQuery).toString();
-    return `${url}${url.includes("?") ? "&" : "?"}${query}`;
+// 旧直连路径的 URL：仍经 /api/ai-proxy 注入密钥，并在查询串带上秒数供 Go 端按秒计费。
+// 新的后端任务路径直接提交上游真实地址，密钥注入与计费都由服务端处理。
+function legacyProxyVideoUrl(config: AiConfig, rawUrl: string) {
+    const url = buildAiProxyUrl(rawUrl, proxyChannelId(config), proxyUserModelId(config));
+    const seconds = normalizeVideoSeconds(config.videoSeconds);
+    return `${url}${url.includes("?") ? "&" : "?"}seconds=${seconds}`;
 }
 
-// 创建视频任务的 URL 带上秒数，供 Go 端按秒计费；multipart 请求体里解析不到字段时也能用。
-function videoCreateUrl(config: AiConfig) {
-    return aiApiUrl(config, "/videos", { seconds: normalizeVideoSeconds(config.videoSeconds) });
+// 旧直连路径的请求头：multipart 必须交给浏览器补带 boundary 的 Content-Type。
+function videoPostHeaders(config: AiConfig, body: unknown) {
+    return aiHeaders(config, body instanceof FormData ? undefined : "application/json");
 }
 
 function aiHeaders(config: AiConfig, contentType?: string) {
@@ -59,140 +67,52 @@ function aiHeaders(config: AiConfig, contentType?: string) {
     };
 }
 
-// 视频任务结束时上报一条 AI 调用日志（每个任务只报一次）。函数名沿用以兼容调用方。
-const reportedVideoTaskLogs = new Set<string>();
-export async function settleVideoTaskCredits(task: VideoGenerationTask, status: "success" | "failed", extra?: { errorMessage?: string; result?: unknown; upstreamDurationSeconds?: number; localProcessingDurationSeconds?: number }) {
-    const logKey = `${task.provider}:${task.id}:${task.createdAt}`;
-    if (!task.logReported && !reportedVideoTaskLogs.has(logKey)) {
-        task.logReported = true;
-        reportedVideoTaskLogs.add(logKey);
-        void reportAiCall({
-            kind: "video",
-            model: task.logModel || task.model,
-            status,
-            reason: `video generation: ${task.logModel || task.model}`,
-            durationSeconds: generationDurationSeconds(task.createdAt),
-            upstreamDurationSeconds: extra?.upstreamDurationSeconds,
-            localProcessingDurationSeconds: extra?.localProcessingDurationSeconds,
-            requestParams: task.logParams,
-            responseResult: extra?.result,
-            errorMessage: status === "failed" ? extra?.errorMessage : undefined,
-        });
-    }
-}
-
-// onStored（可选）：调用方在拿到生成结果后把它存进存储并返回 storageKey 等摘要，
-// 用于让日志带上 storageKey 以便预览。画布页会传它；不传则日志不含 storageKey（行为同以前）。
-export async function requestVideoGeneration(
+/**
+ * 提交后端视频生成任务（新架构主入口）。
+ *
+ * 前端只按渠道协议拼好「真正要发给上游的请求体」并提交，轮询、状态回写、
+ * 密钥注入、异步查询、结果转存、点数结算与调用日志全部由服务端完成。
+ * 返回的 items 已经是本站资源（storageKey），直接用 generationJobItemUrl 展示。
+ *
+ * options.deferChargeSettlement 已无意义：扣点与退点都由服务端负责，这里忽略它。
+ */
+export async function requestVideoJob(
     config: AiConfig,
     prompt: string,
     references: ReferenceImage[] = [],
     videoReferences: ReferenceVideo[] = [],
     audioReferences: ReferenceAudio[] = [],
-    options?: RequestOptions,
-    onStored?: (result: VideoGenerationResult) => Promise<{ storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string; durationMs?: number }>,
-): Promise<VideoGenerationResult> {
-    let task: VideoGenerationTask | null = null;
-    try {
-        task = await createVideoGenerationTask(config, prompt, references, videoReferences, audioReferences, options);
-        const delayMs = videoTaskPollInterval(task);
-        for (;;) {
-            if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-            const state = await pollVideoGenerationTask(config, task, options);
-            if (state.status === "completed") {
-                const resultReceivedAt = Date.now();
-                // 若调用方提供了 onStored，先存储拿到 storageKey，再让日志带上它。存储只在此发生一次。
-                let stored;
-                try {
-                    stored = onStored ? await onStored(state.result) : undefined;
-                } catch (error) {
-                    await settleVideoTaskCredits(task, "failed", {
-                        errorMessage: error instanceof Error ? error.message : String(error),
-                        result: { upstreamResponse: state.result.responseResult ?? null, localError: buildAiErrorResponseResult(error) },
-                        upstreamDurationSeconds: generationDurationSeconds(task.createdAt, resultReceivedAt),
-                        localProcessingDurationSeconds: generationDurationSeconds(resultReceivedAt),
-                    });
-                    throw error;
-                }
-                await settleVideoTaskCredits(task, "success", {
-                    result: {
-                        upstreamResponse: state.result.responseResult ?? null,
-                        ...(stored ? { localResult: stored } : {}),
-                    },
-                    upstreamDurationSeconds: generationDurationSeconds(task.createdAt, resultReceivedAt),
-                    ...(onStored ? { localProcessingDurationSeconds: generationDurationSeconds(resultReceivedAt) } : {}),
-                });
-                return state.result;
-            }
-            if (state.status === "failed") throw videoResponseError(state.error, state.responseResult);
-            await delay(delayMs, options?.signal);
-        }
-    } catch (error) {
-        if (task) await settleVideoTaskCredits(task, "failed", { errorMessage: error instanceof Error ? error.message : String(error), result: buildAiErrorResponseResult(error), upstreamDurationSeconds: generationDurationSeconds(task.createdAt) });
-        throw error;
-    }
-}
-
-export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], videoReferences: ReferenceVideo[] = [], audioReferences: ReferenceAudio[] = [], options?: RequestOptions): Promise<VideoGenerationTask> {
-    const createdAt = Date.now();
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; deferChargeSettlement?: boolean },
+): Promise<GenerationJobOutcome> {
     const selectedModel = (config.model || config.videoModel).trim();
     assertModelAvailable(config, selectedModel);
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
-    const logExtras = {
-        createdAt,
-        logModel: modelOptionName(selectedModel),
-    };
-    let requestParams: unknown;
-    const captureRequestParams: CaptureRequestParams = (params) => { requestParams = prepareAiLogValue(params); };
-    const attachLog = (task: VideoGenerationTaskHandle): VideoGenerationTask => ({ ...task, ...logExtras, logParams: requestParams });
-    try {
-        assertVideoConfig(requestConfig, requestConfig.model);
-        if (requestConfig.apiFormat === "minimax") {
-            return attachLog(await createMiniMaxVideoTask(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, options, captureRequestParams));
-        }
-        if (requestConfig.apiFormat === "sd") {
-            return attachLog(await createSdVideoTask(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, options, captureRequestParams));
-        }
-        if (requestConfig.apiFormat === "gemini") return attachLog(await createGeminiVideoTask(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, options, captureRequestParams));
-        return attachLog(await createOpenAIVideoTask(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, options, captureRequestParams));
-    } catch (error) {
-        void reportAiCall({
-            kind: "video",
-            model: logExtras.logModel,
-            status: "failed",
-            reason: `video generation: ${logExtras.logModel}`,
-            durationSeconds: generationDurationSeconds(createdAt),
-            upstreamDurationSeconds: generationDurationSeconds(createdAt),
-            requestParams,
-            responseResult: buildAiErrorResponseResult(error),
-            errorMessage: error instanceof Error ? error.message : String(error),
-        });
-        void settleGenerationCharge(chargeRequestIdOf(error), "failed", error instanceof Error ? error.message : undefined);
-        throw error;
-    }
-}
-
-export async function pollVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions & { deferChargeSettlement?: boolean }): Promise<VideoGenerationTaskState> {
-    assertModelAvailable(config, config.model || task.model);
-
-    const requestConfig = resolveModelRequestConfig(config, task.model);
     assertVideoConfig(requestConfig, requestConfig.model);
-    let state: VideoGenerationTaskState;
-    if (task.provider === "gemini") state = await pollGeminiVideoTask(requestConfig, task, options);
-    else if (task.provider === "minimax") state = await pollMiniMaxTask(requestConfig, task, options);
-    else if (task.provider === "sd") state = await pollSdVideoTask(requestConfig, task, options);
-    else state = await pollOpenAIVideoTask(requestConfig, task, options);
-    // 终态结算：任务失败退款（上游对失败任务通常也会退渠道费用），成功只清登记。
-    if (state.status === "completed" && !options?.deferChargeSettlement) void settleGenerationCharge(task.chargeRequestId || "", "success");
-    else if (state.status === "failed") void settleGenerationCharge(task.chargeRequestId || "", "failed", state.error);
-    return state;
-}
-
-
-export async function storeGeneratedVideo(result: VideoGenerationResult, title = ""): Promise<UploadedFile> {
-    if (result.blob) return uploadMediaFile(result.blob, "video", { title, source: "generated" });
-    if (result.url) return uploadMediaFile(result.url, "video", { title, source: "generated" });
-    throw new Error("视频接口没有返回可播放的视频");
+    const requestOptions: RequestOptions = { signal: options?.signal };
+    const request =
+        requestConfig.apiFormat === "minimax"
+            ? await buildMiniMaxVideoRequest(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, requestOptions)
+            : requestConfig.apiFormat === "sd"
+              ? await buildSdVideoRequest(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences)
+              : requestConfig.apiFormat === "gemini"
+                ? await buildGeminiVideoRequest(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, requestOptions)
+                : await buildOpenAIVideoRequest(requestConfig, selectedModel, prompt, references, videoReferences, audioReferences, requestOptions);
+    return runGenerationJob({
+        kind: "video",
+        model: requestConfig.model,
+        url: request.url,
+        method: "POST",
+        body: request.body,
+        headers: jobAuthHeaders(requestConfig),
+        // credentialId 让服务端注入托管密钥并校验「密钥 + 模型」；userModelId 决定按哪个定价扣点。
+        credentialId: proxyChannelId(requestConfig),
+        userModelId: proxyUserModelId(config),
+        // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
+        requestParams: request.logParams,
+        signal: options?.signal,
+        onProgress: options?.onProgress,
+        onSubmitted: options?.onSubmitted,
+    });
 }
 
 /** 视频请求同时带 resolution 和 size 时，size 必须按所选清晰度生成，避免两个字段互相冲突。 */
@@ -203,7 +123,9 @@ function requestVideoSize(config: AiConfig) {
     if (!match) return size;
     return computeVideoSize(normalizeVideoResolution(config.vquality), `${match[1]}:${match[2]}`);
 }
-async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, captureRequestParams?: CaptureRequestParams, requestFormat = config.referenceImageRequestFormat): Promise<VideoGenerationTaskHandle> {
+/** 按 OpenAI 视频协议构造请求体；参考图拿不到公网地址时退回 multipart。 */
+async function buildOpenAIVideoRequest(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, requestFormat = config.referenceImageRequestFormat): Promise<VideoJobRequest> {
+    const url = buildApiUrl(config.baseUrl, "/videos");
     const resolvePublicImageUrl = createPublicImageUrlResolver();
     if (requestFormat === "url") {
         const seconds = normalizeVideoSeconds(config.videoSeconds);
@@ -218,7 +140,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
             ]);
         } catch (error) {
             if (options?.signal?.aborted) throw error;
-            return createOpenAIVideoTask(config, model, prompt, references, videoReferences, audioReferences, options, captureRequestParams, "form-data");
+            return buildOpenAIVideoRequest(config, model, prompt, references, videoReferences, audioReferences, options, "form-data");
         }
         const size = requestVideoSize(config);
         const body = {
@@ -235,16 +157,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
             seconds,
             n: 1,
         };
-        captureRequestParams?.(body);
-        try {
-            const createdPayload = (await axios.post<ApiVideoResponse>(videoCreateUrl(config), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
-    const chargeRequestId = chargeRequestIdOf(createdPayload);
-    const created = unwrapVideoResponse(createdPayload);
-            if (!created.id) throw new Error("视频接口没有返回任务 ID");
-            return { id: created.id, provider: "openai", model, ...(chargeRequestId ? { chargeRequestId } : {}) };
-        } catch (error) {
-            throw videoResponseError(readAxiosError(error, "视频任务创建失败"), buildAiErrorResponseResult(error));
-        }
+        return { url, body, logParams: prepareAiLogValue(body) };
     }
     const body = new FormData();
     body.append("model", modelOptionName(model));
@@ -268,19 +181,13 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     videoFiles.forEach((file) => body.append("reference_videos", file));
     const audioFiles = await Promise.all(audioReferences.slice(0, 3).map((audio) => referenceMediaFile(audio.storageKey, audio.url, audio.name, audio.type)));
     audioFiles.forEach((file) => body.append("reference_audios", file));
-    captureRequestParams?.(formDataToCurl(body, { url: videoCreateUrl(config), headers: { Authorization: "Bearer ***" } }));
-    try {
-        const createdPayload = (await axios.post<ApiVideoResponse>(videoCreateUrl(config), body, { headers: aiHeaders(config), signal: options?.signal })).data;
-    const chargeRequestId = chargeRequestIdOf(createdPayload);
-    const created = unwrapVideoResponse(createdPayload);
-        if (!created.id) throw new Error("视频接口没有返回任务 ID");
-        return { id: created.id, provider: "openai", model, ...(chargeRequestId ? { chargeRequestId } : {}) };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, "视频任务创建失败"), buildAiErrorResponseResult(error));
-    }
+    const logParams = formDataToCurl(body, { url: legacyProxyVideoUrl(config, url), headers: { Authorization: "Bearer ***" } });
+    return { url, body, logParams };
 }
 
-async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, captureRequestParams?: CaptureRequestParams, requestFormat = config.referenceImageRequestFormat): Promise<VideoGenerationTaskHandle> {
+/** 按 MiniMax H3 协议构造请求体；参考素材拿不到公网地址时退回 multipart。 */
+async function buildMiniMaxVideoRequest(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, requestFormat = config.referenceImageRequestFormat): Promise<VideoJobRequest> {
+    const url = buildApiUrl(config.baseUrl, "/videos");
     const resolvePublicImageUrl = createPublicImageUrlResolver();
     const quality = miniMaxModelResolution(model) || config.vquality;
     const highResolution = isMiniMaxHighResolution(quality);
@@ -300,7 +207,7 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
             ]);
         } catch (error) {
             if (options?.signal?.aborted) throw error;
-            return createMiniMaxVideoTask(config, model, prompt, references, videoReferences, audioReferences, options, captureRequestParams, "form-data");
+            return buildMiniMaxVideoRequest(config, model, prompt, references, videoReferences, audioReferences, options, "form-data");
         }
         const body = {
             model: modelOptionName(model),
@@ -313,17 +220,7 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
             ...(referenceVideos.length ? { reference_videos: referenceVideos } : {}),
             ...(referenceAudios.length ? { reference_audios: referenceAudios } : {}),
         };
-        captureRequestParams?.(body);
-        try {
-            const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(videoCreateUrl(config), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal });
-        const chargeRequestId = chargeRequestIdOf(response.data);
-            const created = unwrapMiniMaxResponse(response.data);
-            const id = miniMaxTaskId(created);
-            if (!id) throw new Error("MiniMax H3 视频接口没有返回任务 ID");
-            return { id, provider: "minimax", model, chargeRequestId };
-        } catch (error) {
-            throw videoResponseError(readAxiosError(error, "MiniMax H3 视频任务创建失败"), buildAiErrorResponseResult(error));
-        }
+        return { url, body, logParams: prepareAiLogValue(body) };
     }
     const body = new FormData();
     body.append("model", modelOptionName(model));
@@ -338,84 +235,34 @@ async function createMiniMaxVideoTask(config: AiConfig, model: string, prompt: s
     videoFiles.forEach((file) => body.append("reference_videos", file));
     const audioFiles = await Promise.all(audioReferences.slice(0, 3).map((audio) => referenceMediaFile(audio.storageKey, audio.url, audio.name, audio.type)));
     audioFiles.forEach((file) => body.append("reference_audios", file));
-    captureRequestParams?.(formDataToCurl(body, { url: videoCreateUrl(config), headers: { Authorization: "Bearer ***" } }));
-    try {
-        const response = await axios.post<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(videoCreateUrl(config), body, { headers: aiHeaders(config), signal: options?.signal });
-        const chargeRequestId = chargeRequestIdOf(response.data);
-        const created = unwrapMiniMaxResponse(response.data);
-        const id = miniMaxTaskId(created);
-        if (!id) throw new Error("MiniMax H3 接口没有返回任务 ID");
-        return { id, provider: "minimax", model, chargeRequestId };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, "MiniMax H3 视频任务创建失败"), buildAiErrorResponseResult(error));
-    }
+    const logParams = formDataToCurl(body, { url: legacyProxyVideoUrl(config, url), headers: { Authorization: "Bearer ***" } });
+    return { url, body, logParams };
 }
 
-async function createSdVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, captureRequestParams?: CaptureRequestParams): Promise<VideoGenerationTaskHandle> {
+/** 按 SD 视频协议构造请求体（参考素材只认公网地址）。 */
+async function buildSdVideoRequest(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[]): Promise<VideoJobRequest> {
+    const url = buildApiUrl(config.baseUrl, "/videos");
     const resolvePublicImageUrl = createPublicImageUrlResolver();
-    try {
-        const [images, videos, audios] = await Promise.all([
-            Promise.all(references.slice(0, 9).map(resolvePublicImageUrl)),
-            Promise.all(videoReferences.slice(0, 3).map(ensurePublicMediaUrl)),
-            Promise.all(audioReferences.slice(0, 3).map(ensurePublicMediaUrl)),
-        ]);
-        const media = [
-            ...images.map((url) => ({ type: "reference_image", url })),
-            ...audios.map((url) => ({ type: "reference_voice", url })),
-            ...videos.map((url) => ({ type: "reference_video", url })),
-        ];
-        const body = {
-            model: modelOptionName(model),
-            input: { prompt, ...(media.length ? { media } : {}) },
-            parameters: {
-                resolution: normalizeVideoResolution(config.vquality),
-                ratio: normalizeSdVideoRatio(config.size),
-                duration: Number(normalizeVideoSeconds(config.videoSeconds)),
-            },
-        };
-        captureRequestParams?.(body);
-        const createdPayload = (await axios.post<SdVideoResponse>(videoCreateUrl(config), body, { headers: aiHeaders(config, "application/json"), signal: options?.signal })).data;
-    const chargeRequestId = chargeRequestIdOf(createdPayload);
-    const created = createdPayload;
-        if (created.status?.toUpperCase().startsWith("FAILED")) throw videoResponseError(sdFailureMessage(created.status), created);
-        const id = created.task_id || created.id;
-        if (!id) throw new Error("SD 视频接口没有返回任务 ID");
-        return { id, provider: "sd", model, chargeRequestId };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, "SD 视频任务创建失败"), buildAiErrorResponseResult(error));
-    }
-}
-
-async function pollMiniMaxTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
-    try {
-        const response = await axios.get<MiniMaxVideoResponse | { data?: MiniMaxVideoResponse }>(aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}`), { headers: aiHeaders(config), signal: options?.signal });
-        const rawResponse = response.data;
-        const state = unwrapMiniMaxResponse(rawResponse);
-        const url = videoResultUrl(state as VideoResponse);
-        if (url) return { status: "completed", result: { url, mimeType: "video/mp4", responseResult: rawResponse } };
-        if (state.status === "completed" || state.status === "succeeded") {
-            const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
-            await assertVideoBlob(content.data);
-            return { status: "completed", result: { blob: content.data, mimeType: content.data.type || "video/mp4", responseResult: rawResponse } };
-        }
-        if (state.status === "failed" || state.status === "cancelled" || state.status === "expired") return { status: "failed", error: readApiErrorMessage(state.fail_reason || state.error) || `MiniMax H3 视频生成${state.status === "expired" ? "超时" : "失败"}`, responseResult: rawResponse };
-        return { status: "pending", progress: normalizeProgress(state.progress) };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, "MiniMax H3 视频任务查询失败"), buildAiErrorResponseResult(error));
-    }
-}
-
-async function pollSdVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
-    try {
-        const state = (await axios.get<SdVideoResponse>(aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}`), { headers: aiHeaders(config), signal: options?.signal })).data;
-        if (typeof state.object === "string" && isPublicMediaUrl(state.object)) return { status: "completed", result: { url: state.object, mimeType: "video/mp4" } };
-        const status = state.status?.trim().toUpperCase() || "";
-        if (status.startsWith("FAILED")) return { status: "failed", error: sdFailureMessage(state.status), responseResult: state };
-        if (status === "SUCCEEDED") return { status: "failed", error: "SD 视频任务已完成，但没有返回视频地址", responseResult: state };
-        return { status: "pending", progress: normalizeProgress(state.progress) };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, "SD 视频任务查询失败"), buildAiErrorResponseResult(error));
-    }
+    const [images, videos, audios] = await Promise.all([
+        Promise.all(references.slice(0, 9).map(resolvePublicImageUrl)),
+        Promise.all(videoReferences.slice(0, 3).map(ensurePublicMediaUrl)),
+        Promise.all(audioReferences.slice(0, 3).map(ensurePublicMediaUrl)),
+    ]);
+    const media = [
+        ...images.map((value) => ({ type: "reference_image", url: value })),
+        ...audios.map((value) => ({ type: "reference_voice", url: value })),
+        ...videos.map((value) => ({ type: "reference_video", url: value })),
+    ];
+    const body = {
+        model: modelOptionName(model),
+        input: { prompt, ...(media.length ? { media } : {}) },
+        parameters: {
+            resolution: normalizeVideoResolution(config.vquality),
+            ratio: normalizeSdVideoRatio(config.size),
+            duration: Number(normalizeVideoSeconds(config.videoSeconds)),
+        },
+    };
+    return { url, body, logParams: prepareAiLogValue(body) };
 }
 
 async function referenceMediaFile(storageKey: string | undefined, url: string | undefined, name: string, type: string) {
@@ -488,23 +335,6 @@ function miniMaxTaskId(payload: MiniMaxVideoResponse) {
         return visit(record.data, depth + 1) || visit(record.task, depth + 1) || visit(record.result, depth + 1);
     };
     return visit(payload);
-}
-
-async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
-    try {
-        const video = unwrapVideoResponse((await axios.get<ApiVideoResponse>(aiApiUrl(config, `/videos/${task.id}`), { headers: aiHeaders(config), signal: options?.signal })).data);
-        const url = videoResultUrl(video);
-        if (url) return { status: "completed", result: { url, mimeType: "video/mp4" } };
-        if (video.status === "completed") {
-            const content = await axios.get<Blob>(aiApiUrl(config, `/videos/${task.id}/content`), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal });
-            await assertVideoBlob(content.data);
-            return { status: "completed", result: { blob: content.data } };
-        }
-        if (video.status === "failed" || video.status === "cancelled") return { status: "failed", error: readApiErrorMessage(video.error?.message) || "视频生成失败", responseResult: video };
-        return { status: "pending", progress: normalizeProgress(video.progress) };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, "视频任务查询失败"), buildAiErrorResponseResult(error));
-    }
 }
 
 function assertVideoConfig(config: AiConfig, model: string) {
@@ -642,24 +472,6 @@ function isPublicMediaUrl(value: string) {
     return /^https?:\/\//i.test(value || "");
 }
 
-function delay(ms: number, signal?: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException("Aborted", "AbortError"));
-            return;
-        }
-        const timer = setTimeout(resolve, ms);
-        signal?.addEventListener(
-            "abort",
-            () => {
-                clearTimeout(timer);
-                reject(new DOMException("Aborted", "AbortError"));
-            },
-            { once: true },
-        );
-    });
-}
-
 function normalizeProgress(value: unknown) {
     if (typeof value === "string") {
         const text = value.trim();
@@ -694,10 +506,15 @@ function geminiVideoBaseUrl(config: Pick<AiConfig, "baseUrl">) {
 }
 
 
+/** Gemini 视频上游真实地址，新的后端任务路径直接提交它。 */
+function geminiVideoRawUrl(config: AiConfig, model: string, action: string) {
+    return `${geminiVideoBaseUrl(config)}/models/${encodeURIComponent(modelOptionName(model).replace(/^models\//, ""))}:${action}`;
+}
+
+
+// 旧直连路径的创建地址：经代理注入密钥，并在查询串带上秒数供 Go 端按秒计费。
 function geminiVideoUrl(config: AiConfig, model: string, action: string) {
-    const url = buildAiProxyUrl(`${geminiVideoBaseUrl(config)}/models/${encodeURIComponent(modelOptionName(model).replace(/^models\//, ""))}:${action}`, proxyChannelId(config), proxyUserModelId(config));
-    // 创建 URL 额外带秒数，Go 端在 JSON parameters.durationSeconds 之外也能按秒计费。
-    return `${url}${url.includes("?") ? "&" : "?"}seconds=${encodeURIComponent(normalizeVideoSeconds(config.videoSeconds))}`;
+    return legacyProxyVideoUrl(config, geminiVideoRawUrl(config, model, action));
 }
 
 
@@ -762,7 +579,8 @@ function resolveVideoMode(mode: string | undefined, imageCount: number) {
 }
 
 
-async function createGeminiVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions, captureRequestParams?: CaptureRequestParams): Promise<VideoGenerationTaskHandle> {
+/** 按 Gemini predictLongRunning 协议构造请求体。 */
+async function buildGeminiVideoRequest(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], videoReferences: ReferenceVideo[], audioReferences: ReferenceAudio[], options?: RequestOptions): Promise<VideoJobRequest> {
     const images = await Promise.all(references.map((image) => imageToDataUrl(image)));
     const mode = resolveVideoMode(config.videoMode, images.length);
     const instance: Record<string, unknown> = { prompt };
@@ -773,27 +591,6 @@ async function createGeminiVideoTask(config: AiConfig, model: string, prompt: st
     if (videoReferences[0]) instance.video = await fileToGeminiInline(await referenceMediaToFile(videoReferences[0], "ref.mp4", "invalidReferenceVideo", options));
     if (audioReferences[0]) instance.audio = await fileToGeminiInline(await referenceMediaToFile(audioReferences[0], "ref.mp3", "invalidReferenceAudio", options));
     const body = { instances: [instance], parameters: { aspectRatio: videoAspectRatio(config.size), durationSeconds: Number(normalizeVideoSeconds(config.videoSeconds)), resolution: normalizeVideoResolution(config.vquality), generateAudio: boolConfig(config.videoGenerateAudio, true), addWatermark: boolConfig(config.videoWatermark, false) } };
-    captureRequestParams?.(body);
-    try {
-        const created = unwrapEnvelope((await axios.post<ApiEnvelope<GeminiVideoOperation>>(geminiVideoUrl(config, model, "predictLongRunning"), body, { headers: geminiVideoHeaders(config), signal: options?.signal })).data, apiText("noVideoTask"));
-        if (!created.name) throw new Error(apiText("noVideoTaskId"));
-        return { id: created.name, provider: "gemini", model, ...(chargeRequestIdOf(created) ? { chargeRequestId: chargeRequestIdOf(created) } : {}) };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, apiText("videoTaskCreateFailed")), buildAiErrorResponseResult(error));
-    }
+    return { url: geminiVideoRawUrl(config, model, "predictLongRunning"), body, logParams: prepareAiLogValue(body) };
 }
 
-async function pollGeminiVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
-    try {
-        const state = unwrapEnvelope((await axios.get<ApiEnvelope<GeminiVideoOperation>>(geminiOperationUrl(config, task.id), { headers: geminiVideoHeaders(config), signal: options?.signal })).data, apiText("videoTaskQueryFailed"));
-        if (state.error) return { status: "failed", error: readApiErrorMessage(state.error) || apiText("videoGenerationFailed"), responseResult: state };
-        if (!state.done) return { status: "pending" };
-        const uri = state.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
-        if (!uri) return { status: "failed", error: apiText("noPlayableVideo"), responseResult: state };
-        const url = new URL(uri);
-        if (!url.searchParams.has("key")) url.searchParams.set("key", config.apiKey);
-        return { status: "completed", result: { url: url.toString(), mimeType: "video/mp4", responseResult: state } };
-    } catch (error) {
-        throw videoResponseError(readAxiosError(error, apiText("videoTaskQueryFailed")), buildAiErrorResponseResult(error));
-    }
-}

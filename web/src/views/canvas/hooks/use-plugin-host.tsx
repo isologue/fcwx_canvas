@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 
-import { requestEdit, requestGeneration, requestImageQuestion, type AiTextMessage } from "@/services/api/image";
-import { imageToDataUrl } from "@/services/image-storage";
-import { requestVideoGeneration, storeGeneratedVideo } from "@/services/api/video";
+import { requestImageJob, requestImageQuestion, type AiTextMessage } from "@/services/api/image";
+import { requestVideoJob } from "@/services/api/video";
+import { generationJobItemUrl } from "@/services/api/generation-jobs";
 import { decodeChannelModel, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
@@ -54,16 +54,10 @@ export function usePluginHost(params: PluginHostParams) {
                 const config = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), count: String(options?.count || 1), ...(options?.model ? { model: options.model } : {}), ...(options?.resolution ? { resolution: options.resolution } : {}), ...(options?.size ? { size: options.size } : {}) };
                 ensureReady(config);
                 const references = toReferences(options?.references);
-                const items = references.length ? await requestEdit(config, prompt, references, undefined, { signal: options?.signal }) : await requestGeneration(config, prompt, { signal: options?.signal });
-                const images = await Promise.all(items.map(async (item) => {
-                    try {
-                        return await imageToDataUrl({ dataUrl: item.dataUrl });
-                    } catch (error) {
-                        if (options?.signal?.aborted) throw error;
-                        return item.dataUrl;
-                    }
-                }));
-                return { images };
+                // 后端任务已把结果转存到本站存储，直接把站内地址交给插件。
+                const { items } = await requestImageJob(config, prompt, references, undefined, { signal: options?.signal });
+                if (!items.length) throw new Error("图片生成没有返回结果");
+                return { images: items.map((item) => generationJobItemUrl(item)) };
             },
             generateVideo: async (prompt, options) => {
                 const config = {
@@ -73,13 +67,10 @@ export function usePluginHost(params: PluginHostParams) {
                     ...(options?.seconds ? { videoSeconds: options.seconds } : {}),
                 };
                 ensureReady(config);
-                let file: Awaited<ReturnType<typeof storeGeneratedVideo>> | undefined;
-                await requestVideoGeneration(config, prompt, toReferences(options?.references), [], [], { signal: options?.signal }, async (result) => {
-                    file = await storeGeneratedVideo(result);
-                    return { storageKey: file.storageKey, width: file.width, height: file.height, bytes: file.bytes, mimeType: file.mimeType, durationMs: file.durationMs };
-                });
-                if (!file) throw new Error("视频本地处理失败");
-                return { url: file.url, mimeType: file.mimeType, width: file.width, height: file.height, durationMs: file.durationMs };
+                const { items } = await requestVideoJob(config, prompt, toReferences(options?.references), [], [], { signal: options?.signal });
+                const item = items[0];
+                if (!item) throw new Error("视频生成没有返回结果");
+                return { url: generationJobItemUrl(item), mimeType: item.mimeType || "video/mp4", width: item.width, height: item.height };
             },
             generateText: async (prompt, options) => {
                 const config = { ...buildGenerationConfig(effectiveConfig, undefined, "text"), ...(options?.model ? { model: options.model } : {}) };

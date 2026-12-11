@@ -1,5 +1,5 @@
 import { Drawer } from "antd";
-import { Coins, Database, FileStack, FileText, ImagePlus, Images, ScrollText, Sparkles, Users, Video, Wallet } from "lucide-react";
+import { Coins, Cpu, Database, FileStack, FileText, ImagePlus, Images, ScrollText, Sparkles, Users, Video, Wallet } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -27,6 +27,7 @@ const adminGroup = {
         { href: "/admin/resources", label: "资源管理", icon: Database },
         { href: "/admin/users", label: "用户管理", icon: Users },
         { href: "/admin/ai-logs", label: "调用日志", icon: ScrollText },
+        { href: "/admin/generation-jobs", label: "生成任务", icon: Cpu },
     ],
 };
 

@@ -93,7 +93,7 @@ func (h *FileGenerationLogHandler) StoreResources(c *gin.Context) {
 		response.Abort(c, 400, 400, "无效文件任务记录")
 		return
 	}
-	log, err := h.service.StoreFileResources(session.ID, input.LogID)
+	log, err := h.service.StoreFileResources(c.Request.Context(), session.ID, input.LogID)
 	if err != nil {
 		response.Abort(c, 502, 502, err.Error())
 		return
@@ -122,7 +122,7 @@ func (h *FileGenerationLogHandler) StoreResourcesByURLs(c *gin.Context) {
 		response.Abort(c, 400, 400, "无效的文件任务参数")
 		return
 	}
-	files, err := h.service.StoreFileResourcesFromURLs(session.ID, input.TaskID, input.Kind, input.PrimaryURL, input.ZipURL)
+	files, err := h.service.StoreFileResourcesFromURLs(c.Request.Context(), session.ID, input.TaskID, input.Kind, input.PrimaryURL, input.ZipURL)
 	if err != nil {
 		response.Abort(c, 502, 502, err.Error())
 		return

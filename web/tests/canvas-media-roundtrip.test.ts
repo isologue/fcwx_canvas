@@ -14,12 +14,12 @@ test("primary and batch images restore from keys after save strips URLs", async 
     const p = sanitizeCanvasProject({ id: "test", nodes: [node({ content: "blob:old", storageKey: "image:main", images: [{ id: "b", content: "blob:old", storageKey: "image:batch" }] })] } as CanvasProject);
     expect(p.nodes[0].metadata?.content).toBe("");
     const [restored] = await hydrateCanvasImages(p.nodes);
-    expect(restored.metadata?.content).toBe("/api/storage/files/image%3Amain");
-    expect(restored.metadata?.images?.[0].content).toBe("/api/storage/files/image%3Abatch");
+    expect(restored.metadata?.content).toBe("/go-api/storage/files/image%3Amain");
+    expect(restored.metadata?.images?.[0].content).toBe("/go-api/storage/files/image%3Abatch");
 });
 test("batch-only node restores without a primary image", async () => {
     const [restored] = await hydrateCanvasImages([node({ images: [{ id: "b", content: "", storageKey: "image:batch" }] })]);
-    expect(restored.metadata?.images?.[0].content).toBe("/api/storage/files/image%3Abatch");
+    expect(restored.metadata?.images?.[0].content).toBe("/go-api/storage/files/image%3Abatch");
 });
 test("ZIP preserves original bytes and unique Chinese file names", async () => {
     globalThis.fetch = (async () => new Response(png, { headers: { "content-type": "image/png" } })) as typeof fetch;

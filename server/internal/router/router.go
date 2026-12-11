@@ -95,6 +95,12 @@ func Register(router *gin.Engine, deps Deps) {
 	proxyService := service.NewProxyService(channelService)
 	proxyHandler := handler.NewProxyHandler(proxyService, creditService, walletService)
 
+	// 后端生成任务：非流式生成由服务端持有执行，浏览器只提交和查询。
+	generationJobSettings := service.NewGenerationJobSettingsService(deps.DB)
+	generationJobService := service.NewGenerationJobService(deps.DB, generationJobSettings, creditService, proxyService, importService, storageService, aiCallLogService, walletService)
+	generationJobHandler := handler.NewGenerationJobHandler(generationJobService, generationJobSettings)
+	generationJobService.Start()
+
 	// 首次启动时把旧 config_json 里的渠道搬到新表并加密密钥。
 	if migrated, err := channelService.MigrateLegacy(); err != nil {
 		log.Printf("迁移旧渠道失败: %v", err)
@@ -147,8 +153,12 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// AI 服务端代理：真实密钥只在 Go 侧注入，浏览器拿不到。
 		authorized.Any("/ai-proxy", proxyHandler.Forward)
-		// 异步任务终态结算：失败退款、成功清除登记。
-		authorized.POST("/generation/settle", proxyHandler.Settle)
+
+		// 后端生成任务：提交、查询、取消。浏览器只关心 jobId，执行与转存都在服务端。
+		authorized.POST("/generation/jobs", generationJobHandler.Create)
+		authorized.GET("/generation/jobs", generationJobHandler.List)
+		authorized.GET("/generation/jobs/:id", generationJobHandler.Get)
+		authorized.POST("/generation/jobs/:id/cancel", generationJobHandler.Cancel)
 
 		// 点数：生成前扣点、失败退回、查余额与流水
 		authorized.GET("/credits/balance", creditHandler.Balance)
@@ -261,6 +271,10 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 调用日志
 		admin.GET("/ai-logs", aiCallLogHandler.AdminList)
+
+		// 生成任务队列参数：并发、排队等待、执行超时、轮询间隔、记录保留
+		admin.GET("/generation-jobs/settings", generationJobHandler.ReadSettings)
+		admin.PUT("/generation-jobs/settings", generationJobHandler.SaveSettings)
 
 		// 素材管理
 		admin.GET("/resources", resourceAdminHandler.List)

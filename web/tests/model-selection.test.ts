@@ -33,9 +33,9 @@ const config: AiConfig = {
             apiKey: "test-key",
             apiFormat: "openai",
             models: [
-                { name: "video-b", capability: "video" },
-                { name: "video-a", capability: "video" },
-                { name: "image-a", capability: "image" },
+                { name: "video-b", capabilities: ["video"] },
+                { name: "video-a", capabilities: ["video"] },
+                { name: "image-a", capabilities: ["image"] },
             ],
         },
     ],

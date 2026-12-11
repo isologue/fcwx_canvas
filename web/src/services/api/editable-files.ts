@@ -1,11 +1,10 @@
 import axios from "axios";
 import { useUploadStore } from "@/stores/use-upload-store";
 
-import { chargeRequestIdOf, settleGenerationCharge } from "@/services/ai-request-guard";
+import { jobAuthHeaders, runGenerationJob, type GenerationJobView } from "@/services/api/generation-jobs";
 import { buildAiProxyUrl, buildApiUrl, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { EditableFileKind, EditableFileLog, EditableFileTask, StoredEditableFile } from "@/types/file-generation";
 
-export const FILE_TASK_POLL_INTERVAL_MS = 5_000;
 const CREATE_PATH: Record<EditableFileKind, string> = { ppt: "/ppt/generations", psd: "/psd/generations", svg: "/svg/generations" };
 
 export function resolveFileRequestConfig(config: AiConfig, model: string) {
@@ -15,34 +14,47 @@ export function resolveFileRequestConfig(config: AiConfig, model: string) {
     return resolved;
 }
 
-export async function createEditableFileTask(config: AiConfig, model: string, input: { kind: EditableFileKind; prompt: string; clientTaskId: string; images: string[] }) {
-    const requestConfig = resolveFileRequestConfig(config, model);
-    if (input.kind === "psd" && !input.images.length) throw new Error("PSD 生成至少需要一张参考图");
-    const payload = await requestJson<EditableFileTask>(requestConfig, buildApiUrl(requestConfig.baseUrl, CREATE_PATH[input.kind]), {
+/** 文件生成任务的请求体：旧直连路径与后端任务路径共用同一份结构。 */
+function buildFileJobPayload(requestConfig: AiConfig, input: { prompt: string; clientTaskId: string; images: string[] }) {
+    return {
         model: requestConfig.model,
         prompt: input.prompt,
         client_task_id: input.clientTaskId,
         base64_images: input.images,
-    });
-    const task = normalizeEditableFileTask(payload, input.kind);
-    const chargeRequestId = chargeRequestIdOf(payload);
-    return chargeRequestId ? { ...task, chargeRequestId } : task;
+    };
 }
 
-export async function pollEditableFileTask(config: AiConfig, model: string, task: EditableFileTask) {
+/**
+ * 提交后端文件生成任务（新架构主入口）。
+ *
+ * 文件类任务的结果由服务端转存到本站存储，页面直接用 `generationJobItems(job)`
+ * 拿到的 storageKey 下载，不需要再让前端二次导入。
+ */
+export async function requestFileJob(
+    config: AiConfig,
+    model: string,
+    input: { kind: EditableFileKind; prompt: string; clientTaskId: string; images: string[] },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+): Promise<{ job: GenerationJobView; result: unknown }> {
     const requestConfig = resolveFileRequestConfig(config, model);
-    const url = buildApiUrl(requestConfig.baseUrl, `/editable-file-tasks/${encodeURIComponent(task.id)}`);
-    const next = normalizeEditableFileTask(await requestJson<EditableFileTask>(requestConfig, url), task.kind);
-    const chargeRequestId = task.chargeRequestId || "";
-    if (next.status === "success") void settleGenerationCharge(chargeRequestId, "success");
-    else if (next.status === "error") void settleGenerationCharge(chargeRequestId, "failed", next.error?.message);
-    return chargeRequestId ? { ...next, chargeRequestId } : next;
-}
-
-export async function storeEditableFileResources(logId: string): Promise<EditableFileLog> {
-    const response = await axios.post<{ code: number; msg?: string; data?: { log: EditableFileLog } }>("/go-api/storage/editable-files/import", { logId });
-    if (response.data?.code !== 0 || !response.data.data?.log) throw new Error(response.data?.msg || "文件资源转存失败");
-    return response.data.data.log;
+    if (input.kind === "psd" && !input.images.length) throw new Error("PSD 生成至少需要一张参考图");
+    const { job } = await runGenerationJob({
+        kind: "file",
+        model: requestConfig.model,
+        url: buildApiUrl(requestConfig.baseUrl, CREATE_PATH[input.kind]),
+        method: "POST",
+        body: buildFileJobPayload(requestConfig, input),
+        headers: jobAuthHeaders(requestConfig),
+        // credentialId 让服务端注入托管密钥；userModelId 决定按哪个定价扣点。
+        credentialId: proxyChannelId(requestConfig),
+        userModelId: proxyUserModelId(config),
+        // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
+        requestParams: { kind: input.kind, model: requestConfig.model, promptLength: input.prompt.length, imageCount: input.images.length },
+        signal: options?.signal,
+        onProgress: options?.onProgress,
+        onSubmitted: options?.onSubmitted,
+    });
+    return { job, result: job.result };
 }
 
 /** 快速创作没有服务端文件任务记录，这里按任务 id + 产物地址直接转存到本站存储。 */
@@ -93,33 +105,3 @@ export async function downloadEditableFile(config: AiConfig, model: string, file
     }
 }
 
-async function requestJson<T>(config: AiConfig, url: string, data?: unknown): Promise<T> {
-    let response;
-    try {
-        response = await axios.request<{ error?: { message?: string }; msg?: string; message?: string; [key: string]: unknown }>({
-            method: data === undefined ? "GET" : "POST",
-            url: buildAiProxyUrl(url, proxyChannelId(config), proxyUserModelId(config)),
-            headers: { Authorization: `Bearer ${config.apiKey}`, ...(data === undefined ? {} : { "Content-Type": "application/json" }) },
-            ...(data === undefined ? {} : { data }),
-        });
-    } catch (error) {
-        if (axios.isAxiosError<{ error?: { message?: string }; msg?: string; message?: string }>(error)) {
-            const payload = error.response?.data;
-            if (payload && typeof payload === "object") throw new Error(payload.error?.message || payload.msg || payload.message || `文件任务请求失败（HTTP ${error.response?.status || 0}）`);
-            throw new Error(error.response?.status ? `文件任务请求失败（HTTP ${error.response.status}）` : error.message);
-        }
-        throw error;
-    }
-    const payload = response.data;
-    if (response.status < 200 || response.status >= 300) throw new Error(payload.error?.message || payload.msg || payload.message || `文件任务请求失败（HTTP ${response.status}）`);
-    return payload as T;
-}
-
-export function normalizeEditableFileTask(task: EditableFileTask, kind = task.kind) {
-    const normalizedKind = task.kind || kind;
-    const status = task.status;
-    if (!task.id || !["queued", "running", "success", "error"].includes(status)) throw new Error("文件任务响应格式无效");
-    if (status === "success" && !task.result?.primary_url) throw new Error("文件任务已完成，但没有返回主文件链接");
-    if (status === "error" && !task.error?.message) throw new Error(task.error?.code || "文件生成失败");
-    return { ...task, taskId: task.taskId || task.id, kind: normalizedKind, created_at: task.created_at || new Date().toISOString(), updated_at: task.updated_at || new Date().toISOString(), elapsed_seconds: Number(task.elapsed_seconds || 0) };
-}

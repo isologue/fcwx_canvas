@@ -10,49 +10,57 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 
 const { defaultConfig } = await import("../src/stores/use-config-store");
-const { createEditableFileTask, downloadEditableFile, FILE_TASK_POLL_INTERVAL_MS, normalizeEditableFileTask, pollEditableFileTask } = await import("../src/services/api/editable-files");
+const { downloadEditableFile, requestFileJob } = await import("../src/services/api/editable-files");
 const config: AiConfig = {
     ...defaultConfig,
     channels: [{
         id: "files", name: "Files", baseUrl: "https://api.example.test/v1", apiKey: "secret", apiFormat: "openai", apiFormatMode: "manual",
-        imageResponseFormat: "url", referenceImageRequestFormat: "json", models: [{ name: "designer-v1", capability: "file" }],
+        imageResponseFormat: "url", referenceImageRequestFormat: "json", models: [{ name: "designer-v1", capabilities: ["file"] }],
     }],
 };
-const task = (kind: "ppt" | "psd" | "svg", status: "queued" | "running" | "success" | "error" = "queued") => ({
-    id: "task / 1", taskId: "task / 1", kind, status, created_at: "2026-11-11T00:00:00Z", updated_at: "2026-11-11T00:00:00Z", elapsed_seconds: 1,
-    ...(status === "success" ? { result: { primary_url: "https://api.example.test/files/output.pptx" } } : {}),
-    ...(status === "error" ? { error: { code: "failed", message: "generation failed" } } : {}),
-});
 const { useUploadStore } = await import("../src/stores/use-upload-store");
 const savedFiles: string[] = [];
 mock.module("file-saver", () => ({ saveAs: (_blob: Blob, filename: string) => savedFiles.push(filename) }));
 const originalRequest = axios.request;
 const originalGet = axios.get;
-afterEach(() => { axios.request = originalRequest; axios.get = originalGet; useUploadStore.getState().reset(); savedFiles.length = 0; });
+const originalFetch = globalThis.fetch;
+// 后端任务走 fetch：把「提交任务」的请求体记下来，并让任务立刻成功。
+const submitted: Array<{ url: string; body: unknown }> = [];
+// 提交地址是相对路径 + 查询参数，这里只取 url 参数，避免 new URL 需要完整 base。
+function parseUrlParam(url: string) {
+    const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+    return new URLSearchParams(query).get("url") || "";
+}
+function stubJobFetch() {
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        submitted.push({ url, body: JSON.parse(String(init?.body || "{}")) });
+        return Response.json({ code: 0, data: { id: "job-1", status: "succeeded", stage: "done", progress: 100, storageKeys: [] } });
+    }) as typeof fetch;
+    // 提交后 waitGenerationJob 会用 axios 轮询任务，这里让它直接返回成功，避免真的发请求。
+    axios.get = (async () => ({
+        data: { code: 0, data: { id: "job-1", status: "succeeded", stage: "done", progress: 100, storageKeys: [] } },
+    })) as unknown as typeof axios.get;
+}
+afterEach(() => { axios.request = originalRequest; axios.get = originalGet; globalThis.fetch = originalFetch; useUploadStore.getState().reset(); savedFiles.length = 0; submitted.length = 0; });
 afterAll(() => {
     if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
     else Reflect.deleteProperty(globalThis, "localStorage");
 });
 
-test("creates PPTX, PSD, and SVG tasks with the documented JSON payload", async () => {
-    const calls: Array<{ url?: string; data?: unknown }> = [];
-    axios.request = (async (options: { url?: string; data?: unknown }) => {
-        calls.push(options);
-        const kind = options.url?.includes("/ppt/") ? "ppt" : options.url?.includes("/psd/") ? "psd" : "svg";
-        return { data: task(kind), status: 200 };
-    }) as typeof axios.request;
-
+test("submits PPTX, PSD, and SVG jobs with the documented JSON payload", async () => {
+    stubJobFetch();
     for (const kind of ["ppt", "psd", "svg"] as const) {
         const images = kind === "psd" ? ["data:image/png;base64,AA=="] : [];
-        await createEditableFileTask(config, "files::designer-v1", { kind, prompt: "design", clientTaskId: `${kind}-1`, images });
+        await requestFileJob(config, "files::designer-v1", { kind, prompt: "design", clientTaskId: `${kind}-1`, images });
     }
 
-    expect(calls.map((call) => call.url)).toEqual([
-        "/api/ai-proxy?url=https%3A%2F%2Fapi.example.test%2Fv1%2Fppt%2Fgenerations",
-        "/api/ai-proxy?url=https%3A%2F%2Fapi.example.test%2Fv1%2Fpsd%2Fgenerations",
-        "/api/ai-proxy?url=https%3A%2F%2Fapi.example.test%2Fv1%2Fsvg%2Fgenerations",
+    // 上游地址带在查询参数的 url 上，请求体只放业务字段。
+    expect(submitted.map((call) => parseUrlParam(call.url))).toEqual([
+        "https://api.example.test/v1/ppt/generations",
+        "https://api.example.test/v1/psd/generations",
+        "https://api.example.test/v1/svg/generations",
     ]);
-    expect(calls.map((call) => call.data)).toEqual([
+    expect(submitted.map((call) => call.body)).toEqual([
         { model: "designer-v1", prompt: "design", client_task_id: "ppt-1", base64_images: [] },
         { model: "designer-v1", prompt: "design", client_task_id: "psd-1", base64_images: ["data:image/png;base64,AA=="] },
         { model: "designer-v1", prompt: "design", client_task_id: "svg-1", base64_images: [] },
@@ -60,25 +68,9 @@ test("creates PPTX, PSD, and SVG tasks with the documented JSON payload", async 
 });
 
 test("rejects PSD creation without a reference image before making a request", async () => {
-    let called = false;
-    axios.request = (async () => { called = true; return { data: task("psd"), status: 200 }; }) as typeof axios.request;
-    await expect(createEditableFileTask(config, "files::designer-v1", { kind: "psd", prompt: "design", clientTaskId: "psd-1", images: [] })).rejects.toThrow("PSD 生成至少需要一张参考图");
-    expect(called).toBe(false);
-});
-
-test("normalizes terminal states and rejects malformed terminal payloads", () => {
-    expect(normalizeEditableFileTask(task("ppt", "success"), "ppt").status).toBe("success");
-    expect(normalizeEditableFileTask(task("ppt", "error"), "ppt").error?.message).toBe("generation failed");
-    expect(() => normalizeEditableFileTask({ ...task("ppt", "success"), result: undefined }, "ppt")).toThrow("没有返回主文件链接");
-    expect(() => normalizeEditableFileTask({ ...task("ppt", "error"), error: undefined }, "ppt")).toThrow("文件生成失败");
-});
-
-test("polls the escaped task id and enforces the five-second interval", async () => {
-    let calledUrl = "";
-    axios.request = (async (options: { url?: string }) => { calledUrl = options.url || ""; return { data: task("svg", "running"), status: 200 }; }) as typeof axios.request;
-    await pollEditableFileTask(config, "files::designer-v1", task("svg"));
-    expect(calledUrl).toBe("/api/ai-proxy?url=https%3A%2F%2Fapi.example.test%2Fv1%2Feditable-file-tasks%2Ftask%2520%252F%25201");
-    expect(FILE_TASK_POLL_INTERVAL_MS).toBe(5_000);
+    stubJobFetch();
+    await expect(requestFileJob(config, "files::designer-v1", { kind: "psd", prompt: "design", clientTaskId: "psd-1", images: [] })).rejects.toThrow("PSD 生成至少需要一张参考图");
+    expect(submitted).toEqual([]);
 });
 
 test("rejects file download URLs outside the selected channel origin", async () => {
@@ -139,7 +131,7 @@ test("stored files download through user-scoped storage without a channel key or
         return { data: new Blob(["stored file"], { type: "application/octet-stream" }) };
     }) as typeof axios.get;
     await downloadEditableFile({ ...config, channels: [] }, "removed-channel", "https://dav.example.test/deck.pptx", "stored.pptx", { storageKey: "file:task:primary", bytes: 11, mimeType: "application/octet-stream", url: "https://dav.example.test/deck.pptx" });
-    expect(calledUrl).toBe("/api/storage/files/file%3Atask%3Aprimary");
+    expect(calledUrl).toBe("/go-api/storage/files/file%3Atask%3Aprimary");
     expect(savedFiles).toEqual(["stored.pptx"]);
     expect(useUploadStore.getState().records[0].status).toBe("success");
 });

@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,7 +33,9 @@ func NewProxyService(channels *ChannelService) *ProxyService {
 		client: &http.Client{
 			// 视频类任务轮询可能较慢，这里不设整体超时，改用 Transport 级别的细粒度控制。
 			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
+				Proxy: http.ProxyFromEnvironment,
+				// 建连超时：避免目标地址不可达时把 goroutine 挂死。
+				DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 				MaxIdleConns:          100,
 				IdleConnTimeout:       90 * time.Second,
 				TLSHandshakeTimeout:   15 * time.Second,
@@ -55,6 +59,9 @@ type ProxyRequest struct {
 	Method       string
 	Header       http.Header
 	Body         io.Reader
+	// Context 为空时用 Background。生成任务传入带超时的 ctx，
+	// 这样执行上限到点能真正中断已经发出的上游请求，不会把并发槽永久占住。
+	Context context.Context
 	// UserIsAdmin 允许访问任意 https 地址；普通用户只能访问渠道 baseUrl 之下的地址。
 	UserIsAdmin bool
 	// OverrideKey 不为空时用它替代渠道密钥（用户绑定 MOAI 后的 BYOK 路径）。
@@ -127,7 +134,11 @@ func (s *ProxyService) Do(req ProxyRequest) (*ProxyResponse, error) {
 		}
 	}
 
-	upstreamReq, err := http.NewRequest(req.Method, target.String(), req.Body)
+	reqCtx := req.Context
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	upstreamReq, err := http.NewRequestWithContext(reqCtx, req.Method, target.String(), req.Body)
 	if err != nil {
 		return nil, err
 	}

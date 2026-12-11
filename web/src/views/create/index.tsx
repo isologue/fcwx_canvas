@@ -17,19 +17,18 @@ import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { useModelProtocol } from "@/hooks/use-model-protocol";
-import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, finalizeImageLog, normalizeImageLogItem, PAGE_SWITCH_PAUSE_NOTICE } from "@/lib/image-generation-log";
+import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, finalizeImageLog, PAGE_SWITCH_PAUSE_NOTICE } from "@/lib/image-generation-log";
 import type { ItemRequestMeta } from "@/types/image-generation";
 import { buildEditableFileImages } from "@/lib/editable-file-references";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { isNonRetryableGenerationError, shortGenerationError } from "@/lib/generation-retry";
-import { isMediaSourceUsable } from "@/lib/media-source";
-import { createImageGenerationTask, pollImageGenerationTask, type ImageGenerationTask } from "@/services/api/image";
-import { buildAiErrorRequestParams, buildAiErrorResponseResult, buildReferenceAssetLogParams, reportAiCall } from "@/services/ai-call-log";
-import { requestAudioGenerationWithCharge, storeGeneratedAudio } from "@/services/api/audio";
+import { requestImageJob } from "@/services/api/image";
+import { requestAudioJob } from "@/services/api/audio";
 import { audioFormatLabel, audioFormatOptions, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
-import { createVideoGenerationTask, pollVideoGenerationTask, settleVideoTaskCredits, storeGeneratedVideo, videoTaskPollInterval, type VideoGenerationResult } from "@/services/api/video";
-import { FILE_TASK_POLL_INTERVAL_MS, createEditableFileTask, downloadEditableFile, importEditableFileUrls, pollEditableFileTask } from "@/services/api/editable-files";
-import type { EditableFileKind } from "@/types/file-generation";
+import { requestVideoJob } from "@/services/api/video";
+import { downloadEditableFile, importEditableFileUrls, requestFileJob } from "@/services/api/editable-files";
+import type { EditableFileKind, EditableFileResult } from "@/types/file-generation";
+import { cancelGenerationJob, generationJobFailure, generationJobItemUrl, generationJobItems, isGenerationUnfinishedError, waitGenerationJob, type GenerationJobItem } from "@/services/api/generation-jobs";
 import { deleteStoredImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { storageFileUrl } from "@/services/storage-url";
 import { uploadMediaFile } from "@/services/file-storage";
@@ -38,7 +37,6 @@ import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionName, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { consumePendingGenerationCharges, settleGenerationCharge } from "@/services/ai-request-guard";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelImageUnitPrice, userModelUnitPrice, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
@@ -126,7 +124,6 @@ function clearStoredSession() {
     if (typeof window === "undefined") return;
     sessionStorage.removeItem(ACTIVE_SESSION_KEY);
 }
-const POLL_INTERVAL_MS = 4000;
 const PANEL_MOTION_SECONDS = 0.5;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
 const EXAMPLES = ["赛博朋克风格的机械蝴蝶，霓虹蓝紫光", "雪山日出与云海，长曝光，电影感", "极简产品图，磨砂玻璃咖啡杯，纯白背景"];
@@ -212,6 +209,30 @@ const MODES: Array<{ key: CreateMode; label: string }> = [
     { key: "audio", label: "音频" },
 ];
 
+/** 后端任务产物已经转存到本站存储，直接转成展示用的 GeneratedImage。 */
+function generatedImageFromJobItem(item: GenerationJobItem, durationMs: number): GeneratedImage {
+    return {
+        id: item.storageKey,
+        dataUrl: generationJobItemUrl(item),
+        storageKey: item.storageKey,
+        durationMs,
+        width: item.width || 0,
+        height: item.height || 0,
+        bytes: item.bytes,
+        mimeType: item.mimeType,
+    };
+}
+
+/** 文件任务的 job.result 是上游最终响应，主文件/素材包地址可能在根上或包在 result 里。 */
+function editableFileJobResult(result: unknown) {
+    const payload = (result ?? {}) as { id?: string; result?: EditableFileResult; primary_url?: string; zip_url?: string };
+    return {
+        taskId: payload.id || "",
+        primaryURL: payload.result?.primary_url || payload.primary_url || "",
+        zipURL: payload.result?.zip_url || payload.zip_url || "",
+    };
+}
+
 export default function QuickCreatePage() {
     const { message } = App.useApp();
     const effectiveConfig = useEffectiveConfig();
@@ -264,6 +285,10 @@ export default function QuickCreatePage() {
     const lastSlotErrorRef = useRef("");
     // 最近一次失败是否「换渠道也没用」（点数不足/内容拒绝等），是就不要继续静默切候选。
     const lastSlotNonRetryableRef = useRef(false);
+    // 本轮是否已经有任务提交成功：提交后就别再换候选渠道，否则只会让用户白等一轮。
+    /** 只是查不到任务状态时的提示：服务端可能仍在执行，保留 jobId 稍后继续查。 */
+const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端执行，稍后会自动继续查询";
+const lastSlotSubmittedRef = useRef(false);
     const [promptAnchorX, setPromptAnchorX] = useState(0);
     const promptExpandRef = useRef<HTMLButtonElement>(null);
     const [running, setRunning] = useState(false);
@@ -416,7 +441,10 @@ export default function QuickCreatePage() {
         if (!log) return;
         const next = { ...log, videos: videosRef.current, files: filesRef.current, audios: audiosRef.current };
         logsRef.current = logsRef.current.map((entry) => (entry.id === logId ? next : entry));
-        void logStore.setItem(logId, compactImageLogTraces(next));
+        const compact = compactImageLogTraces(next);
+        void logStore.setItem(logId, compact);
+        // 旧实例卸载后继续跑的视频/文件/音频任务，把完成结果推给新页面。
+        if (unmountingRef.current) window.dispatchEvent(new CustomEvent("fcwx:media-log-updated", { detail: compact }));
     };
     const patchVideoById = (id: string, patch: Partial<QuickVideoResult>) => setMediaItems("videos", videosRef.current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
     const patchFileById = (id: string, patch: Partial<QuickFileResult>) => setMediaItems("files", filesRef.current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
@@ -467,8 +495,8 @@ export default function QuickCreatePage() {
         if (!log) return;
         mediaLogLoadedRef.current = activeLogId;
         /*
-         * 刷新/关页面时还没结束、又没有上游任务可续的结果（同步接口，例如音频），
-         * 响应已经丢了，没法再续，直接标记成中断失败，避免一直显示生成中。
+         * 刷新/关页面时还没结束、又没有 jobId 可续的结果无法再查回状态，
+         * 直接标记成中断失败，避免一直显示生成中。
          */
         const normalizeMedia = (items: LogMediaResult[]) =>
             items.map((item) => {
@@ -476,7 +504,7 @@ export default function QuickCreatePage() {
                 // 本次会话的 blob: 地址刷新/重进页面后就失效了，有 storageKey 时换回稳定地址。
                 if (next.storageKey && (!next.url || next.url.startsWith("blob:"))) next.url = storageFileUrl(next.storageKey);
                 if (next.zipStorageKey && (!next.zipUrl || next.zipUrl.startsWith("blob:"))) next.zipUrl = storageFileUrl(next.zipStorageKey);
-                if (next.status === "pending" && !next.task) {
+                if (next.status === "pending" && !next.jobId) {
                     next.status = "failed";
                     next.error = "生成已中断，请重试";
                 }
@@ -673,12 +701,11 @@ export default function QuickCreatePage() {
             .catch(() => undefined);
         return () => {
             unmountingRef.current = true;
-            // 有上游 task 的图片可以暂停后续跑；同步请求（没有 task）继续在后台完成并落库，切页不取消。
+            // 图片任务由服务端持有：卸载时只停本地的等待，jobId 已经落库，回来按 jobId 续上。
+            // 视频/文件/音频保持旧实例后台等待，完成后通过 fcwx:media-log-updated 推给新页面。
             itemAbortsRef.current.forEach((controller, key) => {
                 if (key.startsWith("media:")) return;
-                const [logId, itemId] = key.split(":");
-                const item = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
-                if (item?.task) controller.abort();
+                controller.abort();
             });
         };
     }, [setLogState]);
@@ -783,6 +810,8 @@ export default function QuickCreatePage() {
 
     // 每条结果一个 AbortController：可以单独取消，也能被全局停止一起中断。
     const itemAbortsRef = useRef(new Map<string, AbortController>());
+    // 用户主动取消过的条目：和「切页面卸载」区分开，前者标记失败，后者保留任务等待恢复。
+    const itemCanceledRef = useRef(new Set<string>());
     // 区分「用户点停止」和「切页面导致的卸载中断」：后者保留任务，回来能续上。
     const explicitStopRef = useRef(false);
     const itemController = (key: string) => {
@@ -793,131 +822,7 @@ export default function QuickCreatePage() {
     const releaseItemController = (key: string) => itemAbortsRef.current.delete(key);
     const cancelItems = (keys: string[]) => keys.forEach((key) => itemAbortsRef.current.get(key)?.abort());
 
-    const pollUntilSettled = async (config: AiConfig, task: ImageGenerationTask, signal: AbortSignal, onProgress?: (progress: number) => void, deferChargeSettlement = false) => {
-        let state = await pollImageGenerationTask(config, task, { signal, deferChargeSettlement });
-        while (state.status === "pending") {
-            if (typeof state.progress === "number") onProgress?.(state.progress);
-            await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-            if (signal.aborted) throw new DOMException("已取消", "AbortError");
-            state = await pollImageGenerationTask(config, task, { signal, deferChargeSettlement });
-        }
-        return state;
-    };
-
-    /**
-     * 先尝试转存，成功返回 true 并展示站内地址；
-     * 转存失败时先探测源数据，可用则兜底展示并返回 true，不可用则标记失败返回 false。
-     */
-    const importInBackground = async (input: {
-        logId: string;
-        itemId: string;
-        raw: { id: string; dataUrl: string };
-        text: string;
-        startedAt: number;
-        config: AiConfig;
-        referenceCount?: number;
-        trace?: { requestParams?: unknown; responseResult?: unknown };
-    }): Promise<boolean> => {
-        const importStartedAt = Date.now();
-        const upstreamSeconds = (importStartedAt - input.startedAt) / 1000;
-        try {
-            const stored = await uploadImage(input.raw.dataUrl, {
-                title: input.text.slice(0, 80),
-                source: "generated",
-                metadata: { logId: input.logId, itemId: input.itemId, imageId: input.raw.id, taskCreatedAt: input.startedAt },
-            });
-            patchItem(input.logId, input.itemId, {
-                status: "success",
-                image: {
-                    id: input.raw.id,
-                    dataUrl: stored.url,
-                    storageKey: stored.storageKey,
-                    durationMs: Date.now() - input.startedAt,
-                    width: stored.width,
-                    height: stored.height,
-                    bytes: stored.bytes,
-                    mimeType: stored.mimeType,
-                },
-                error: undefined,
-            });
-            reportImageCall({ ...input, upstreamSeconds, storage: "ok", stored: { storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType }, localSeconds: (Date.now() - importStartedAt) / 1000 });
-            return true;
-        } catch (error) {
-            const reason = error instanceof Error ? error.message : "转存失败";
-            if (!(await isMediaSourceUsable(input.raw.dataUrl, "image"))) {
-                patchItem(input.logId, input.itemId, { status: "failed", error: `图片转存失败且源数据不可用：${reason}` });
-                return false;
-            }
-            // 加速失败但源数据可用：兜底展示并照常扣费。
-            patchItem(input.logId, input.itemId, {
-                status: "success",
-                image: { id: input.raw.id, dataUrl: input.raw.dataUrl, durationMs: Date.now() - input.startedAt, width: 0, height: 0, bytes: 0 },
-                importError: reason,
-                error: undefined,
-            });
-            message.warning("图片转存失败，已使用源地址，访问可能较慢");
-            reportImageCall({ ...input, upstreamSeconds, storage: "failed", storageError: reason, localSeconds: (Date.now() - importStartedAt) / 1000 });
-            return true;
-        } finally {
-            // 转存结果要落回本地记录，否则刷新后还是上游临时地址。
-            const latest = logsRef.current.find((entry) => entry.id === input.logId);
-            if (latest) {
-                const compact = compactImageLogTraces(latest);
-                void logStore.setItem(latest.id, compact);
-                if (unmountingRef.current) window.dispatchEvent(new CustomEvent("fcwx:image-log-updated", { detail: compact }));
-            }
-        }
-    };
-
-    // 上游 trace 缺失时的兜底日志参数：MJ 实际请求不带 size/quality/resolution，日志也不能伪造这些字段。
-    const fallbackImageLogParams = (text: string, config: AiConfig, referenceCount: number) => {
-        const base = {
-            model: modelOptionName(config.model),
-            prompt: text,
-            ...buildReferenceAssetLogParams({ images: referenceCount }),
-        };
-        if (config.apiFormat === "midjourney") return { ...base, n: 1 };
-        return { ...base, size: config.size, quality: config.quality, resolution: config.resolution };
-    };
-    const reportImageCall = (input: {
-        text: string;
-        config: AiConfig;
-        upstreamSeconds: number;
-        localSeconds: number;
-        storage: "ok" | "failed";
-        storageError?: string;
-        referenceCount?: number;
-        trace?: { requestParams?: unknown; responseResult?: unknown };
-        stored?: { storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string };
-    }) => {
-        // 调用日志要能看到上游原始请求/响应：优先用真实 HTTP trace，没有才退回基础参数。
-        const requestParams = input.trace?.requestParams ?? fallbackImageLogParams(input.text, input.config, input.referenceCount ?? 0);
-        void reportAiCall({
-            kind: "image",
-            model: modelOptionName(input.config.model),
-            status: "success",
-            reason: "quick-create",
-            durationSeconds: input.upstreamSeconds + input.localSeconds,
-            upstreamDurationSeconds: input.upstreamSeconds,
-            localProcessingDurationSeconds: input.localSeconds,
-            requestParams,
-            responseResult:
-                input.storage === "ok"
-                    ? {
-                          upstreamResponse: input.trace?.responseResult ?? null,
-                          localResult: {
-                              storageKey: input.stored?.storageKey,
-                              width: input.stored?.width,
-                              height: input.stored?.height,
-                              bytes: input.stored?.bytes,
-                              mimeType: input.stored?.mimeType,
-                          },
-                      }
-                    : { upstreamResponse: input.trace?.responseResult ?? null, localError: `图片转存失败：${input.storageError || ""}` },
-            errorMessage: input.storage === "ok" ? undefined : `图片转存失败：${input.storageError || ""}`,
-        });
-    };
-
+    /** 图片结果统一走「提交后端任务并等待」入口，本地不再轮询上游或转存。 */
     const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], globalSignal: AbortSignal, mask?: ReferenceImage) => {
         const key = `${logId}:${itemId}`;
         const controller = itemController(key);
@@ -926,73 +831,61 @@ export default function QuickCreatePage() {
         globalSignal.addEventListener("abort", onGlobalAbort, { once: true });
         if (globalSignal.aborted) controller.abort();
         const startedAt = Date.now();
-        // trace 保留上游原始请求/响应，最终写进调用日志；失败时也要带上。
-        let trace: { requestParams?: unknown; responseResult?: unknown } = {};
-        patchItem(logId, itemId, { status: "creating", syncPending: true, taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined });
+        patchItem(logId, itemId, { status: "creating", syncPending: false, jobId: undefined, task: undefined, taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined, notice: undefined });
         try {
-            const start = await createImageGenerationTask(config, text, refs, mask, { signal, deferChargeSettlement: true });
-            const chargeRequestId = start.mode === "immediate" ? start.chargeRequestId : start.task?.chargeRequestId;
-            // 后端按 BYOK 转发时会标记这次请求，写进记录里让用户知道扣的是 MOAI 余额。
-            if ((start.mode === "immediate" && start.byok) || (start.mode === "task" && start.task?.byok)) {
-                const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
-                patchItem(logId, itemId, { requestMeta: { ...(current?.requestMeta || {}), byok: true } });
-            }
-            let images: Array<{ id: string; dataUrl: string }>;
-            if (start.mode === "immediate") {
-                images = start.images;
-                trace = { requestParams: start.requestParams, responseResult: start.responseResult };
-            } else {
-                patchItem(logId, itemId, { status: "waiting", task: start.task, progress: 0, taskCreatedAt: startedAt });
-                const waitingLog = logsRef.current.find((entry) => entry.id === logId);
-                if (waitingLog) void logStore.setItem(waitingLog.id, compactImageLogTraces(waitingLog));
-                const state = await pollUntilSettled(config, start.task, signal, (progress) => patchItem(logId, itemId, { progress }), true);
-                if (state.status === "failed") throw new Error(state.error);
-                if (state.status !== "completed") throw new Error("生成任务未完成");
-                images = state.images;
-                trace = {
-                    requestParams: start.task?.requestParams,
-                    responseResult:
-                        start.task?.createResponse === undefined
-                            ? state.responseResult
-                            : { createResponse: start.task.createResponse, finalResponse: state.responseResult },
-                };
-            }
-            const raw = images[0];
+            // 服务端持有任务：提交后由后端重放上游请求、轮询、转存结果并结算点数，前端只等终态。
+            const outcome = await requestImageJob(config, text, refs, mask, {
+                signal,
+                onProgress: (job) => {
+                    const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+                    if (current?.jobId === job.id && current.progress === job.progress) return;
+                    patchItem(logId, itemId, { progress: job.progress, jobId: job.id });
+                },
+                onSubmitted: (job) => {
+                    // 拿到 jobId 说明任务已建立（服务端已扣点）：主循环据此判断不再换候选渠道。
+                    lastSlotSubmittedRef.current = true;
+                    // 先把 jobId 落进记录：切页/刷新回来后靠它继续读取同一个任务。
+                    // byok 标记让结果卡片知道这次扣的是用户自己的 MOAI 余额。
+                    patchItem(logId, itemId, { status: "waiting", jobId: job.id, task: undefined, progress: job.progress, taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined, ...(job.byok ? { requestMeta: { ...(logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId)?.requestMeta || {}), byok: true } } : {}) });
+                    persistLog(logId);
+                },
+            });
+            const raw = outcome.items[0];
             if (!raw) throw new Error("接口没有返回图片");
-            patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: Date.now() });
-            // 先转存提供加速；失败则探测源数据，源可用才兜底展示和扣费。
-            if (!(await importInBackground({ logId, itemId, raw, text, startedAt, config, referenceCount: refs.length, trace }))) {
-                void settleGenerationCharge(chargeRequestId || "", "failed", "图片源数据不可用");
-                throw new Error("图片生成结果无法获取");
-            }
-            void settleGenerationCharge(chargeRequestId || "", "success");
+            const receivedAt = Date.now();
+            const durationMs = Math.max(0, receivedAt - startedAt);
+            patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: receivedAt, waitingDurationMs: durationMs });
+            patchItem(logId, itemId, { status: "success", image: generatedImageFromJobItem(raw, durationMs), waitingDurationMs: durationMs, renderDurationMs: 0, error: undefined, notice: undefined });
+            persistLog(logId);
             /*
              * 一次请求可能返回多张候选图（Midjourney 标准接口一次作业会返回多张）。
-             * 除了第一张，其余也补成记录里的独立结果，避免只展示 data[0]。
+             * 除了第一张，其余也补成记录里的独立结果，避免只展示 items[0]。
              */
-            const extraImages = images.slice(1);
-            if (extraImages.length) {
-                const receivedAt = Date.now();
-                const extraItems: ImageGenerationLogItem[] = extraImages.map(() => ({
+            const extraItems = outcome.items.slice(1);
+            if (extraItems.length) {
+                const extraEntries: ImageGenerationLogItem[] = extraItems.map((item) => ({
                     id: nanoid(),
-                    status: "rendering" as const,
-                    resultReceivedAt: receivedAt,
+                    status: "success" as const,
+                    image: generatedImageFromJobItem(item, durationMs),
                 }));
-                patchLog(logId, (entry) => ({ ...entry, items: [...entry.items, ...extraItems] }));
+                patchLog(logId, (entry) => ({ ...entry, items: [...entry.items, ...extraEntries] }));
                 persistLog(logId);
-                await Promise.all(extraImages.map((image, index) => importInBackground({ logId, itemId: extraItems[index].id, raw: image, text, startedAt, config, referenceCount: refs.length, trace })));
             }
             return true;
         } catch (error) {
             if (signal.aborted) {
-                if (explicitStopRef.current) {
-                    patchItem(logId, itemId, { status: "failed", error: "已取消生成" });
+                const canceled = explicitStopRef.current || itemCanceledRef.current.has(key);
+                if (canceled) {
+                    const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+                    // 提交后才断开的，服务端任务要一起取消（服务端按取消/失败退点）。
+                    if (current?.jobId) void cancelGenerationJob(current.jobId).catch(() => undefined);
+                    patchItem(logId, itemId, { status: "failed", error: "已取消生成", notice: undefined });
                     persistLog(logId);
                     return false;
                 }
-                // 切到别的页面导致中断：上游任务还在，保留 task，回来自动续轮询。
+                // 切到别的页面导致中断：任务还在服务端跑，保留 jobId，回来自动续上。
                 const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
-                if (current?.task) patchItem(logId, itemId, { status: "waiting", error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE });
+                if (current?.jobId) patchItem(logId, itemId, { status: "waiting", error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE });
                 else patchItem(logId, itemId, { status: "failed", error: "生成已中断，请重试" });
                 persistLog(logId);
                 return false;
@@ -1001,88 +894,99 @@ export default function QuickCreatePage() {
             lastSlotErrorRef.current = message2;
             // 点数不足 / 内容拒绝这类错误换渠道也没用，标记后主循环会直接停。
             lastSlotNonRetryableRef.current = isNonRetryableGenerationError(error);
-            patchItem(logId, itemId, { status: "failed", error: message2 });
-            void reportAiCall({
-                kind: "image",
-                model: modelOptionName(config.model),
-                status: "failed",
-                reason: "quick-create",
-                durationSeconds: (Date.now() - startedAt) / 1000,
-                upstreamDurationSeconds: (Date.now() - startedAt) / 1000,
-                requestParams:
-                    trace.requestParams ??
-                    buildAiErrorRequestParams(error) ??
-                    fallbackImageLogParams(text, config, refs.length),
-                responseResult: buildAiErrorResponseResult(error) ?? trace.responseResult,
-                errorMessage: message2,
-            });
+            // 只是查不到任务状态时，服务端任务可能还在跑：保留 jobId 标成 waiting，
+            // 让「回来自动续上」的恢复逻辑接着查，不要判成生成失败。
+            const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+            if (isGenerationUnfinishedError(error) && current?.jobId) {
+                patchItem(logId, itemId, { status: "waiting", error: undefined, notice: QUERY_PAUSE_NOTICE });
+            } else {
+                patchItem(logId, itemId, { status: "failed", error: message2, notice: undefined });
+            }
+            persistLog(logId);
             return false;
         } finally {
             globalSignal.removeEventListener("abort", onGlobalAbort);
+            itemCanceledRef.current.delete(key);
             releaseItemController(key);
         }
     };
 
-    /** 刷新单个图片结果：用记录里的上游任务再查一次。 */
+    /** 刷新单个图片结果：按记录里的 jobId 重新读取后端任务状态。 */
     const refreshImageItem = async (logId: string, itemId: string) => {
         const log = logsRef.current.find((entry) => entry.id === logId);
         const item = log?.items.find((entry) => entry.id === itemId);
-        if (!log || !item?.task || !canPollImageItem(item)) return;
+        if (!log || !item?.jobId || !canPollImageItem(item)) return;
         const key = `${logId}:${itemId}`;
         if (itemAbortsRef.current.has(key)) return;
         const controller = itemController(key);
-        patchItem(logId, itemId, { status: "waiting" });
+        patchItem(logId, itemId, { status: "waiting", notice: undefined });
         try {
-            const config: AiConfig = { ...effectiveConfig, ...log.config, model: item.task.model, imageModel: item.task.model, count: "1" };
-            const chargeRequestId = item.task.chargeRequestId || "";
-            const state = await pollUntilSettled(config, item.task, controller.signal, (progress) => patchItem(logId, itemId, { progress }), true);
-            if (state.status === "completed") {
-                const raw = state.images[0];
+            // 直接复用带重试的轮询：恢复入口先自己读一次的话，这一次 GET
+            // 恰好网络抖动就会进 catch 把记录持久化成 failed，而此时后台任务
+            // 可能仍在正常生成并扣费，canPollImageItem 之后又拒绝恢复。
+            const job = await waitGenerationJob(item.jobId, {
+                signal: controller.signal,
+                onProgress: (next) => {
+                    if (next.progress === item.progress) return;
+                    patchItem(logId, itemId, { progress: next.progress });
+                },
+            });
+            if (job.status === "succeeded") {
+                const raw = generationJobItems(job)[0];
                 if (!raw) throw new Error("任务已完成，但没有返回图片");
-                patchItem(logId, itemId, { status: "rendering", progress: 100 });
+                const receivedAt = Date.now();
+                const durationMs = Math.max(0, receivedAt - (item.taskCreatedAt || log.createdAt));
+                patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: receivedAt, waitingDurationMs: durationMs });
+                patchItem(logId, itemId, { status: "success", image: generatedImageFromJobItem(raw, durationMs), waitingDurationMs: durationMs, renderDurationMs: 0, error: undefined, notice: undefined });
                 persistLog(logId);
-                const usable = await importInBackground({
-                    logId,
-                    itemId,
-                    raw,
-                    text: log.prompt,
-                    startedAt: item.taskCreatedAt || log.createdAt,
-                    config,
-                    referenceCount: (log.references || []).length,
-                    trace: {
-                        requestParams: item.task?.requestParams,
-                        responseResult:
-                            item.task?.createResponse === undefined ? state.responseResult : { createResponse: item.task.createResponse, finalResponse: state.responseResult },
-                    },
-                });
-                void settleGenerationCharge(chargeRequestId, usable ? "success" : "failed", usable ? undefined : "图片源数据不可用");
-                if (!usable) throw new Error("图片生成结果无法获取");
-            } else if (state.status === "failed") {
-                patchItem(logId, itemId, { status: "failed", error: state.error });
+            } else {
+                patchItem(logId, itemId, { status: "failed", error: generationJobFailure(job), notice: undefined });
                 persistLog(logId);
             }
         } catch (error) {
-            if (!controller.signal.aborted) patchItem(logId, itemId, { status: "failed", error: error instanceof Error ? error.message : "刷新失败" });
+            if (controller.signal.aborted) {
+                if (explicitStopRef.current || itemCanceledRef.current.has(key)) {
+                    patchItem(logId, itemId, { status: "failed", error: "已取消生成", notice: undefined });
+                    persistLog(logId);
+                }
+                return;
+            }
+            // 查询不通不等于任务失败：保留 jobId 标成 waiting，
+            // 让下次进入页面时还能重新接管（后台可能已经成功）。
+            if (isGenerationUnfinishedError(error) && item.jobId) {
+                patchItem(logId, itemId, { status: "waiting", error: undefined, notice: QUERY_PAUSE_NOTICE });
+            } else {
+                patchItem(logId, itemId, { status: "failed", error: error instanceof Error ? error.message : "刷新失败", notice: undefined });
+            }
+            persistLog(logId);
         } finally {
+            itemCanceledRef.current.delete(key);
             releaseItemController(key);
         }
     };
 
-    /** 取消单条图片生成（主动取消不退款）。 */
+    /** 取消单条图片生成：同时取消服务端任务（服务端按取消/失败退点）。 */
     const cancelImageItem = (logId: string, itemId: string) => {
         const key = `${logId}:${itemId}`;
-        const signal = itemAbortsRef.current.get(key)?.signal;
-        if (signal) consumePendingGenerationCharges("用户取消生成", signal);
-        cancelItems([key]);
+        const item = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+        itemCanceledRef.current.add(key);
+        if (item?.jobId) void cancelGenerationJob(item.jobId).catch(() => undefined);
+        if (itemAbortsRef.current.has(key)) {
+            cancelItems([key]);
+            return;
+        }
+        // 没有在途等待（例如刚打开记录还没开始刷新）时直接落失败，避免继续显示生成中。
+        patchItem(logId, itemId, { status: "failed", error: "已取消生成", notice: undefined });
+        persistLog(logId);
     };
 
-    // 刷新/重进页面时，把记录里没跑完的图片任务续上轮询（否则记录会一直停在「生成中」）。
+    // 刷新/重进页面时，把记录里没跑完的图片任务续上（否则记录会一直停在「生成中」）。
     const resumedImageItemsRef = useRef(new Set<string>());
     useEffect(() => {
         const log = logsRef.current.find((entry) => entry.id === activeLogId);
         if (!log || !configLoaded) return;
         for (const item of log.items) {
-            if (!item.task || !canPollImageItem(item)) continue;
+            if (!item.jobId || !canPollImageItem(item)) continue;
             const key = `${log.id}:${item.id}`;
             if (resumedImageItemsRef.current.has(key) || itemAbortsRef.current.has(key)) continue;
             resumedImageItemsRef.current.add(key);
@@ -1114,9 +1018,11 @@ export default function QuickCreatePage() {
         }
         lastSlotNonRetryableRef.current = false;
         for (const attemptModel of attempts) {
+            lastSlotSubmittedRef.current = false;
             const ok = await runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model: attemptModel, count: "1", userModelId: retryUserModelId }, log.references || [], new AbortController().signal);
             if (ok) return;
-            if (lastSlotNonRetryableRef.current) break;
+            // 任务已提交（失败会退回点数）或错误与渠道无关时，换候选只会让用户白等一轮，直接停。
+            if (lastSlotSubmittedRef.current || lastSlotNonRetryableRef.current) break;
         }
         const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
         if (!unmountingRef.current) message.error(lastReason ? `失败：${lastReason}` : "生成失败，请稍后重试");
@@ -1214,16 +1120,18 @@ export default function QuickCreatePage() {
                 if (controller.signal.aborted) break;
                 if (attemptIndex > 0) {
                     // 换下一个渠道前，把上一轮失败状态清掉重来。
-                    for (const item of newItems) patchItem(log.id, item.id, { status: "creating", error: undefined, task: undefined, progress: 0 });
+                    for (const item of newItems) patchItem(log.id, item.id, { status: "creating", error: undefined, task: undefined, jobId: undefined, progress: 0 });
                 }
                 lastSlotErrorRef.current = "";
+                lastSlotSubmittedRef.current = false;
                 const results = await Promise.all(newItems.map((item) => runSlot(log.id, item.id, text, { ...snapshotConfig, model: attemptModel }, references, controller.signal)));
                 if (results.some(Boolean)) {
                     succeeded = true;
                     break;
                 }
-                // 本地转存失败、点数不足、内容拒绝等换渠道也没用，直接停，避免静默重试。
-                if (lastSlotErrorRef.current.includes("转存") || lastSlotNonRetryableRef.current) break;
+                // 任务已提交（点数已在服务端扣掉，失败会退回）：失败就是真失败，换候选只会让用户白等一轮。
+                // 本地转存失败、点数不足、内容拒绝等换渠道也没用，同样直接停，避免静默重试。
+                if (lastSlotSubmittedRef.current || lastSlotErrorRef.current.includes("转存") || lastSlotNonRetryableRef.current) break;
             }
             if (!succeeded && !controller.signal.aborted && !unmountingRef.current) {
                 const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
@@ -1351,14 +1259,17 @@ export default function QuickCreatePage() {
             let succeeded = false;
             for (const attemptModel of attemptModels) {
                 if (controller.signal.aborted) break;
-                if (attemptModel !== attemptModels[0]) patchItem(logId, itemId, { status: "creating", error: undefined, task: undefined, progress: 0 });
+                if (attemptModel !== attemptModels[0]) patchItem(logId, itemId, { status: "creating", error: undefined, task: undefined, jobId: undefined, progress: 0 });
                 // 预留 prompt 方便记录展示。
                 patchItem(logId, itemId, { requestMeta });
+                lastSlotSubmittedRef.current = false;
                 const ok = await runSlot(logId, itemId, text, { ...effectiveConfig, model: attemptModel, imageModel: attemptModel, count: "1", userModelId: imageUserModelId }, refs, controller.signal, mask);
                 if (ok) {
                     succeeded = true;
                     break;
                 }
+                // 任务已提交（失败会退回点数）或错误与渠道无关时，换候选只会让用户白等一轮，直接停。
+                if (lastSlotSubmittedRef.current || lastSlotNonRetryableRef.current) break;
             }
             if (!succeeded && !controller.signal.aborted) message.error("局部修改失败，可以到记录里重试");
         } catch (error) {
@@ -1371,7 +1282,7 @@ export default function QuickCreatePage() {
         }
     };
 
-    /** 视频模式：单条任务，create → poll → 转存 → 结算点数。 */
+    /** 视频模式：提交后端任务 → 等待结果；扣点、轮询、转存与结算都由服务端完成。 */
     const generateVideo = async (text: string, retryId?: string) => {
         const videoModel = effectiveConfig.videoModel || effectiveConfig.model;
         const videoGate = userModelGate("video", videoModel);
@@ -1390,94 +1301,66 @@ export default function QuickCreatePage() {
         const videoSnapshot = { ...effectiveConfig, vquality: videoQualityValue, userModelId: videoUserModelId, supportsWorkflowId: effectiveConfig.supportsWorkflowId || videoProtocol.supportsWorkflowId };
         ensureMediaLog(text, effectiveConfig.videoModel || effectiveConfig.model);
         const videoId = retryId || nanoid();
-        itemAbortsRef.current.set(`media:${videoId}`, controller);
+        const key = `media:${videoId}`;
+        itemAbortsRef.current.set(key, controller);
         activeMediaPolls.add(`video:${videoId}`);
         const patchVideo = (patch: Partial<QuickVideoResult>) => patchVideoById(videoId, patch);
-        if (retryId) patchVideo({ status: "pending", error: undefined, url: undefined, task: undefined, progress: 0 });
+        if (retryId) patchVideo({ status: "pending", error: undefined, url: undefined, task: undefined, jobId: undefined, storageKey: undefined, progress: 0 });
         else setMediaItems("videos", [...videosRef.current, { id: videoId, status: "pending", taskCreatedAt: Date.now(), meta: { model: videoModel, userModelId: videoUserModelId, resolution: videoQualityValue, seconds: effectiveConfig.videoSeconds, size: effectiveConfig.size } }]);
         setRunning(true);
         const startedAt = Date.now();
-        let task: Awaited<ReturnType<typeof createVideoGenerationTask>> | null = null;
+        // 已经提交的任务失败时不再换渠道重试，避免重复建任务、重复扣点。
+        let submittedJobId: string | undefined;
+        let lastVideoError = "";
         try {
-            // 用户模型：创建任务阶段按候选顺序重试；一旦建成功就沿用该渠道跑完。
             const videoCandidates = isUserModelValue(videoModel) ? await resolveUserModelCandidates(videoUserModelId) : [];
             const videoModels = videoCandidates.length ? videoCandidates.map((item) => item.modelId) : [videoModel];
-            let taskConfig = buildVideoConfig({ ...videoSnapshot, model: videoModels[0] }, videoModels[0]);
-            let lastVideoError = "";
             for (const [attemptIndex, attemptModel] of videoModels.entries()) {
+                if (controller.signal.aborted) break;
+                submittedJobId = undefined;
                 try {
-                    taskConfig = buildVideoConfig({ ...videoSnapshot, model: attemptModel }, attemptModel);
-                    task = await createVideoGenerationTask(taskConfig, text, references, videoRefs, audioRefs);
+                    const attemptConfig = buildVideoConfig({ ...videoSnapshot, model: attemptModel }, attemptModel);
+                    const outcome = await requestVideoJob(attemptConfig, text, references, videoRefs, audioRefs, {
+                        signal: controller.signal,
+                        onProgress: (job) => {
+                            const current = videosRef.current.find((item) => item.id === videoId);
+                            if (current?.jobId === job.id && current.progress === job.progress) return;
+                            patchVideo({ progress: job.progress, jobId: job.id });
+                        },
+                        onSubmitted: (job) => {
+                            // 提交后立即落 jobId：刷新/切页回来按它继续等待同一个任务。
+                            submittedJobId = job.id;
+                            patchVideo({ status: "pending", jobId: job.id, taskCreatedAt: startedAt, progress: job.progress, error: undefined });
+                        },
+                    });
+                    const item = outcome.items[0];
+                    if (!item) throw new Error("视频任务已完成，但没有返回视频");
+                    const receivedAt = Date.now();
+                    patchVideo({ phase: "rendering", progress: 100, resultReceivedAt: receivedAt });
+                    patchVideo({ status: "success", url: generationJobItemUrl(item), storageKey: item.storageKey, progress: 100, error: undefined });
+                    lastVideoError = "";
                     break;
                 } catch (attemptError) {
-                    lastVideoError = attemptError instanceof Error ? attemptError.message : "视频任务创建失败";
+                    lastVideoError = attemptError instanceof Error ? attemptError.message : "视频生成失败";
+                    if (controller.signal.aborted) break;
                     // 点数不足/内容拒绝这类错误换渠道也没用，别静默继续试。
-                    if (attemptIndex === videoModels.length - 1 || isNonRetryableGenerationError(attemptError)) throw new Error(lastVideoError);
+                    if (submittedJobId || attemptIndex === videoModels.length - 1 || isNonRetryableGenerationError(attemptError)) throw new Error(lastVideoError);
                 }
             }
-            if (!task) throw new Error(lastVideoError || "视频任务创建失败");
-            patchVideo({ task, resolvedModel: task.model || taskConfig.model });
-            let state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
-            while (state.status === "pending") {
-                if (typeof state.progress === "number") patchVideo({ progress: state.progress });
-                await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task!)));
-                if (controller.signal.aborted) break;
-                state = await pollVideoGenerationTask(taskConfig, task, { signal: controller.signal, deferChargeSettlement: true });
-            }
-            if (controller.signal.aborted) {
-                await settleVideoTaskCredits(task, "failed", { errorMessage: "已取消生成", upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
-                patchVideo({ status: "failed", error: "已取消生成" });
-                return;
-            }
-            if (state.status === "failed") throw new Error(state.error);
-            if (state.status !== "completed") throw new Error("视频任务未完成");
-            const result: VideoGenerationResult = state.result;
-            const upstreamSeconds = (Date.now() - startedAt) / 1000;
-            // 上游已完成，从这里开始算本地转存/校验时间；先切到渲染态让 UI 看到本地处理计时。
-            const localStartedAt = Date.now();
-            patchVideo({ phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
-            let stored: Awaited<ReturnType<typeof storeGeneratedVideo>> | null = null;
-            let storageFailure = "";
-            try {
-                stored = await storeGeneratedVideo(result, text.slice(0, 80));
-            } catch (storageError) {
-                storageFailure = storageError instanceof Error ? storageError.message : "视频转存失败";
-            }
-            const localDurationMs = Math.max(0, Date.now() - localStartedAt);
-            const playbackUrl = stored ? storageFileUrl(stored.storageKey) : result.blob ? URL.createObjectURL(result.blob) : result.url || "";
-            if (!playbackUrl) {
-                const messageText = storageFailure || "视频接口没有返回可播放的视频";
-                void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
-                throw new Error(messageText);
-            }
-            if (!stored && !(await isMediaSourceUsable(result.blob ?? result.url, "video"))) {
-                void settleGenerationCharge(task.chargeRequestId || "", "failed", "视频源数据不可用");
-                throw new Error("视频源数据不可用");
-            }
-            if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
-            void settleGenerationCharge(task.chargeRequestId || "", "success");
-            await settleVideoTaskCredits(task, "success", {
-                result: stored
-                    ? { upstreamResponse: result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes, durationMs: localDurationMs } }
-                    : { upstreamResponse: result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` },
-                upstreamDurationSeconds: upstreamSeconds,
-                localProcessingDurationSeconds: localDurationMs / 1000,
-            });
-            patchVideo({ status: "success", url: playbackUrl, storageKey: stored?.storageKey });
+            if (lastVideoError || controller.signal.aborted) throw new Error(lastVideoError || "生成已取消");
         } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "视频生成失败";
-            if (task && !controller.signal.aborted) void settleGenerationCharge(task.chargeRequestId || "", "failed", errorMessage);
-            if (task) await settleVideoTaskCredits(task, "failed", { errorMessage, upstreamDurationSeconds: (Date.now() - startedAt) / 1000 });
-            patchVideo({ status: "failed", error: errorMessage });
+            patchVideo({ status: "failed", error: controller.signal.aborted ? "已取消生成" : error instanceof Error ? error.message : "视频生成失败" });
         } finally {
             activeMediaPolls.delete(`video:${videoId}`);
-            itemAbortsRef.current.delete(`media:${videoId}`);
+            itemAbortsRef.current.delete(key);
             setRunning(false);
             abortRef.current = null;
+            // 主动取消时把服务端任务也取消（服务端按取消/失败退点）。
+            if (controller.signal.aborted && submittedJobId) void cancelGenerationJob(submittedJobId).catch(() => undefined);
         }
     };
 
-    /** PPT/PSD 模式：提交任务 → 轮询 → 拿到文件地址，下载交给服务端代理。 */
+    /** PPT/PSD 模式：提交后端文件任务 → 等待终态；主文件与素材包仍由页面转存到本站。 */
     const generateFile = async (text: string, retryId?: string) => {
         const fileModel = effectiveConfig.fileModel || effectiveConfig.model;
         const fileGate = userModelGate("file", fileModel);
@@ -1498,67 +1381,86 @@ export default function QuickCreatePage() {
         const controller = new AbortController();
         abortRef.current = controller;
         const fileImages = await buildEditableFileImages(references, effectiveConfig.referenceImageRequestFormat);
-        let usedFileModel = effectiveConfig.fileModel || effectiveConfig.model;
         const fileUserModelId = isUserModelValue(fileModel) ? userModelIdOf(fileModel) : "";
         const fileId = retryId || nanoid();
-        itemAbortsRef.current.set(`media:${fileId}`, controller);
+        const key = `media:${fileId}`;
+        itemAbortsRef.current.set(key, controller);
         activeMediaPolls.add(`file:${fileId}`);
         const patchFile = (patch: Partial<QuickFileResult>) => patchFileById(fileId, patch);
-        if (retryId) patchFile({ status: "pending", error: undefined, url: undefined, task: undefined, zipUrl: undefined });
+        if (retryId) patchFile({ status: "pending", error: undefined, url: undefined, task: undefined, jobId: undefined, zipUrl: undefined, storageKey: undefined, zipStorageKey: undefined });
         else setMediaItems("files", [...filesRef.current, { id: fileId, status: "pending", taskCreatedAt: Date.now(), meta: { model: fileModel, userModelId: fileUserModelId, kind: fileKind } }]);
         setRunning(true);
+        const startedAt = Date.now();
+        // 已经提交的任务失败时不再换渠道重试，避免重复建任务、重复扣点。
+        let submittedJobId: string | undefined;
+        let lastFileError = "";
         try {
             const fileCandidates = isUserModelValue(fileModel) ? await resolveUserModelCandidates(fileUserModelId) : [];
             const fileModels = fileCandidates.length ? fileCandidates.map((item) => item.modelId) : [fileModel];
-            let task: Awaited<ReturnType<typeof createEditableFileTask>> | null = null;
-            let lastFileError = "";
             for (const [attemptIndex, attemptModel] of fileModels.entries()) {
+                if (controller.signal.aborted) break;
+                submittedJobId = undefined;
                 try {
-                    usedFileModel = attemptModel;
-                    task = await createEditableFileTask({ ...effectiveConfig, model: attemptModel, userModelId: fileUserModelId }, attemptModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: fileImages });
+                    const outcome = await requestFileJob({ ...effectiveConfig, model: attemptModel, userModelId: fileUserModelId }, attemptModel, { kind: fileKind, prompt: text, clientTaskId: nanoid(), images: fileImages }, {
+                        signal: controller.signal,
+                        onProgress: (job) => {
+                            const current = filesRef.current.find((item) => item.id === fileId);
+                            if (current?.jobId === job.id && current.progress === job.progress) return;
+                            patchFile({ progress: job.progress, jobId: job.id });
+                        },
+                        onSubmitted: (job) => {
+                            // 提交后立即落 jobId：刷新/切页回来按它继续等待同一个任务。
+                            submittedJobId = job.id;
+                            patchFile({ status: "pending", jobId: job.id, taskCreatedAt: startedAt, progress: job.progress, error: undefined });
+                        },
+                    });
+                    const { taskId, primaryURL, zipURL } = editableFileJobResult(outcome.result);
+                    const extension = fileKind === "psd" ? "psd" : fileKind === "svg" ? "svg" : "pptx";
+                    const fileName = `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}`;
+                    patchFile({ phase: "rendering", progress: 100, resultReceivedAt: Date.now() });
+                    // 服务端已经把主文件与压缩包转存到本站存储，直接用它的地址，
+                    // 不再让前端按上游一次性链接二次转存（那会存成两份）。
+                    const storedItems = generationJobItems(outcome.job);
+                    const primaryItem = storedItems.find((item) => item.role !== "zip") || storedItems[0];
+                    const zipItem = storedItems.find((item) => item.role === "zip");
+                    const primaryUrl = primaryItem ? generationJobItemUrl(primaryItem) : primaryURL;
+                    const zipUrl = zipItem ? generationJobItemUrl(zipItem) : zipURL;
+                    patchFile({ status: "success", url: primaryUrl, zipUrl, name: fileName, storageKey: primaryItem?.storageKey, zipStorageKey: zipItem?.storageKey, error: undefined });
+                    lastFileError = "";
+                    if (!primaryItem) {
+                        // 服务端没给出站内地址时兜底：仍按上游链接转存一次。
+                        void (async () => {
+                            try {
+                                const stored = await importEditableFileUrls(taskId || outcome.job.id, fileKind, primaryURL, zipURL);
+                                if (stored.primary?.storageKey) patchFile({ url: storageFileUrl(stored.primary.storageKey), storageKey: stored.primary.storageKey });
+                                if (stored.zip?.storageKey) patchFile({ zipUrl: storageFileUrl(stored.zip.storageKey), zipStorageKey: stored.zip.storageKey });
+                            } catch (error) {
+                                // 转存失败不影响出文件，站内地址缺失时下载仍走上游链接。
+                                console.warn("[file-import]", error);
+                            }
+                        })();
+                    }
                     break;
                 } catch (attemptError) {
-                    lastFileError = attemptError instanceof Error ? attemptError.message : "文件任务创建失败";
-                    if (attemptIndex === fileModels.length - 1 || isNonRetryableGenerationError(attemptError)) throw new Error(lastFileError);
+                    lastFileError = attemptError instanceof Error ? attemptError.message : "文件生成失败";
+                    if (controller.signal.aborted) break;
+                    if (submittedJobId || attemptIndex === fileModels.length - 1 || isNonRetryableGenerationError(attemptError)) throw new Error(lastFileError);
                 }
             }
-            if (!task) throw new Error(lastFileError || "文件任务创建失败");
-            patchFile({ task, resolvedModel: usedFileModel });
-            let current = task;
-            while (current.status === "queued" || current.status === "running") {
-                await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
-                patchFile({ task: current, progress: current.elapsed_seconds });
-                current = await pollEditableFileTask({ ...effectiveConfig, userModelId: fileUserModelId }, fileModel, current);
-            }
-            if (current.status === "error") throw new Error(current.error?.message || "文件生成失败");
-            const url = current.result?.primary_url;
-            if (!url) throw new Error("接口没有返回文件地址");
-            const extension = fileKind === "psd" ? "psd" : fileKind === "svg" ? "svg" : "pptx";
-            const fileName = `${(text.slice(0, 20) || "未命名").replace(/\s+/g, "-")}.${extension}`;
-            const zipUrl = current.result?.zip_url;
-            patchFile({ phase: "rendering", progress: 100, resultReceivedAt: Date.now() });
-            patchFile({ status: "success", url, zipUrl, name: fileName });
-            // 上游链接是一次性的：后台转存到站内存储，失败只记 storageError，不影响出文件。
-            void (async () => {
-                try {
-                    const stored = await importEditableFileUrls(current.id, fileKind, url, zipUrl);
-                    if (stored.primary?.storageKey) patchFile({ url: storageFileUrl(stored.primary.storageKey), storageKey: stored.primary.storageKey });
-                    if (stored.zip?.storageKey) patchFile({ zipUrl: storageFileUrl(stored.zip.storageKey), zipStorageKey: stored.zip.storageKey });
-                } catch (error) {
-                    // 转存失败不影响出文件，站内地址缺失时下载仍走上游链接。
-                    console.warn("[file-import]", error);
-                }
-            })();
+            if (lastFileError || controller.signal.aborted) throw new Error(lastFileError || "生成已取消");
         } catch (error) {
-            patchFile({ status: "failed", error: error instanceof Error ? error.message : "文件生成失败" });
+            patchFile({ status: "failed", error: controller.signal.aborted ? "已取消生成" : error instanceof Error ? error.message : "文件生成失败" });
         } finally {
             activeMediaPolls.delete(`file:${fileId}`);
-            itemAbortsRef.current.delete(`media:${fileId}`);
+            itemAbortsRef.current.delete(key);
             setRunning(false);
+            abortRef.current = null;
+            // 主动取消时把服务端任务也取消（服务端按取消/失败退点）。
+            if (controller.signal.aborted && submittedJobId) void cancelGenerationJob(submittedJobId).catch(() => undefined);
         }
     };
 
-    /** 音频模式：一次请求直接返回音频文件，按候选渠道重试，失败才报错。 */
+    /** 音频模式：提交后端音频任务 → 等待结果；扣点、转存与结算都由服务端完成。 */
     const generateAudio = async (text: string, retryId?: string) => {
         const audioModel = effectiveConfig.audioModel;
         const audioGate = userModelGate("audio", audioModel || "");
@@ -1575,10 +1477,12 @@ export default function QuickCreatePage() {
         abortRef.current = controller;
         ensureMediaLog(text, audioModel);
         const audioId = retryId || nanoid();
+        const key = `media:${audioId}`;
         const audioUserModelId = isUserModelValue(audioModel) ? userModelIdOf(audioModel) : "";
-        itemAbortsRef.current.set(`media:${audioId}`, controller);
+        itemAbortsRef.current.set(key, controller);
+        activeMediaPolls.add(`audio:${audioId}`);
         const patchAudio = (patch: Partial<LogMediaResult>) => patchAudioById(audioId, patch);
-        if (retryId) patchAudio({ status: "pending", error: undefined, url: undefined });
+        if (retryId) patchAudio({ status: "pending", error: undefined, url: undefined, jobId: undefined, storageKey: undefined });
         const format = effectiveConfig.audioFormat || "mp3";
         if (!retryId) {
             // 追加到已加载的媒体列表，并直接写回会话记录（后台跑完也能落库）。
@@ -1593,33 +1497,39 @@ export default function QuickCreatePage() {
             ]);
         }
         setRunning(true);
+        const startedAt = Date.now();
+        // 已经提交的任务失败时不再换渠道重试，避免重复建任务、重复扣点。
+        let submittedJobId: string | undefined;
+        let lastError = "";
         try {
             const resolved = isUserModelValue(audioModel) ? (await resolveUserModelCandidates(audioUserModelId)).map((item) => item.modelId) : [];
             const attempts = resolved.length ? resolved : [audioModel];
-            let lastError = "";
-            for (const attemptModel of attempts) {
+            for (const [attemptIndex, attemptModel] of attempts.entries()) {
                 if (controller.signal.aborted) break;
+                submittedJobId = undefined;
                 try {
-                    const outcome = await requestAudioGenerationWithCharge({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel, userModelId: audioUserModelId }, text, { signal: controller.signal });
-                    let stored;
-                    try {
-                        stored = await storeGeneratedAudio(outcome.result, format, text.slice(0, 80));
-                    } catch (storageError) {
-                            // 加速失败兜底源数据，生成结果仍可用，照常扣费。
-                            const localUrl = typeof outcome.result === "string" ? outcome.result : URL.createObjectURL(outcome.result);
-                            void settleGenerationCharge(outcome.chargeRequestId, "success");
-                            patchAudio({ status: "success", url: localUrl, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
-                            message.warning("音频转存失败，已使用源地址，访问可能较慢");
-                            lastError = "";
-                            break;
-                        }
-                    void settleGenerationCharge(outcome.chargeRequestId, "success");
-                    patchAudio({ status: "success", url: storageFileUrl(stored.storageKey), storageKey: stored.storageKey, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}` });
+                    const outcome = await requestAudioJob({ ...effectiveConfig, model: attemptModel, audioModel: attemptModel, userModelId: audioUserModelId }, text, {
+                        signal: controller.signal,
+                        onProgress: (job) => {
+                            const current = audiosRef.current.find((item) => item.id === audioId);
+                            if (current?.jobId === job.id && current.progress === job.progress) return;
+                            patchAudio({ progress: job.progress, jobId: job.id });
+                        },
+                        onSubmitted: (job) => {
+                            // 提交后立即落 jobId：刷新/切页回来按它继续等待同一个任务。
+                            submittedJobId = job.id;
+                            patchAudio({ status: "pending", jobId: job.id, taskCreatedAt: startedAt, progress: job.progress, error: undefined });
+                        },
+                    });
+                    const item = outcome.items[0];
+                    if (!item) throw new Error("音频任务已完成，但没有返回音频");
+                    patchAudio({ status: "success", url: generationJobItemUrl(item), storageKey: item.storageKey, name: `${(text.slice(0, 20) || "音频").replace(/\s+/g, "-")}.${format}`, progress: 100, resultReceivedAt: Date.now(), error: undefined });
                     lastError = "";
                     break;
-                } catch (error) {
+                } catch (attemptError) {
                     if (controller.signal.aborted) break;
-                    lastError = error instanceof Error ? error.message : "音频生成失败";
+                    lastError = attemptError instanceof Error ? attemptError.message : "音频生成失败";
+                    if (submittedJobId || attemptIndex === attempts.length - 1 || isNonRetryableGenerationError(attemptError)) break;
                 }
             }
             if (controller.signal.aborted) {
@@ -1631,67 +1541,43 @@ export default function QuickCreatePage() {
         } catch (error) {
             patchAudio({ status: "failed", error: error instanceof Error ? error.message : "音频生成失败" });
         } finally {
-            itemAbortsRef.current.delete(`media:${audioId}`);
+            activeMediaPolls.delete(`audio:${audioId}`);
+            itemAbortsRef.current.delete(key);
             setRunning(false);
             abortRef.current = null;
+            // 主动取消时把服务端任务也取消（服务端按取消/失败退点）。
+            if (controller.signal.aborted && submittedJobId) void cancelGenerationJob(submittedJobId).catch(() => undefined);
         }
     };
 
-    // 记录里没跑完的视频 / 文件任务：进页面时续上轮询，否则刷新后记录会永久停在「生成中」。
+    // 记录里没跑完的视频 / 文件 / 音频任务：进页面时按 jobId 续上等待，否则刷新后记录会永久停在「生成中」。
     const resumedMediaRef = useRef(new Set<string>());
 
     const resumeVideoTask = async (video: QuickVideoResult) => {
         const key = `video:${video.id}`;
-        const task = video.task as Awaited<ReturnType<typeof createVideoGenerationTask>> | undefined;
-        const resolvedModel = video.resolvedModel;
-        if (!task || !resolvedModel || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
+        if (!video.jobId || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
         resumedMediaRef.current.add(key);
         activeMediaPolls.add(key);
-        const resumeUserModelId = video.meta?.userModelId || (isUserModelValue(video.meta?.model) ? userModelIdOf(video.meta!.model!) : "");
-        const config = buildVideoConfig({ ...effectiveConfig, model: resolvedModel, userModelId: resumeUserModelId, vquality: video.meta?.resolution || videoQualityValue }, resolvedModel);
         try {
-            let state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
-            while (state.status === "pending") {
-                if (typeof state.progress === "number") patchVideoById(video.id, { progress: state.progress });
-                await new Promise((resolve) => setTimeout(resolve, videoTaskPollInterval(task)));
-                state = await pollVideoGenerationTask(config, task, { deferChargeSettlement: true });
-            }
-            if (state.status !== "completed") throw new Error(state.error || "视频任务未完成");
-            const localStartedAt = Date.now();
-            patchVideoById(video.id, { phase: "rendering", progress: 100, resultReceivedAt: localStartedAt });
-            let stored: Awaited<ReturnType<typeof storeGeneratedVideo>> | null = null;
-            let storageFailure = "";
-            try {
-                stored = await storeGeneratedVideo(state.result, video.meta?.model || "");
-            } catch (storageError) {
-                storageFailure = storageError instanceof Error ? storageError.message : "视频转存失败";
-            }
-            const localDurationMs = Math.max(0, Date.now() - localStartedAt);
-            const playbackUrl = stored ? storageFileUrl(stored.storageKey) : state.result.blob ? URL.createObjectURL(state.result.blob) : state.result.url || "";
-            if (!playbackUrl) {
-                const messageText = storageFailure || "视频接口没有返回可播放的视频";
-                void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
-                throw new Error(messageText);
-            }
-            if (!stored && !(await isMediaSourceUsable(state.result.blob ?? state.result.url, "video"))) {
-                void settleGenerationCharge(task.chargeRequestId || "", "failed", "视频源数据不可用");
-                throw new Error("视频源数据不可用");
-            }
-            if (storageFailure) message.warning("视频转存失败，已使用源地址，访问可能较慢");
-            void settleGenerationCharge(task.chargeRequestId || "", "success");
-            await settleVideoTaskCredits(task, "success", {
-                result: stored
-                    ? { upstreamResponse: state.result.responseResult ?? null, localResult: { storageKey: stored.storageKey, mimeType: stored.mimeType, width: stored.width, height: stored.height, bytes: stored.bytes, durationMs: localDurationMs } }
-                    : { upstreamResponse: state.result.responseResult ?? null, localError: `视频转存失败：${storageFailure}` },
-                upstreamDurationSeconds: Math.max(0, localStartedAt - task.createdAt) / 1000,
-                localProcessingDurationSeconds: localDurationMs / 1000,
+            const job = await waitGenerationJob(video.jobId, {
+                onProgress: (next) => {
+                    const current = videosRef.current.find((item) => item.id === video.id);
+                    if (current?.progress === next.progress) return;
+                    patchVideoById(video.id, { progress: next.progress, jobId: next.id });
+                },
             });
-            patchVideoById(video.id, { status: "success", url: playbackUrl, storageKey: stored?.storageKey, error: undefined });
+            if (job.status !== "succeeded") throw new Error(generationJobFailure(job));
+            const item = generationJobItems(job)[0];
+            if (!item) throw new Error("视频任务已完成，但没有返回视频");
+            patchVideoById(video.id, { status: "success", url: generationJobItemUrl(item), storageKey: item.storageKey, progress: 100, resultReceivedAt: Date.now(), error: undefined });
         } catch (error) {
-            const messageText = error instanceof Error ? error.message : "视频任务恢复失败";
-            void settleGenerationCharge(task.chargeRequestId || "", "failed", messageText);
-            await settleVideoTaskCredits(task, "failed", { errorMessage: messageText, upstreamDurationSeconds: Math.max(0, Date.now() - task.createdAt) / 1000 });
-            patchVideoById(video.id, { status: "failed", error: messageText });
+            // 等待到期/查询不通不等于任务失败：服务端可能仍在执行，
+            // 保留 jobId 与 pending 状态，下次进入页面还能重新接管。
+            if (isGenerationUnfinishedError(error) && video.jobId) {
+                patchVideoById(video.id, { status: "pending", error: undefined });
+            } else {
+                patchVideoById(video.id, { status: "failed", error: explicitStopRef.current ? "已取消生成" : error instanceof Error ? error.message : "视频任务恢复失败" });
+            }
         } finally {
             activeMediaPolls.delete(key);
         }
@@ -1699,31 +1585,74 @@ export default function QuickCreatePage() {
 
     const resumeFileTask = async (file: QuickFileResult) => {
         const key = `file:${file.id}`;
-        const task = file.task as Awaited<ReturnType<typeof createEditableFileTask>> | undefined;
-        const resolvedModel = file.resolvedModel;
-        if (!task || !resolvedModel || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
+        if (!file.jobId || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
         resumedMediaRef.current.add(key);
         activeMediaPolls.add(key);
         try {
-            const resumeUserModelId = file.meta?.userModelId || (isUserModelValue(file.meta?.model) ? userModelIdOf(file.meta!.model!) : "");
-            let current = await pollEditableFileTask({ ...effectiveConfig, userModelId: resumeUserModelId }, resolvedModel, task);
-            while (current.status === "queued" || current.status === "running") {
-                await new Promise((resolve) => setTimeout(resolve, FILE_TASK_POLL_INTERVAL_MS));
-                patchFileById(file.id, { task: current, progress: current.elapsed_seconds });
-                current = await pollEditableFileTask({ ...effectiveConfig, userModelId: resumeUserModelId }, resolvedModel, current);
-            }
-            if (current.status === "error") throw new Error(current.error?.message || "文件生成失败");
-            const url = current.result?.primary_url;
-            if (!url) throw new Error("接口没有返回文件地址");
-            const extension = task.kind === "psd" ? "psd" : task.kind === "svg" ? "svg" : "pptx";
-            const zipUrl = current.result?.zip_url;
+            const job = await waitGenerationJob(file.jobId, {
+                onProgress: (next) => {
+                    const current = filesRef.current.find((item) => item.id === file.id);
+                    if (current?.progress === next.progress) return;
+                    patchFileById(file.id, { progress: next.progress, jobId: next.id });
+                },
+            });
+            if (job.status !== "succeeded") throw new Error(generationJobFailure(job));
+            const { taskId, primaryURL, zipURL } = editableFileJobResult(job.result);
+            const kind = (file.meta?.kind as EditableFileKind) || "ppt";
+            const extension = kind === "psd" ? "psd" : kind === "svg" ? "svg" : "pptx";
             patchFileById(file.id, { phase: "rendering", progress: 100, resultReceivedAt: Date.now() });
-            patchFileById(file.id, { status: "success", url, zipUrl, name: file.name || `文件.${extension}`, error: undefined });
-            const stored = await importEditableFileUrls(current.id, task.kind, url, zipUrl).catch(() => null);
-            if (stored?.primary?.storageKey) patchFileById(file.id, { storageKey: stored.primary.storageKey, url: storageFileUrl(stored.primary.storageKey) });
-            if (stored?.zip?.storageKey) patchFileById(file.id, { zipStorageKey: stored.zip.storageKey, zipUrl: storageFileUrl(stored.zip.storageKey) });
+            // 与首次生成一致：优先用服务端已转存好的站内地址，没有才回退到上游链接转存。
+            const storedItems = generationJobItems(job);
+            const primaryItem = storedItems.find((item) => item.role !== "zip") || storedItems[0];
+            const zipItem = storedItems.find((item) => item.role === "zip");
+            patchFileById(file.id, {
+                status: "success",
+                url: primaryItem ? generationJobItemUrl(primaryItem) : primaryURL,
+                zipUrl: zipItem ? generationJobItemUrl(zipItem) : zipURL,
+                name: file.name || `文件.${extension}`,
+                storageKey: primaryItem?.storageKey,
+                zipStorageKey: zipItem?.storageKey,
+                error: undefined,
+            });
+            if (!primaryItem) {
+                const stored = await importEditableFileUrls(taskId || job.id, kind, primaryURL, zipURL).catch(() => null);
+                if (stored?.primary?.storageKey) patchFileById(file.id, { storageKey: stored.primary.storageKey, url: storageFileUrl(stored.primary.storageKey) });
+                if (stored?.zip?.storageKey) patchFileById(file.id, { zipStorageKey: stored.zip.storageKey, zipUrl: storageFileUrl(stored.zip.storageKey) });
+            }
         } catch (error) {
-            patchFileById(file.id, { status: "failed", error: error instanceof Error ? error.message : "文件任务恢复失败" });
+            if (isGenerationUnfinishedError(error) && file.jobId) {
+                patchFileById(file.id, { status: "pending", error: undefined });
+            } else {
+                patchFileById(file.id, { status: "failed", error: explicitStopRef.current ? "已取消生成" : error instanceof Error ? error.message : "文件任务恢复失败" });
+            }
+        } finally {
+            activeMediaPolls.delete(key);
+        }
+    };
+
+    const resumeAudioTask = async (audio: LogMediaResult) => {
+        const key = `audio:${audio.id}`;
+        if (!audio.jobId || resumedMediaRef.current.has(key) || activeMediaPolls.has(key)) return;
+        resumedMediaRef.current.add(key);
+        activeMediaPolls.add(key);
+        try {
+            const job = await waitGenerationJob(audio.jobId, {
+                onProgress: (next) => {
+                    const current = audiosRef.current.find((item) => item.id === audio.id);
+                    if (current?.progress === next.progress) return;
+                    patchAudioById(audio.id, { progress: next.progress, jobId: next.id });
+                },
+            });
+            if (job.status !== "succeeded") throw new Error(generationJobFailure(job));
+            const item = generationJobItems(job)[0];
+            if (!item) throw new Error("音频任务已完成，但没有返回音频");
+            patchAudioById(audio.id, { status: "success", url: generationJobItemUrl(item), storageKey: item.storageKey, name: audio.name || `音频.${audio.meta?.kind || "mp3"}`, progress: 100, resultReceivedAt: Date.now(), error: undefined });
+        } catch (error) {
+            if (isGenerationUnfinishedError(error) && audio.jobId) {
+                patchAudioById(audio.id, { status: "pending", error: undefined });
+            } else {
+                patchAudioById(audio.id, { status: "failed", error: explicitStopRef.current ? "已取消生成" : error instanceof Error ? error.message : "音频任务恢复失败" });
+            }
         } finally {
             activeMediaPolls.delete(key);
         }
@@ -1731,38 +1660,86 @@ export default function QuickCreatePage() {
 
     useEffect(() => {
         if (!activeLogId || !configLoaded) return;
-        videos.filter((video) => video.status === "pending" && video.task).forEach((video) => void resumeVideoTask(video));
-        files.filter((file) => file.status === "pending" && file.task).forEach((file) => void resumeFileTask(file));
+        videos.filter((video) => video.status === "pending" && video.jobId).forEach((video) => void resumeVideoTask(video));
+        files.filter((file) => file.status === "pending" && file.jobId).forEach((file) => void resumeFileTask(file));
+        audios.filter((audio) => audio.status === "pending" && audio.jobId).forEach((audio) => void resumeAudioTask(audio));
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeLogId, configLoaded, videos, files]);
+    }, [activeLogId, configLoaded, videos, files, audios]);
 
-    /** 取消单条视频/文件/音频任务（主动取消不退款）。 */
+    /** 取消单条视频/文件/音频任务：同时取消服务端任务（服务端按取消/失败退点）。 */
     const cancelMediaItem = (id: string) => {
         const key = `media:${id}`;
-        const signal = itemAbortsRef.current.get(key)?.signal;
-        if (signal) consumePendingGenerationCharges("用户取消生成", signal);
-        cancelItems([key]);
+        itemCanceledRef.current.add(key);
+        const video = videosRef.current.find((item) => item.id === id);
+        const file = filesRef.current.find((item) => item.id === id);
+        const audio = audiosRef.current.find((item) => item.id === id);
+        const jobId = video?.jobId || file?.jobId || audio?.jobId;
+        if (jobId) void cancelGenerationJob(jobId).catch(() => undefined);
+        if (itemAbortsRef.current.has(key)) {
+            cancelItems([key]);
+            return;
+        }
+        // 恢复出来的等待没有本地 controller，直接落失败，避免继续显示生成中。
+        const patch = { status: "failed" as const, error: "已取消生成" };
+        if (video) patchVideoById(id, patch);
+        else if (file) patchFileById(id, patch);
+        else if (audio) patchAudioById(id, patch);
     };
 
-    /** 刷新单条视频/文件任务状态（续一次轮询）。 */
+    /** 刷新单条视频/文件/音频任务状态（按 jobId 再读一次）。 */
     const refreshMediaItem = (id: string) => {
         const video = videos.find((item) => item.id === id);
-        if (video?.task) {
+        if (video?.jobId) {
             resumedMediaRef.current.delete(`video:${id}`);
             void resumeVideoTask(video);
             return;
         }
         const file = files.find((item) => item.id === id);
-        if (file?.task) {
+        if (file?.jobId) {
             resumedMediaRef.current.delete(`file:${id}`);
             void resumeFileTask(file);
+            return;
+        }
+        const audio = audios.find((item) => item.id === id);
+        if (audio?.jobId) {
+            resumedMediaRef.current.delete(`audio:${id}`);
+            void resumeAudioTask(audio);
         }
     };
+
     const stop = () => {
         explicitStopRef.current = true;
-        // 主动停止不退款；只把当前会话在途的扣点标记为已消费。
-        const signals = [abortRef.current?.signal, ...Array.from(itemAbortsRef.current.values(), (controller) => controller.signal)].filter((signal): signal is AbortSignal => Boolean(signal));
-        consumePendingGenerationCharges("用户取消生成", signals);
+        // 取消服务端任务（服务端按取消/失败退点）；没有本地等待的直接落失败。
+        for (const log of logsRef.current) {
+            for (const item of log.items) {
+                if (!item.jobId || !canPollImageItem(item)) continue;
+                const key = `${log.id}:${item.id}`;
+                itemCanceledRef.current.add(key);
+                void cancelGenerationJob(item.jobId).catch(() => undefined);
+                if (!itemAbortsRef.current.has(key)) {
+                    patchItem(log.id, item.id, { status: "failed", error: "已取消生成", notice: undefined });
+                    persistLog(log.id);
+                }
+            }
+        }
+        for (const video of videosRef.current) {
+            if (video.status !== "pending" || !video.jobId) continue;
+            itemCanceledRef.current.add(`media:${video.id}`);
+            void cancelGenerationJob(video.jobId).catch(() => undefined);
+            if (!itemAbortsRef.current.has(`media:${video.id}`)) patchVideoById(video.id, { status: "failed", error: "已取消生成" });
+        }
+        for (const file of filesRef.current) {
+            if (file.status !== "pending" || !file.jobId) continue;
+            itemCanceledRef.current.add(`media:${file.id}`);
+            void cancelGenerationJob(file.jobId).catch(() => undefined);
+            if (!itemAbortsRef.current.has(`media:${file.id}`)) patchFileById(file.id, { status: "failed", error: "已取消生成" });
+        }
+        for (const audio of audiosRef.current) {
+            if (audio.status !== "pending" || !audio.jobId) continue;
+            itemCanceledRef.current.add(`media:${audio.id}`);
+            void cancelGenerationJob(audio.jobId).catch(() => undefined);
+            if (!itemAbortsRef.current.has(`media:${audio.id}`)) patchAudioById(audio.id, { status: "failed", error: "已取消生成" });
+        }
         abortRef.current?.abort();
         abortRef.current = null;
         itemAbortsRef.current.forEach((controller) => controller.abort());

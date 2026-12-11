@@ -3,6 +3,7 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,7 +24,7 @@ var editableFileMimes = map[string]string{
 //
 // 上游返回的通常是一次性链接，过期后用户就下载不到了，所以任务成功后要
 // 立刻抓回本地；同一任务的重复调用会复用已保存的文件，不会重复下载。
-func (s *FileGenerationLogService) StoreFileResources(userID, logID string) (map[string]any, error) {
+func (s *FileGenerationLogService) StoreFileResources(ctx context.Context, userID, logID string) (map[string]any, error) {
 	var output map[string]any
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var raw string
@@ -64,7 +65,7 @@ func (s *FileGenerationLogService) StoreFileResources(userID, logID string) (map
 					continue
 				}
 			}
-			if err := s.storeOneFile(tx, userID, logID, role, originURL, kind, files); err != nil {
+			if err := s.storeOneFile(ctx, tx, userID, logID, role, originURL, kind, files); err != nil {
 				label := "主文件："
 				if role == "zip" {
 					label = "素材 ZIP："
@@ -98,7 +99,7 @@ func (s *FileGenerationLogService) StoreFileResources(userID, logID string) (map
 }
 
 // storeOneFile 处理单个角色的文件：已存在则复用，否则下载校验后落库。
-func (s *FileGenerationLogService) storeOneFile(tx *gorm.DB, userID, logID, role, originURL, kind string, files map[string]any) error {
+func (s *FileGenerationLogService) storeOneFile(ctx context.Context, tx *gorm.DB, userID, logID, role, originURL, kind string, files map[string]any) error {
 	digest := sha256.Sum256([]byte(logID))
 	storageKey := "file:" + hex.EncodeToString(digest[:]) + ":" + role
 
@@ -129,7 +130,7 @@ func (s *FileGenerationLogService) storeOneFile(tx *gorm.DB, userID, logID, role
 		return nil
 	}
 
-	content, actualMime, err := s.fetchFile(originURL)
+	content, actualMime, err := s.fetchFile(ctx, originURL)
 	if err != nil {
 		return err
 	}
@@ -159,12 +160,12 @@ func (s *FileGenerationLogService) storeOneFile(tx *gorm.DB, userID, logID, role
 }
 
 // fetchFile 从本地已有文件或远端地址取内容。
-func (s *FileGenerationLogService) fetchFile(originURL string) ([]byte, string, error) {
+func (s *FileGenerationLogService) fetchFile(ctx context.Context, originURL string) ([]byte, string, error) {
 	target, ok := ParseRemoteMediaURL(strings.TrimSpace(originURL))
 	if !ok {
 		return nil, "", errors.New("上游文件链接格式错误")
 	}
-	media, err := s.downloader.Download(target, "file")
+	media, err := s.downloader.Download(ctx, target, "file")
 	if err != nil {
 		return nil, "", err
 	}
@@ -196,7 +197,7 @@ func validateFileContent(content []byte, contentType, mimeType string) error {
 
 // StoreFileResourcesFromURLs 按「任务 id + 类型 + 产物地址」直接转存，
 // 供快速创作这类没有服务端文件任务记录的场景使用；storageKey 由任务 id 派生，重复调用不会重复下载。
-func (s *FileGenerationLogService) StoreFileResourcesFromURLs(userID, taskID, kind, primaryURL, zipURL string) (map[string]any, error) {
+func (s *FileGenerationLogService) StoreFileResourcesFromURLs(ctx context.Context, userID, taskID, kind, primaryURL, zipURL string) (map[string]any, error) {
 	if strings.TrimSpace(taskID) == "" {
 		return nil, errors.New("缺少任务 ID")
 	}
@@ -206,12 +207,12 @@ func (s *FileGenerationLogService) StoreFileResourcesFromURLs(userID, taskID, ki
 	files := map[string]any{}
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if url := strings.TrimSpace(primaryURL); url != "" {
-			if err := s.storeOneFile(tx, userID, taskID, "primary", url, kind, files); err != nil {
+			if err := s.storeOneFile(ctx, tx, userID, taskID, "primary", url, kind, files); err != nil {
 				return err
 			}
 		}
 		if url := strings.TrimSpace(zipURL); url != "" {
-			if err := s.storeOneFile(tx, userID, taskID, "zip", url, kind, files); err != nil {
+			if err := s.storeOneFile(ctx, tx, userID, taskID, "zip", url, kind, files); err != nil {
 				return err
 			}
 		}

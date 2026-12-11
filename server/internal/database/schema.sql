@@ -346,6 +346,7 @@ CREATE TABLE public.user_files (
     mime_type text NOT NULL,
     bytes bigint DEFAULT 0 NOT NULL,
     content bytea NOT NULL,
+    job_id text DEFAULT '' NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 

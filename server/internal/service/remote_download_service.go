@@ -87,7 +87,8 @@ func NewRemoteDownloadService() *RemoteDownloadService {
 }
 
 // Download 下载远端媒体，最多跟随 5 次重定向。
-func (s *RemoteDownloadService) Download(initial *url.URL, kind string) (*RemoteMedia, error) {
+// ctx 贯穿每一次请求，任务被取消或超时时下载立即中断，不会继续占着并发槽跑完。
+func (s *RemoteDownloadService) Download(ctx context.Context, initial *url.URL, kind string) (*RemoteMedia, error) {
 	label := remoteMediaLabel(kind)
 	accept := kind + "/*"
 	if kind == "file" {
@@ -99,7 +100,7 @@ func (s *RemoteDownloadService) Download(initial *url.URL, kind string) (*Remote
 		if err := assertPublicURL(current); err != nil {
 			return nil, err
 		}
-		request, err := http.NewRequest(http.MethodGet, current.String(), nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, current.String(), nil)
 		if err != nil {
 			return nil, newRemoteMediaError(fmt.Sprintf("上游%s地址无效", label), 502)
 		}

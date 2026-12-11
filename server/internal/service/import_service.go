@@ -2,9 +2,11 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
+	"log"
 	// 注册解码器，供 image.DecodeConfig 识别格式并读取尺寸。
 	_ "image/gif"
 	_ "image/jpeg"
@@ -33,7 +35,9 @@ func NewImportService(db *gorm.DB, storage *StorageService, downloader *RemoteDo
 
 // ImportInput 是转存入参。
 type ImportInput struct {
-	UserID   string
+	UserID string
+	// JobID 非空表示这次转存属于某个生成任务，写进 user_files 供重启反查。
+	JobID    string
 	URL      string
 	Title    string
 	Source   string
@@ -54,13 +58,14 @@ type ImportResult struct {
 }
 
 // Import 下载远端媒体并保存为当前用户的资源。
-func (s *ImportService) Import(input ImportInput) (*ImportResult, error) {
+// ctx 用于取消/超时：生成任务的转存必须能被任务取消中断，不能脱离任务生命周期自己跑完。
+func (s *ImportService) Import(ctx context.Context, input ImportInput) (*ImportResult, error) {
 	target, ok := ParseRemoteMediaURL(strings.TrimSpace(input.URL))
 	if !ok {
 		return nil, newRemoteMediaError(fmt.Sprintf("%s URL 格式错误", remoteMediaLabel(input.Kind)), 400)
 	}
 
-	media, err := s.downloader.Download(target, input.Kind)
+	media, err := s.downloader.Download(ctx, target, input.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -99,9 +104,14 @@ func (s *ImportService) Import(input ImportInput) (*ImportResult, error) {
 		metadata["height"] = height
 	}
 
+	// 保存前先确认任务没被取消：下载可能耗时很久，取消可能恰好发生在这里。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	publicURL, err := s.storage.Save(SaveInput{
 		UserID:     input.UserID,
 		StorageKey: storageKey,
+		JobID:      input.JobID,
 		MimeType:   mimeType,
 		Title:      title,
 		Source:     source,
@@ -109,6 +119,19 @@ func (s *ImportService) Import(input ImportInput) (*ImportResult, error) {
 		Content:    media.Content,
 	})
 	if err != nil {
+		return nil, err
+	}
+	// 保存过程不接收 ctx（DB 事务一旦提交就生效），因此保存完还要再确认一次：
+	// 若取消在这期间胜出，必须把刚写进 user_files / user_resources 的产物删掉，
+	// 否则会出现「任务已取消、点数已退，但素材库还能拿到这份产物」。
+	if err := ctx.Err(); err != nil {
+		// 走到这里说明 Save 已经提交过：清理必须成功，否则用户能从素材库
+		// 拿到一份已经退款的产物。
+		if cleanupErr := s.storage.Delete(CleanupInput{UserID: input.UserID, StorageKey: storageKey}); cleanupErr != nil {
+			log.Printf("清理已保存的生成产物失败 user=%s key=%s: %v", input.UserID, storageKey, cleanupErr)
+			return nil, fmt.Errorf("任务已取消，但清理已保存产物失败: %w", cleanupErr)
+		}
+		log.Printf("任务取消胜出，已清理已保存产物 user=%s key=%s", input.UserID, storageKey)
 		return nil, err
 	}
 
@@ -171,8 +194,36 @@ func resolveImportedMedia(kind string, media *RemoteMedia, target *url.URL) (str
 			return "", 0, 0, newRemoteMediaError("上游响应不是支持的音频文件", 422)
 		}
 		return mimeType, 0, 0, nil
+
+	case "file":
+		// 可编辑文件（PPT / PSD / SVG 等）类型很多，按响应头或扩展名推断即可，
+		// 推不出来时退回通用二进制类型，不因为认不出类型就丢弃用户已付费的结果。
+		mimeType := ""
+		if strings.Contains(media.ContentType, "/") {
+			mimeType = media.ContentType
+		}
+		if mimeType == "" {
+			extension := strings.ToLower(strings.TrimPrefix(path.Ext(target.Path), "."))
+			mimeType = fileMimeByExtension[extension]
+		}
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		return mimeType, 0, 0, nil
 	}
 	return "", 0, 0, newRemoteMediaError(`不支持转存`+label, 400)
+}
+
+// fileMimeByExtension 是可编辑文件常见扩展名到 MIME 的映射。
+var fileMimeByExtension = map[string]string{
+	"pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	"ppt":  "application/vnd.ms-powerpoint",
+	"psd":  "image/vnd.adobe.photoshop",
+	"svg":  "image/svg+xml",
+	"pdf":  "application/pdf",
+	"zip":  "application/zip",
+	"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
 // resolveMediaMime 优先用响应头，其次按地址扩展名判断。

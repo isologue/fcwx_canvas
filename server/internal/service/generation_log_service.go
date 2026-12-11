@@ -309,10 +309,12 @@ func normalizeImageLogItem(item map[string]any) map[string]any {
 		return item
 	}
 	// 还有任务且处于等待/生成中，才允许前端继续轮询。
+	// 后端生成任务用 jobId 续查，旧记录用 task；两者都认。
 	task, hasTask := item["task"].(map[string]any)
-	pollable := hasTask && task != nil && (status == "waiting" || status == "creating")
+	jobID, _ := item["jobId"].(string)
+	pollable := (hasTask && task != nil || jobID != "") && (status == "waiting" || status == "creating")
 	if !pollable {
-		// 同步图片请求没有 task，但页面切走后旧实例仍会跑完；在 TTL 内保留生成中，
+		// 同步图片请求没有任务地址，但页面切走后旧实例仍会跑完；在 TTL 内保留生成中，
 		// 等后台结果写回或前端重新发起，避免切页回来立刻显示中断。
 		if pending, _ := item["syncPending"].(bool); pending && (status == "waiting" || status == "creating") {
 			startedAt := numberOrZero(item["taskCreatedAt"])

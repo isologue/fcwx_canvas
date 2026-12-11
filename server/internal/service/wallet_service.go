@@ -339,6 +339,31 @@ func (s *WalletService) Plan(userID, credentialID, modelName string) (*BYOKRoute
 	return route, true, nil
 }
 
+// RouteForJob 用任务里记录的绑定与候选分组重建 BYOK 路由。
+//
+// 生成任务可能在不同进程、甚至服务重启之后才执行，所以任务里只存绑定 ID 和分组名，
+// 执行阶段再按绑定重新解密访问令牌，真实 API Key 始终按需从 RelayKey 取。
+func (s *WalletService) RouteForJob(userID, bindingID string, groups []string) (*BYOKRoute, error) {
+	binding, err := s.loadBinding(userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errors.New("MOAI 绑定已失效，请重新绑定或重新提交生成")
+		}
+		return nil, err
+	}
+	if bindingID != "" && binding.ID != bindingID {
+		return nil, errors.New("MOAI 绑定已变更，请重新提交生成")
+	}
+	if binding.Status != "active" {
+		return nil, errors.New("MOAI 绑定已失效，请到钱包重新绑定")
+	}
+	token, err := s.cipher.Decrypt(binding.AccessTokenCipher)
+	if err != nil {
+		return nil, errors.New("绑定信息损坏，请到钱包重新绑定")
+	}
+	return &BYOKRoute{BindingID: binding.ID, UserID: userID, AccessToken: token, LastGroup: binding.LastGroup, Groups: groups}, nil
+}
+
 // KeyForGroup 取某个分组对应的 API Key，没有就创建并缓存。
 func (s *WalletService) KeyForGroup(route *BYOKRoute, group string) (string, error) {
 	group = strings.TrimSpace(group)

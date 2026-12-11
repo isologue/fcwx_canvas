@@ -47,9 +47,12 @@ export type ImageGenerationLogItem = {
     id: string;
     status: "creating" | "waiting" | "rendering" | "success" | "failed";
     requestMeta?: ItemRequestMeta;
+    /** 后端生成任务 ID：服务端持有任务，刷新/切页后按它继续读取结果。 */
+    jobId?: string;
+    /** 旧链路的图片异步任务，历史记录里仍可能保留。 */
     task?: ImageGenerationTask;
     progress?: number;
-    /** 同步请求没有 task，切页后台完成期间保留生成中状态。 */
+    /** 旧链路同步请求没有 task，切页后台完成期间保留生成中状态。 */
     syncPending?: boolean;
     taskCreatedAt?: number;
     resultReceivedAt?: number;
@@ -78,9 +81,11 @@ export type LogMediaResult = {
     /** 文件任务的素材包地址与站内 key。 */
     zipUrl?: string;
     zipStorageKey?: string;
-    /** 实际调用到的渠道模型（`channelId::modelName`），续轮询时用。 */
+    /** 实际调用到的渠道模型（`channelId::modelName`），旧链路续轮询时用。 */
     resolvedModel?: string;
-    /** 未完成的上游任务，用于刷新后继续轮询。 */
+    /** 后端生成任务 ID：刷新/切页后按它继续等待结果。 */
+    jobId?: string;
+    /** 旧链路未完成的上游任务，历史记录里仍可能保留。 */
     task?: unknown;
     progress?: number;
     phase?: string;

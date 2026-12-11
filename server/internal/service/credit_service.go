@@ -52,11 +52,15 @@ var ErrInvalidBillingSeconds = errors.New("计费时长不合法")
 
 // UserModelAllowsCandidate 校验用户模型是否包含指定的「密钥 + 模型」候选，防止拿便宜用户模型调用昂贵渠道模型。
 func (s *CreditService) UserModelAllowsCandidate(userModelID, credentialID, modelName string) bool {
+	return userModelAllowsCandidateInTx(s.db, userModelID, credentialID, modelName)
+}
+
+func userModelAllowsCandidateInTx(tx *gorm.DB, userModelID, credentialID, modelName string) bool {
 	if userModelID == "" || credentialID == "" || modelName == "" {
 		return false
 	}
 	var count int64
-	err := s.db.Table("user_model_candidates AS umc").
+	err := tx.Table("user_model_candidates AS umc").
 		Joins("JOIN channel_models cm ON cm.id = umc.channel_model_id").
 		Joins("JOIN channel_credentials cr ON cr.id = cm.credential_id").
 		Joins("JOIN channels c ON c.id = cr.channel_id").
@@ -71,8 +75,12 @@ func (s *CreditService) UserModelAllowsCandidate(userModelID, credentialID, mode
 // UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
 // qualities 是请求里识别到的清晰度候选，按档位价取最高的一档。
 func (s *CreditService) UserModelCost(userModelID string, seconds int64, imageContext bool, qualities ...string) (int64, string, error) {
+	return userModelCostInTx(s.db, userModelID, seconds, imageContext, qualities...)
+}
+
+func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageContext bool, qualities ...string) (int64, string, error) {
 	var item model.UserModel
-	if err := s.db.Model(&model.UserModel{}).
+	if err := tx.Model(&model.UserModel{}).
 		Joins("JOIN user_model_groups g ON g.id = user_models.group_id").
 		Where("user_models.id = ? AND user_models.enabled = ? AND g.enabled = ?", userModelID, true, true).
 		First(&item).Error; err != nil {
@@ -102,42 +110,9 @@ func (s *CreditService) Charge(userID, credentialID, modelName string, cost int6
 
 	var result ChargeResult
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&model.User{}).
-			Where("id = ? AND credit_balance >= ?", userID, cost).
-			UpdateColumn("credit_balance", gorm.Expr("credit_balance - ?", cost))
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			// 余额不足，或用户不存在。区分一下好让前端给出正确提示。
-			var exists int64
-			if err := tx.Model(&model.User{}).Where("id = ?", userID).Count(&exists).Error; err != nil {
-				return err
-			}
-			if exists == 0 {
-				return errors.New("用户不存在")
-			}
-			return ErrInsufficientCredit
-		}
-
-		var user model.User
-		if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
-			return err
-		}
-		result.BalanceAfter = user.CreditBalance
-		result.Cost = cost
-
-		return tx.Create(&model.CreditTransaction{
-			ID:           newID(),
-			UserID:       userID,
-			Amount:       -cost,
-			Type:         model.CreditTypeConsume,
-			Reason:       reason,
-			BalanceAfter: user.CreditBalance,
-			// 这里记的是密钥 ID，方便对账时定位到具体接入点。
-			ModelID:   nullableID(credentialID),
-			RequestID: nullableID(requestID),
-		}).Error
+		var err error
+		result, err = chargeInTx(tx, userID, credentialID, modelName, cost, reason, requestID)
+		return err
 	})
 	if err != nil {
 		return ChargeResult{}, err
@@ -145,80 +120,135 @@ func (s *CreditService) Charge(userID, credentialID, modelName string, cost int6
 	return result, nil
 }
 
-// ChargeRequestExists 判断某个 requestId 是否已经产生过消费流水。
-func (s *CreditService) ChargeRequestExists(userID, requestID string) (bool, error) {
-	requestID = strings.TrimSpace(requestID)
-	if requestID == "" {
-		return false, nil
+// chargeInTx 是 Charge 的事务内实现：调用方自己掌管事务，用于「扣点 + 其它写入」的原子提交。
+func chargeInTx(tx *gorm.DB, userID, credentialID, modelName string, cost int64, reason string, requestID string) (ChargeResult, error) {
+	if cost <= 0 {
+		return ChargeResult{Skipped: true}, nil
 	}
-	var count int64
-	err := s.db.Model(&model.CreditTransaction{}).
-		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
-		Count(&count).Error
-	return count > 0, err
+	var result ChargeResult
+	res := tx.Model(&model.User{}).
+		Where("id = ? AND credit_balance >= ?", userID, cost).
+		UpdateColumn("credit_balance", gorm.Expr("credit_balance - ?", cost))
+	if res.Error != nil {
+		return ChargeResult{}, res.Error
+	}
+	if res.RowsAffected == 0 {
+		// 余额不足，或用户不存在。区分一下好让前端给出正确提示。
+		var exists int64
+		if err := tx.Model(&model.User{}).Where("id = ?", userID).Count(&exists).Error; err != nil {
+			return ChargeResult{}, err
+		}
+		if exists == 0 {
+			return ChargeResult{}, errors.New("用户不存在")
+		}
+		return ChargeResult{}, ErrInsufficientCredit
+	}
+
+	var user model.User
+	if err := tx.Where("id = ?", userID).First(&user).Error; err != nil {
+		return ChargeResult{}, err
+	}
+	result.BalanceAfter = user.CreditBalance
+	result.Cost = cost
+
+	err := tx.Create(&model.CreditTransaction{
+		ID:           newID(),
+		UserID:       userID,
+		Amount:       -cost,
+		Type:         model.CreditTypeConsume,
+		Reason:       reason,
+		BalanceAfter: user.CreditBalance,
+		// 这里记的是密钥 ID，方便对账时定位到具体接入点。
+		ModelID:   nullableID(credentialID),
+		RequestID: nullableID(requestID),
+	}).Error
+	if err != nil {
+		return ChargeResult{}, err
+	}
+	return result, nil
 }
 
-// MarkChargeSettledSuccess 把一次消费永久标记为「成功结算」。
-// 成功标记后，同一 requestId 再提交 failed 也不会退款，避免成功生成后主动套现。
-func (s *CreditService) MarkChargeSettledSuccess(userID, requestID string) (bool, error) {
+// ChargeForGenerationInput 是一次生成请求的计费线索。
+//
+// 代理转发和后端生成任务共用这段规则：否则任务系统可以拿便宜的 um 调更贵的渠道模型，
+// 或者跳过候选校验白嫖托管密钥。
+type ChargeForGenerationInput struct {
+	UserID        string
+	Role          string
+	CredentialID  string
+	ModelName     string
+	UserModelID   string
+	Seconds       int64
+	ImageContext  bool
+	Qualities     []string
+	RequestID     string
+	BillableWrite bool
+}
+
+// ChargeForGeneration 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
+// ChargeForGenerationInTx 与 ChargeForGeneration 相同，但把扣点并进调用方的事务。
+//
+// 创建生成任务要求「扣点」与「任务入队」原子提交：分两次写库时，进程若在两步之间退出，
+// 会留下「扣了点、却没有任务」的消费流水——既没有任务可恢复，也没有入口给用户退款。
+func (s *CreditService) ChargeForGenerationInTx(tx *gorm.DB, input ChargeForGenerationInput) (ChargeResult, error) {
+	return s.chargeForGeneration(tx, input)
+}
+
+// ChargeForGeneration 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
+func (s *CreditService) ChargeForGeneration(input ChargeForGenerationInput) (ChargeResult, error) {
+	var result ChargeResult
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		result, err = s.chargeForGeneration(tx, input)
+		return err
+	})
+	return result, err
+}
+
+func (s *CreditService) chargeForGeneration(tx *gorm.DB, input ChargeForGenerationInput) (ChargeResult, error) {
+	// 只有「创建生成任务」的写请求才扣点；轮询、查询类请求不扣。
+	if !input.BillableWrite {
+		return ChargeResult{Skipped: true}, nil
+	}
+	// 没有托管密钥的请求不走平台计费，只可能是外部地址直连/调试。
+	if input.CredentialID == "" {
+		return ChargeResult{Skipped: true}, nil
+	}
+	if input.UserModelID == "" {
+		// 管理员切到「渠道」模式调试时不扣点；普通用户不允许绕过用户模型直接白嫖托管渠道。
+		if input.Role == "admin" {
+			return ChargeResult{Skipped: true}, nil
+		}
+		return ChargeResult{}, ErrUserModelRequired
+	}
+	cost, displayName, err := userModelCostInTx(tx, input.UserModelID, input.Seconds, input.ImageContext, input.Qualities...)
+	if err != nil {
+		return ChargeResult{}, ErrUserModelUnavailable
+	}
+	// 防止拿便宜的 um 搭配更贵的渠道模型：写请求必须能识别出模型，并校验「密钥 + 模型」候选。
+	if input.ModelName == "" {
+		return ChargeResult{}, ErrModelUnidentifiable
+	}
+	if !userModelAllowsCandidateInTx(tx, input.UserModelID, input.CredentialID, input.ModelName) {
+		return ChargeResult{}, ErrUserModelMismatch
+	}
+	if displayName != "" {
+		input.ModelName = displayName
+	}
+	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
+	return chargeInTx(tx, input.UserID, input.CredentialID, input.UserModelID, cost, input.ModelName, input.RequestID)
+}
+
+// markChargeSettledSuccess 是事务内版本，供生成任务的终态结算与状态更新放进同一事务。
+func markChargeSettledSuccess(db *gorm.DB, userID, requestID string) (bool, error) {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
 		return false, nil
 	}
-	res := s.db.Model(&model.CreditTransaction{}).
+	res := db.Model(&model.CreditTransaction{}).
 		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
 		Update("settled_success", true)
 	return res.RowsAffected > 0, res.Error
-}
-
-// SaveChargeTask 记录创建响应里的上游任务 ID 和轮询地址，供失败结算时服务端自行核实。
-func (s *CreditService) SaveChargeTask(userID, requestID, taskID, pollURL, pollPath, modelName string) error {
-	requestID = strings.TrimSpace(requestID)
-	taskID = strings.TrimSpace(taskID)
-	pollURL = strings.TrimSpace(pollURL)
-	if requestID == "" || taskID == "" || pollURL == "" {
-		return nil
-	}
-	return s.db.Model(&model.CreditTransaction{}).
-		Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).
-		Updates(map[string]any{"upstream_task_id": taskID, "upstream_poll_url": pollURL, "upstream_poll_path": strings.TrimSpace(pollPath), "upstream_model": strings.TrimSpace(modelName)}).Error
-}
-
-// ChargeTask 返回消费流水记录的上游任务信息。
-func (s *CreditService) ChargeTask(userID, requestID string) (taskID, pollURL, pollPath, modelName, credentialID string, found bool, err error) {
-	requestID = strings.TrimSpace(requestID)
-	if requestID == "" {
-		return "", "", "", "", "", false, nil
-	}
-	var charge model.CreditTransaction
-	err = s.db.Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).First(&charge).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", "", "", "", false, nil
-	}
-	if err != nil {
-		return "", "", "", "", "", false, err
-	}
-	taskID = ""
-	if charge.UpstreamTaskID != nil {
-		taskID = *charge.UpstreamTaskID
-	}
-	pollURL = ""
-	if charge.UpstreamPollURL != nil {
-		pollURL = *charge.UpstreamPollURL
-	}
-	pollPath = ""
-	if charge.UpstreamPollPath != nil {
-		pollPath = *charge.UpstreamPollPath
-	}
-	modelName = ""
-	if charge.UpstreamModel != nil {
-		modelName = *charge.UpstreamModel
-	}
-	credentialID = ""
-	if charge.ModelID != nil {
-		credentialID = *charge.ModelID
-	}
-	return taskID, pollURL, pollPath, modelName, credentialID, true, nil
 }
 
 // RefundByRequestID 按 requestId 幂等退款；返回 (找到消费流水, 本次是否退款, error)。
@@ -230,6 +260,21 @@ func (s *CreditService) RefundByRequestID(userID, requestID, reason string) (boo
 	}
 	var found, refunded bool
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		found, refunded, err = refundByRequestIDInTx(tx, userID, requestID, reason)
+		return err
+	})
+	return found, refunded, err
+}
+
+// refundByRequestIDInTx 在调用方给定的事务里退款，供终态结算与状态更新原子化。
+func refundByRequestIDInTx(tx *gorm.DB, userID, requestID, reason string) (bool, bool, error) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return false, false, nil
+	}
+	var found, refunded bool
+	err := func() error {
 		var charge model.CreditTransaction
 		err := tx.Where("user_id = ? AND request_id = ? AND type = ?", userID, requestID, model.CreditTypeConsume).First(&charge).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -273,7 +318,7 @@ func (s *CreditService) RefundByRequestID(userID, requestID, reason string) (boo
 		}
 		refunded = true
 		return nil
-	})
+	}()
 	return found, refunded, err
 }
 

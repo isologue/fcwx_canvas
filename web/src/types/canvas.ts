@@ -25,6 +25,12 @@ export type CanvasNodeStatus = "idle" | "success" | "loading" | "error";
 export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
 export type CanvasImageGenerationType = "generation" | "edit";
 
+/**
+ * 画布节点上的生成任务记录。
+ *
+ * 现在保存的是后端生成任务（generation_jobs）的 jobId：提交、轮询上游、扣点退点、
+ * 结果下载转存、写调用日志都由服务端完成，这里只保留节点 UI 展示要用的字段。
+ */
 export type CanvasGenerationTaskMetadata = {
     id: string;
     kind: "image" | "video";
@@ -35,16 +41,8 @@ export type CanvasGenerationTaskMetadata = {
     progress?: number;
     phase: "waiting" | "rendering";
     resultReceivedAt?: number;
-    logModel?: string;
-    logParams?: unknown;
-    logReported?: boolean;
-    requestParams?: unknown;
-    createResponse?: unknown;
-    pollPath?: "/images/edits" | "/images/generations";
-    pollUrl?: string;
     referenceImageCount?: number;
     hasMask?: boolean;
-    chargeRequestId?: string;
 };
 
 export type CanvasNodeImage = {
