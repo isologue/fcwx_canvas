@@ -16,6 +16,7 @@ import { ClientRootInit } from "@/components/layout/client-root-init";
 import { SiteLogoProvider } from "@/components/layout/site-logo-provider";
 import { getStoredAppLocale, type AppLocale } from "@/i18n";
 import { getAntThemeConfig } from "@/lib/app-theme";
+import { installCanvasPasteBuffer } from "@/lib/canvas/canvas-paste-buffer";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 const queryClient = new QueryClient({
@@ -38,6 +39,14 @@ export function AppProviders({ children, initialSiteLogo = "" }: { children: Rea
         document.documentElement.classList.toggle("dark", dark);
         document.documentElement.style.colorScheme = theme;
     }, [dark, theme]);
+
+    /*
+     * 画布路由 chunk 还没加载完时粘贴图片没有任何监听者，先在根组件缓冲，
+     * 等画布组件挂载并加载完项目后再取走创建节点，避免「刚进画布粘贴丢图」。
+     */
+    useEffect(() => {
+        installCanvasPasteBuffer();
+    }, []);
 
     useEffect(() => {
         const storedLocale = getStoredAppLocale();

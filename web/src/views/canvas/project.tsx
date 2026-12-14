@@ -61,6 +61,7 @@ import { useAgentBridge } from "@/views/canvas/hooks/use-agent-bridge";
 import { usePluginHost } from "@/views/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasNodes, exportCanvasProjects } from "@/lib/canvas/canvas-export";
+import { takeBufferedPasteFiles } from "@/lib/canvas/canvas-paste-buffer";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { findContainingGroupId, findGroupDropTarget, getConnectionTargetAnchor, isHiddenBatchChild, isHiddenBatchConnectionEndpoint, nodeBounds, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import {
@@ -2230,7 +2231,12 @@ function InfiniteCanvasPage() {
 
         const handlePaste = (event: ClipboardEvent) => {
             const target = event.target instanceof Element ? event.target : null;
-            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true'],[data-canvas-no-zoom],[data-canvas-shortcuts-ignore]")) return;
+            /*
+             * 只跳过真正在输入内容的地方。面板、浮层上的 data-canvas-no-zoom / data-canvas-shortcuts-ignore
+             * 只用于让画布不接管滚轮和快捷键；鼠标停在这些区域时按 Ctrl+V 仍然是往画布贴图，
+             * 早先在这里直接 return 会导致「刚进画布粘贴无反应，点一下画布再粘贴才生效」。
+             */
+            if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true']")) return;
             event.preventDefault();
             void pasteSystemClipboard(event.clipboardData);
         };
@@ -2242,6 +2248,16 @@ function InfiniteCanvasPage() {
             document.removeEventListener("paste", handlePaste);
         };
     }, [copySelectedNodes, deleteSelection, exitSelectionMode, pasteCopiedNodes, pasteSystemClipboard, redoCanvas, selectableConnections, selectionMode, setConnecting, undoCanvas]);
+
+    // 画布 chunk 加载期间粘贴的图片存在根组件缓冲区里，项目数据就绪后补建成节点。
+    useEffect(() => {
+        if (!projectLoaded) return;
+        const files = takeBufferedPasteFiles();
+        if (!files.length) return;
+        const center = getCanvasCenter();
+        files.forEach((file, index) => void createImageFileNode(file, { x: center.x + index * 40, y: center.y + index * 40 }));
+        message.success(`已从剪切板添加 ${files.length} 张图片`);
+    }, [projectLoaded, createImageFileNode, getCanvasCenter, message]);
 
     const handleConnectStart = useCallback(
         (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
