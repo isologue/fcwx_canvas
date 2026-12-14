@@ -746,6 +746,12 @@ function InfiniteCanvasPage() {
     useEffect(() => {
         setProjectLoaded(false);
         resumedCanvasTaskIdsRef.current.clear();
+        /*
+         * 进入画布到项目数据回来之间，页面显示的是骨架屏，但粘贴/拖入仍会创建节点。
+         * 这里记录加载前的节点 id，恢复时只保留「加载期间新加」的那部分，
+         * 否则 setNodes(restoredNodes) 会把它们整份覆盖掉（首次进入粘贴丢图就是这个原因）。
+         */
+        const baselineNodeIds = new Set(nodesRef.current.map((node) => node.id));
         const restore = async () => {
             const project = await fetchCanvasProject(projectId);
             const configSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
@@ -758,10 +764,12 @@ function InfiniteCanvasPage() {
                 ),
             );
             const restoredSessions = await hydrateAssistantImages(project.chatSessions || []);
+            const pendingNodes = nodesRef.current.filter((node) => !baselineNodeIds.has(node.id));
+            const mergedNodes = pendingNodes.length ? [...restoredNodes, ...pendingNodes] : restoredNodes;
             projectCreatedAtRef.current = project.createdAt;
             setProjectTitle(project.title);
             setTitleDraft(project.title);
-            setNodes(restoredNodes);
+            setNodes(mergedNodes);
             setConnections(project.connections);
             setChatSessions(restoredSessions);
             setActiveChatId(project.activeChatId || null);
@@ -773,7 +781,7 @@ function InfiniteCanvasPage() {
              * 已有节点或保存过视口的项目必须沿用上次的视口，否则下面的
              * updateSize 会用居中默认值把它覆盖掉，重新打开画布就跳回原位。
              */
-            if (project.nodes.length > 0 || project.viewport.x !== 0 || project.viewport.y !== 0 || project.viewport.k !== 1) {
+            if (mergedNodes.length > 0 || project.viewport.x !== 0 || project.viewport.y !== 0 || project.viewport.k !== 1) {
                 didInitialCenterRef.current = true;
             }
             historyRef.current = { past: [], future: [] };
@@ -782,7 +790,7 @@ function InfiniteCanvasPage() {
                 historyCommitTimerRef.current = null;
             }
             lastHistoryRef.current = {
-                nodes: restoredNodes,
+                nodes: mergedNodes,
                 connections: project.connections,
                 chatSessions: restoredSessions,
                 activeChatId: project.activeChatId || null,
@@ -790,7 +798,8 @@ function InfiniteCanvasPage() {
                 showImageInfo: project.showImageInfo || false,
             };
             setHistoryState({ canUndo: false, canRedo: false });
-            skipNextSaveRef.current = true;
+            // 加载期间新加了节点就得让它落库，不能跳过这次保存。
+            skipNextSaveRef.current = pendingNodes.length === 0;
             setProjectLoaded(true);
         };
         void restore().catch(() => router.replace("/canvas"));
