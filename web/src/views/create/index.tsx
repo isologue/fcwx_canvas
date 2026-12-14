@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Drawer, Image, Tooltip } from "antd";
+import { App, Drawer, Image, Progress, Tooltip } from "antd";
 import { ArrowUp, BookOpen, Check, ChevronLeft, ChevronRight, FolderPlus, History, ListChecks, LoaderCircle, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
 import { motion } from "motion/react";
@@ -75,6 +75,9 @@ function readStoredSession(): { userId: string; logId: string } | null {
 }
 
 const DRAFT_KEY = "quick-create-draft";
+/** 参考资源上传中的占位卡：上传期间在缩略图行显示环形进度。 */
+type PendingUpload = { id: string; name: string; kind: "image" | "video" | "audio"; progress: number };
+
 type QuickCreateDraft = {
     userId: string;
     mode: "image" | "video" | "file" | "audio";
@@ -254,6 +257,7 @@ export default function QuickCreatePage() {
     const setPrompt = (value: string) => setPromptsByMode((current) => ({ ...current, [mode]: value }));
     const setPromptForMode = (value: string, targetMode: CreateMode) => setPromptsByMode((current) => ({ ...current, [targetMode]: value }));
     const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const logsRef = useRef<GenerationLog[]>([]);
     const userId = useUserStore((state) => state.user?.id ?? "");
@@ -1836,19 +1840,30 @@ const lastSlotSubmittedRef = useRef(false);
         if (activeLogId && logIds.includes(activeLogId)) setActiveLogId(null);
     };
 
+    /** 上传占位：参考资源上传期间在缩略图行显示环形进度，避免用户以为没反应。 */
+    const trackPendingUpload = async <T,>(name: string, kind: PendingUpload["kind"], run: (onProgress: (percent: number) => void) => Promise<T>) => {
+        const id = nanoid();
+        setPendingUploads((value) => [...value, { id, name, kind, progress: 0 }]);
+        try {
+            return await run((progress) => setPendingUploads((value) => value.map((item) => item.id === id ? { ...item, progress } : item)));
+        } finally {
+            setPendingUploads((value) => value.filter((item) => item.id !== id));
+        }
+    };
+
     const addReferenceFiles = async (files: File[]) => {
         // 视频模式接受视频/音频参考；图片参考三种模式都收。
         for (const file of files) {
             if (mode === "video" && file.type.startsWith("video/")) {
                 try {
-                    const stored = await uploadMediaFile(file, "video", { title: file.name });
+                    const stored = await trackPendingUpload(file.name, "video", (onProgress) => uploadMediaFile(file, "video", { title: file.name, onProgress }));
                     setVideoRefs((value) => [...value, { id: nanoid(), name: file.name, type: file.type, url: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : "参考视频上传失败");
                 }
             } else if (mode === "video" && file.type.startsWith("audio/")) {
                 try {
-                    const stored = await uploadMediaFile(file, "audio", { title: file.name });
+                    const stored = await trackPendingUpload(file.name, "audio", (onProgress) => uploadMediaFile(file, "audio", { title: file.name, onProgress }));
                     setAudioRefs((value) => [...value, { id: nanoid(), name: file.name, type: file.type, url: stored.url, storageKey: stored.storageKey }]);
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : "参考音频上传失败");
@@ -1866,13 +1881,15 @@ const lastSlotSubmittedRef = useRef(false);
                 continue;
             }
             try {
-                const dataUrl = await new Promise<string>((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onload = () => resolve(String(reader.result));
-                    reader.onerror = () => reject(new Error("读取文件失败"));
-                    reader.readAsDataURL(file);
+                const stored = await trackPendingUpload(file.name, "image", async (onProgress) => {
+                    const dataUrl = await new Promise<string>((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(String(reader.result));
+                        reader.onerror = () => reject(new Error("读取文件失败"));
+                        reader.readAsDataURL(file);
+                    });
+                    return uploadImage(dataUrl, { title: file.name, onProgress });
                 });
-                const stored = await uploadImage(dataUrl, { title: file.name });
                 accumulated += stored.bytes;
                 setReferences((value) => [...value, { id: nanoid(), name: file.name, type: stored.mimeType, dataUrl: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
             } catch (error) {
@@ -2222,7 +2239,7 @@ const lastSlotSubmittedRef = useRef(false);
                     }}
                 >
                     <div className="mx-auto max-w-6xl">
-                        {references.length || videoRefs.length || audioRefs.length ? (
+                        {references.length || videoRefs.length || audioRefs.length || pendingUploads.length ? (
                             <div className="mb-2 flex flex-wrap gap-2">
                                 {references.map((reference, index) => (
                                     <div key={reference.id} className="group relative size-16 overflow-hidden rounded-lg border border-line bg-subtle">
@@ -2291,6 +2308,19 @@ const lastSlotSubmittedRef = useRef(false);
                                         >
                                             <X className="size-3" />
                                         </button>
+                                    </div>
+                                ))}
+                                {pendingUploads.map((upload) => (
+                                    <div
+                                        key={upload.id}
+                                        className={`flex items-center justify-center rounded-lg border border-dashed border-line-strong bg-subtle ${upload.kind === "image" ? "size-16" : upload.kind === "video" ? "h-16 w-24" : "h-16 w-32"}`}
+                                        title={`正在上传 ${upload.name}`}
+                                        aria-label={`正在上传 ${upload.name}`}
+                                    >
+                                        <div className="relative flex items-center justify-center">
+                                            <Progress type="circle" percent={upload.progress} showInfo={false} size={40} strokeWidth={6} />
+                                            <span className="pointer-events-none absolute text-[10px] tabular-nums text-fg-muted">{upload.progress}%</span>
+                                        </div>
                                     </div>
                                 ))}
                             </div>

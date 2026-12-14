@@ -4,7 +4,7 @@ import axios from "axios";
 
 import { useUploadStore, type UploadKind } from "@/stores/use-upload-store";
 
-export type ResourceUploadOptions = { title?: string; source?: string; metadata?: Record<string, unknown>; showProgress?: boolean; /** 指定存储键（补转存用，保证重复执行不会产生多份文件）。 */ storageKey?: string };
+export type ResourceUploadOptions = { title?: string; source?: string; metadata?: Record<string, unknown>; showProgress?: boolean; /** 上传百分比回调：页面可在自己的上传占位卡里显示进度。 */ onProgress?: (percent: number) => void; /** 指定存储键（补转存用，保证重复执行不会产生多份文件）。 */ storageKey?: string };
 
 const kindNames: Record<UploadKind, string> = { image: "图片", video: "视频", audio: "音频", file: "文件" };
 
@@ -40,10 +40,11 @@ export async function uploadResourceFile(storageKey: string, blob: Blob, options
             "x-resource-source": options?.source || "upload",
             "x-resource-metadata": encodeURIComponent(JSON.stringify(options?.metadata || {})),
         },
-        onUploadProgress: uploadId ? ({ loaded, total }) => {
+        onUploadProgress: uploadId || options?.onProgress ? ({ loaded, total }) => {
             const bytes = total || blob.size;
             const progress = bytes ? Math.min(100, Math.floor(loaded / bytes * 100)) : 0;
-            update(uploadId, { progress, status: loaded >= bytes && bytes > 0 ? "processing" : "uploading" });
+            if (uploadId) update(uploadId, { progress, status: loaded >= bytes && bytes > 0 ? "processing" : "uploading" });
+            options?.onProgress?.(progress);
         } : undefined,
         validateStatus: () => true,
     });
