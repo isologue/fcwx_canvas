@@ -46,6 +46,7 @@ CREATE TABLE public.ai_call_logs (
     user_id text NOT NULL,
     kind text NOT NULL,
     model text DEFAULT ''::text NOT NULL,
+    api_path text DEFAULT ''::text NOT NULL,
     status text NOT NULL,
     reason text DEFAULT ''::text NOT NULL,
     request_params jsonb,
@@ -405,9 +406,10 @@ CREATE TABLE public.user_models (
     enabled boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone,
     updated_at timestamp with time zone,
-    billing_mode text DEFAULT 'per_call'::text NOT NULL,
-    price_tiers jsonb DEFAULT '{}'::jsonb NOT NULL,
-    default_quality text DEFAULT ''::text NOT NULL
+        billing_mode text DEFAULT 'per_call'::text NOT NULL,
+        price_tiers jsonb DEFAULT '{}'::jsonb NOT NULL,
+        default_quality text DEFAULT ''::text NOT NULL,
+        mj_fast_multiplier_bps bigint DEFAULT 20000 NOT NULL
 );
 
 

@@ -6,6 +6,18 @@ import { useUploadStore, type UploadKind } from "@/stores/use-upload-store";
 
 export type ResourceUploadOptions = { title?: string; source?: string; metadata?: Record<string, unknown>; showProgress?: boolean; /** 上传百分比回调：页面可在自己的上传占位卡里显示进度。 */ onProgress?: (percent: number) => void; /** 指定存储键（补转存用，保证重复执行不会产生多份文件）。 */ storageKey?: string };
 
+export type ResourceUploadData = {
+    url?: string;
+    bytes?: number;
+    mimeType?: string;
+    videoCodec?: string;
+    transcoded?: boolean;
+    videoUnsupported?: boolean;
+    originalStorageKey?: string;
+    originalBytes?: number;
+    originalMimeType?: string;
+};
+
 const kindNames: Record<UploadKind, string> = { image: "图片", video: "视频", audio: "音频", file: "文件" };
 
 export async function trackResourceUpload<T>(input: string | Blob, kind: UploadKind, options: ResourceUploadOptions | undefined, operation: (id: string | undefined) => Promise<T>): Promise<T> {
@@ -30,7 +42,7 @@ export function markUploadProcessing(id: string | undefined) {
 export async function uploadResourceFile(storageKey: string, blob: Blob, options: ResourceUploadOptions | undefined, uploadId: string | undefined) {
     const update = useUploadStore.getState().update;
     if (uploadId) update(uploadId, { status: "uploading", bytes: blob.size });
-    const response = await axios.post<{ code?: number; msg?: string; data?: { url?: string } }>("/go-api/storage/files", blob, {
+    const response = await axios.post<{ code?: number; msg?: string; data?: ResourceUploadData }>("/go-api/storage/files", blob, {
         adapter: "xhr",
         headers: {
             "content-type": "application/octet-stream",

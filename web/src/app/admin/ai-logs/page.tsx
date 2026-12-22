@@ -16,6 +16,7 @@ type AiCallLog = {
     username: string;
     kind: AiCallKind;
     model: string;
+    apiPath: string;
     status: AiCallStatus;
     reason: string;
     requestParams: unknown | null;
@@ -173,7 +174,7 @@ export default function AdminAiLogsPage() {
                             options={(Object.keys(STATUS_META) as AiCallStatus[]).map((s) => ({ label: STATUS_META[s].label, value: s }))}
                         />
                         <Input.Search
-                            placeholder="搜索用户名 / 模型 / 原因"
+                            placeholder="搜索用户名 / 模型 / 原因 / 接口路径"
                             value={keyword}
                             onChange={(event) => setKeyword(event.target.value)}
                             onSearch={() => {
@@ -214,6 +215,7 @@ export default function AdminAiLogsPage() {
                             <DetailRow label="用户" value={detail.username} />
                             <DetailRow label="类型" value={callKindLabel(detail)} />
                             <DetailRow label="模型" value={detail.model || "—"} />
+                            <DetailRow label="API接口路径" value={detail.apiPath || "—"} />
                             <DetailRow label="状态" value={STATUS_META[detail.status].label} />
                             <DetailRow label="上游结果耗时" value={displayDurationSeconds(detail.upstreamDurationSeconds)} />
                             <DetailRow label="本地处理耗时" value={displayDurationSeconds(detail.localProcessingDurationSeconds)} />
@@ -282,7 +284,7 @@ function displayRequestParam(value: unknown) {
 function DetailRow({ label, value }: { label: string; value: string }) {
     return (
         <div className="flex gap-3">
-            <div className="w-20 shrink-0 text-fg-muted">{label}</div>
+            <div className="w-24 shrink-0 whitespace-nowrap text-fg-muted">{label}</div>
             <div className="min-w-0 break-words">{value}</div>
         </div>
     );

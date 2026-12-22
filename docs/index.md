@@ -38,4 +38,4 @@
 ## Notes
 
 - Canvas projects and My Assets are primarily stored in the browser. WebDAV can be configured for cross-device synchronization.
-- The AI API key is stored in the browser, which sends requests directly to OpenAI-compatible endpoints.
+- AI credentials are managed by the server. The browser receives a placeholder and submits generation requests through the backend.

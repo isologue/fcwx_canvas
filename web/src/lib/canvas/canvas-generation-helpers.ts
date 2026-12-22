@@ -116,8 +116,9 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
-        audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
+		videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
+		mjSpeed: node?.metadata?.mjSpeed || config.mjSpeed || defaultConfig.mjSpeed,
+		audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node?.metadata?.audioInstructions || config.audioInstructions || defaultConfig.audioInstructions,
@@ -131,9 +132,8 @@ export function hasResumableVideoTask(node: CanvasNodeData) {
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
     return nodes.map((node) => {
-        if (node.metadata?.status !== "loading") return node;
+        if (node.metadata?.status !== "loading" || node.metadata.generationTask || node.metadata.generationSubmissionPending) return node;
         if (node.type === CanvasNodeType.Image && node.metadata.storageKey) return { ...node, metadata: { ...node.metadata, status: "success" as const, errorDetails: undefined } };
-        if (node.metadata.generationTask) return node;
         return { ...node, metadata: { ...node.metadata, status: "error" as const, errorDetails: "页面刷新后生成已中断，请重新生成。" } };
     });
 }

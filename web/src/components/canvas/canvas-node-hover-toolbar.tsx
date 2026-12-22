@@ -4,6 +4,7 @@ import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, MessageSquare
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
+import { describeMidjourneyAction } from "@/lib/midjourney-actions";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData, type ViewportTransform } from "@/types/canvas";
@@ -34,6 +35,8 @@ type CanvasNodeHoverToolbarProps = {
     onViewImage: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
     onRetry: (node: CanvasNodeData) => void;
+    /** Midjourney II：点击 U1–U4 放大 / V1–V4 变体等动作。 */
+    onMjAction?: (node: CanvasNodeData, button: { customId: string; label: string }) => void;
     onToggleFreeResize: (node: CanvasNodeData) => void;
     onRunGroup: (node: CanvasNodeData) => void;
     onDissolveGroup: (node: CanvasNodeData) => void;
@@ -50,6 +53,7 @@ type ToolbarTool = {
     onClick: () => void;
     active?: boolean;
     danger?: boolean;
+    disabled?: boolean;
 };
 
 export function CanvasNodeHoverToolbar({
@@ -75,6 +79,7 @@ export function CanvasNodeHoverToolbar({
     onViewImage,
     onReversePrompt,
     onRetry,
+    onMjAction,
     onToggleFreeResize,
     onRunGroup,
     onDissolveGroup,
@@ -161,7 +166,25 @@ export function CanvasNodeHoverToolbar({
         ...(isAudio ? [{ id: "uploadAudio", title: hasAudio ? "替换音频" : "上传音频", label: hasAudio ? "替换音频" : "上传音频", icon: <Music2 className="size-4" />, onClick: () => onUpload(node) }] : []),
         ...(hasImage ? imageTools.map((tool) => ({ id: tool.id, title: tool.title, label: tool.label, icon: tool.icon, active: tool.active, onClick: tool.onClick })) : []),
     ];
-    const toolbarTools = hasImage ? [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)) : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools];
+    // Midjourney II 的 U/V 按钮只在当前节点带有动作信息时出现，不参与快捷工具配置。
+    // 节点有任务进行中时禁用动作按钮，配合 canvas 侧提交锁避免连点重复建任务。
+    const mjBusy = node.metadata?.status === "loading" || Boolean(node.metadata?.generationTask && !node.metadata?.generationCancellationPending);
+    const mjTools: ToolbarTool[] = hasImage
+        ? (node.metadata?.mj?.buttons || []).map((button) => {
+              const hint = describeMidjourneyAction(button.customId, button.label);
+              return {
+                  id: `mj:${button.customId}`,
+                  title: mjBusy ? `${hint.title}：节点上还有任务在进行中，请稍候` : `${hint.title}：${hint.description}`,
+                  label: button.label || hint.title,
+                  icon: <span className="px-0.5 text-xs font-semibold">{button.label || hint.title}</span>,
+                  onClick: () => onMjAction?.(node, button),
+                  disabled: !hint.supported || mjBusy,
+              };
+          })
+        : [];
+    const toolbarTools = hasImage
+        ? [...[...baseToolbarTools, ...nodeToolbarTools].filter((tool) => quickImageToolIdSet.has(tool.id as ImageQuickToolId)), ...mjTools]
+        : [...baseToolbarTools, ...nodeToolbarTools, ...extraTools];
     const selectableImageToolbarTools = [...baseToolbarTools, ...nodeToolbarTools].filter((tool) => tool.id !== "retry") as ImageToolbarSettingsTool[];
 
     const closeImageToolSettings = () => {
@@ -295,16 +318,20 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
     );
 }
 
-function ToolbarAction({ title, label, icon, onClick, showLabel, active = false, danger = false }: ToolbarTool & { showLabel: boolean }) {
+function ToolbarAction({ title, label, icon, onClick, showLabel, active = false, danger = false, disabled = false }: ToolbarTool & { showLabel: boolean }) {
     const hasText = showLabel && Boolean(label);
+    const button = (
+        <button type="button" disabled={disabled} className={`group relative flex h-12 items-center whitespace-nowrap px-1.5 ${danger ? "text-[#ef4444]" : ""} ${disabled ? "cursor-not-allowed opacity-40" : ""}`} onClick={onClick} aria-label={title}>
+            <span className={`flex h-9 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition ${disabled ? "" : "group-hover:bg-[#f0f0f1]"} ${active ? "bg-[#eeeeef]" : ""}`}>
+                {icon}
+                {hasText ? <span>{label}</span> : null}
+            </span>
+        </button>
+    );
     return (
-        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
-            <button type="button" className={`group relative flex h-12 items-center whitespace-nowrap px-1.5 ${danger ? "text-[#ef4444]" : ""}`} onClick={onClick} aria-label={title}>
-                <span className={`flex h-9 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition group-hover:bg-[#f0f0f1] ${active ? "bg-[#eeeeef]" : ""}`}>
-                    {icon}
-                    {hasText ? <span>{label}</span> : null}
-                </span>
-            </button>
+        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500, maxWidth: 320 } }}>
+            {/* 禁用按钮本身不触发 hover，包一层 span 才能显示提示 */}
+            {disabled ? <span className="flex h-12 items-center">{button}</span> : button}
         </Tooltip>
     );
 }

@@ -5,7 +5,24 @@ import { storageFileUrl } from "@/services/storage-url";
 import { markUploadProcessing, trackResourceUpload, uploadResourceFile, type ResourceUploadOptions } from "@/services/api/resource-upload";
 
 
-export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
+export type UploadedFile = {
+    url: string;
+    storageKey: string;
+    bytes: number;
+    mimeType: string;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    /** 视频编码被统一成 H.264 时，原文件另存在该 storageKey（下载原视频用）；旧/失败上传可能没有。 */
+    originalStorageKey?: string;
+    originalBytes?: number;
+    originalMimeType?: string;
+    /** 服务端实际保存的视频编码（h264 / hevc / ...）。 */
+    videoCodec?: string;
+    transcoded?: boolean;
+    /** 转码失败且浏览器可能无法解码时为 true；节点会显示明确提示而不是黑屏。 */
+    videoUnsupported?: boolean;
+};
 
 const objectUrls = new Map<string, string>();
 const publicUrls = new Map<string, string>();
@@ -22,9 +39,29 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", opt
         const storageKey = `${prefix}:${nanoid()}`;
         const payload = await uploadResourceFile(storageKey, blob, options, uploadId);
         if (payload?.data?.url) publicUrls.set(storageKey, payload.data.url);
+        if (blob.type.startsWith("video/")) {
+            // 上传入口会把 HEVC 等不兼容视频统一转成 H.264/AAC，保存到同一个 storageKey。
+            // 预览/后续参考必须用服务端归一化后的地址（不能继续用浏览器本地的 HEVC Blob，
+            // 否则 Chrome 仍然黑屏）；尺寸也要从归一化后的视频读取，避免 HEVC 无法解码时拿到 0。
+            const url = storageFileUrl(storageKey);
+            const meta = await readVideoMeta(url);
+            return {
+                url,
+                storageKey,
+                bytes: typeof payload?.data?.bytes === "number" ? payload.data.bytes : blob.size,
+                mimeType: payload?.data?.mimeType || blob.type || "video/mp4",
+                ...meta,
+                originalStorageKey: payload?.data?.originalStorageKey,
+                originalBytes: payload?.data?.originalBytes,
+                originalMimeType: payload?.data?.originalMimeType,
+                videoCodec: payload?.data?.videoCodec,
+                transcoded: Boolean(payload?.data?.transcoded),
+                videoUnsupported: Boolean(payload?.data?.videoUnsupported),
+            };
+        }
         const url = URL.createObjectURL(blob);
         objectUrls.set(storageKey, url);
-        const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : blob.type.startsWith("audio/") ? await readAudioMeta(url) : {};
+        const meta = blob.type.startsWith("audio/") ? await readAudioMeta(url) : {};
         return { url, storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
     });
 }
@@ -80,7 +117,7 @@ export async function setMediaBlob(storageKey: string, blob: Blob, options?: Res
     const kind = blob.type.startsWith("video/") ? "video" : blob.type.startsWith("audio/") ? "audio" : "file";
     return trackResourceUpload(blob, kind, options, async (uploadId) => {
         await uploadResourceFile(storageKey, blob, options, uploadId);
-        const url = URL.createObjectURL(blob);
+        const url = kind === "video" ? storageFileUrl(storageKey) : URL.createObjectURL(blob);
         objectUrls.set(storageKey, url);
         return url;
     });

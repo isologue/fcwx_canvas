@@ -26,11 +26,13 @@ type UserModel struct {
 	// PriceTiers 是按清晰度覆盖的单价，key 为 480p/720p/768p/1080p/2K/4K，值为内部点数单位。
 	PriceTiers map[string]int64 `gorm:"column:price_tiers;type:jsonb;not null;default:'{}';serializer:json" json:"priceTiers"`
 	// DefaultQuality 是请求里识别不到清晰度时使用的档位；空表示回落到 CreditCost。
-	DefaultQuality string    `gorm:"column:default_quality;type:text;not null;default:''" json:"defaultQuality"`
-	SortOrder      int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
-	Enabled        bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
-	CreatedAt      time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
-	UpdatedAt      time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
+	DefaultQuality string `gorm:"column:default_quality;type:text;not null;default:''" json:"defaultQuality"`
+	// MJFastMultiplierBps 是 Midjourney 原生 Fast 模式相对 Relax 价格的倍率（万分比，20000 = 2.00 倍）。
+	MJFastMultiplierBps int64     `gorm:"column:mj_fast_multiplier_bps;type:bigint;not null;default:20000" json:"mjFastMultiplierBps"`
+	SortOrder           int       `gorm:"column:sort_order;type:int;not null;default:0" json:"sortOrder"`
+	Enabled             bool      `gorm:"column:enabled;type:boolean;not null;default:true" json:"enabled"`
+	CreatedAt           time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	UpdatedAt           time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }
 
 func (UserModel) TableName() string { return "user_models" }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ type AiCallLog struct {
 	Username                       string  `json:"username"`
 	Kind                           string  `json:"kind"`
 	Model                          string  `json:"model"`
+	APIPath                        string  `json:"apiPath"`
 	Status                         string  `json:"status"`
 	Reason                         string  `json:"reason"`
 	RequestParams                  any     `json:"requestParams"`
@@ -48,6 +50,7 @@ type RecordAiCallInput struct {
 	UserID                         string
 	Kind                           string
 	Model                          string
+	APIPath                        string
 	Status                         string
 	Reason                         string
 	RequestParams                  any
@@ -97,14 +100,23 @@ func (s *AiCallLogService) Record(input RecordAiCallInput) error {
 	}
 
 	return s.db.Exec(`
-		INSERT INTO ai_call_logs (id, user_id, kind, model, status, reason, request_params, response_result, error_message, duration_seconds, upstream_duration_seconds, local_processing_duration_seconds, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, COALESCE(?, NOW()))
+		INSERT INTO ai_call_logs (id, user_id, kind, model, api_path, status, reason, request_params, response_result, error_message, duration_seconds, upstream_duration_seconds, local_processing_duration_seconds, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?, ?, COALESCE(?, NOW()))
 		ON CONFLICT (id) DO NOTHING`,
-		logID, input.UserID, kind, truncateRunes(input.Model, 200), status, truncateRunes(input.Reason, 500),
+		logID, input.UserID, kind, truncateRunes(input.Model, 200), truncateRunes(strings.TrimSpace(input.APIPath), 500), status, truncateRunes(input.Reason, 500),
 		requestParams, responseResult, errorMessage,
 		input.DurationSeconds, input.UpstreamDurationSeconds, input.LocalProcessingDurationSeconds,
 		input.CreatedAt,
 	).Error
+}
+
+// apiPathFromURL 取上游接口路径（不含域名与查询参数），用于调用日志的「API接口路径」。
+func apiPathFromURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Path == "" {
+		return ""
+	}
+	return parsed.Path
 }
 
 // clampAiCallJSON 把超过上限的参数替换成「截断说明 + 预览」。
@@ -161,7 +173,10 @@ func (s *AiCallLogService) List(input ListAiCallLogsInput) (*ListAiCallLogsResul
 	}
 
 	base := func() *gorm.DB {
-		return s.db.Table("ai_call_logs AS l").Joins("JOIN app_users u ON u.id = l.user_id")
+		// 生成任务日志的 id 就是任务 id：历史记录没有 api_path 时用任务的 target_url 推出接口路径。
+		return s.db.Table("ai_call_logs AS l").
+			Joins("JOIN app_users u ON u.id = l.user_id").
+			Joins("LEFT JOIN generation_jobs g ON g.id = l.id")
 	}
 	applyFilters := func(tx *gorm.DB) *gorm.DB {
 		if aiCallKinds[input.Kind] {
@@ -172,7 +187,7 @@ func (s *AiCallLogService) List(input ListAiCallLogsInput) (*ListAiCallLogsResul
 		}
 		if keyword := strings.TrimSpace(input.Keyword); keyword != "" {
 			like := "%" + keyword + "%"
-			tx = tx.Where("(l.model ILIKE ? OR u.username ILIKE ? OR l.reason ILIKE ?)", like, like, like)
+			tx = tx.Where("(l.model ILIKE ? OR u.username ILIKE ? OR l.reason ILIKE ? OR l.api_path ILIKE ? OR g.target_url ILIKE ?)", like, like, like, like, like)
 		}
 		return tx
 	}
@@ -188,6 +203,8 @@ func (s *AiCallLogService) List(input ListAiCallLogsInput) (*ListAiCallLogsResul
 		Username                       string
 		Kind                           string
 		Model                          string
+		APIPath                        string
+		TargetURL                      string
 		Status                         string
 		Reason                         string
 		RequestParams                  []byte
@@ -201,7 +218,7 @@ func (s *AiCallLogService) List(input ListAiCallLogsInput) (*ListAiCallLogsResul
 	}
 	var rows []row
 	err := applyFilters(base()).
-		Select(`l.id, l.user_id, u.username, l.kind, l.model, l.status, l.reason,
+		Select(`l.id, l.user_id, u.username, l.kind, l.model, l.api_path, COALESCE(g.target_url, '') AS target_url, l.status, l.reason,
 			l.request_params, l.response_result, l.error_message,
 			COALESCE(l.duration_seconds, 0) AS duration_seconds,
 			COALESCE(l.upstream_duration_seconds, 0) AS upstream_duration_seconds,
@@ -216,12 +233,17 @@ func (s *AiCallLogService) List(input ListAiCallLogsInput) (*ListAiCallLogsResul
 
 	logs := make([]AiCallLog, 0, len(rows))
 	for _, item := range rows {
+		apiPath := strings.TrimSpace(item.APIPath)
+		if apiPath == "" {
+			apiPath = apiPathFromURL(item.TargetURL)
+		}
 		logs = append(logs, AiCallLog{
 			ID:                             item.ID,
 			UserID:                         item.UserID,
 			Username:                       item.Username,
 			Kind:                           item.Kind,
 			Model:                          item.Model,
+			APIPath:                        apiPath,
 			Status:                         item.Status,
 			Reason:                         item.Reason,
 			RequestParams:                  decodeJSONOrNil(item.RequestParams),

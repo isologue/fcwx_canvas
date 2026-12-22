@@ -50,6 +50,18 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		response.Abort(c, 400, 400, "缺少上游 URL")
 		return
 	}
+	// Midjourney II 的生成与动作统一走生成任务（/api/generation/jobs）：任务入口会做
+	// 源任务归属、回源渠道与档位校验。旧代理没有这套校验，直接拒绝，避免绕过归属检查
+	// 或按伪造的模型/提示词少扣点。
+	if service.IsMidjourneyEndpointURL(targetURL) {
+		response.Abort(c, 400, 400, "Midjourney II 请求请通过生成任务提交")
+		return
+	}
+	// Midjourney 原生异步协议同样必须走生成任务入口：动作回源、操作计价与任务归属都在任务层校验。
+	if service.IsMidjourneyNativeEndpointURL(targetURL) {
+		response.Abort(c, 400, 400, "Midjourney 原生请求请通过生成任务提交")
+		return
+	}
 
 	// 前端用 ?credential= 指明使用哪把密钥（渠道下的接入点），服务端据此取真实密钥/协议；
 	// 同时兼容 X-Canvas-Credential 头。都不传说明请求不带托管密钥，也无法计费。
@@ -83,14 +95,24 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	contentType := strings.ToLower(c.GetHeader("Content-Type"))
 	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 		// 需要读出 model 才能算钱，因此把 JSON 体收进内存（限制大小，避免被超大请求打爆）。
-		// multipart 先流式交给后面；BYOK 不需要平台计费，普通请求再缓存解析 model。
+		// multipart 在下面缓存解析 model（BYOK 写请求同样要授权/校验重复 model）；
+		// 管理员切到渠道模式且没有 um 时保持原样流式转发。
 		if strings.HasPrefix(contentType, "application/json") {
 			raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBillableBodyBytes))
 			if err != nil {
 				response.Abort(c, 400, 400, "读取请求体失败")
 				return
 			}
-			modelName = extractModelName(raw)
+			if fieldErr := service.ValidateBillingJSON(raw, apiFormat); fieldErr != nil {
+				response.Abort(c, 400, 400, fieldErr.Error())
+				return
+			}
+			extractedModel, modelErr := service.ExtractJSONModelStrict(raw)
+			if modelErr != nil {
+				response.Abort(c, 400, 400, modelErr.Error())
+				return
+			}
+			modelName = extractedModel
 			rawBody = raw
 			body = bytes.NewReader(raw)
 		} else {
@@ -102,35 +124,19 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 	// 地址上的模型才是上游实际路由的模型：body 同时声明了不同的 model 属于自相矛盾，
 	// 必须拒绝，否则可以「按便宜模型校验扣费、按地址调用昂贵模型」。
 	urlModel := extractModelFromURL(targetURL)
-	if urlModel != "" {
-		if modelName != "" && !strings.EqualFold(modelName, urlModel) {
-			response.Abort(c, 400, 400, fmt.Sprintf("请求体模型 %q 与地址中的模型 %q 不一致", modelName, urlModel))
-			return
-		}
-		modelName = urlModel
-	}
 
-	// BYOK：用户绑定 MOAI 且渠道属于同一条中转时，用用户自己的 API Key，不扣平台点数。
-	// 指定分组失败不换组；自动模式按价格顺序尝试全部候选分组。
-	if route, applicable, byokErr := h.wallet.Plan(session.ID, credentialID, modelName); applicable {
-		if byokErr != nil {
-			response.Abort(c, 400, 400, byokErr.Error())
-			return
-		}
-		h.forwardBYOK(c, session, route, targetURL, credentialID, rawBody, modelName)
-		return
-	} else if byokErr != nil {
-		response.Abort(c, 500, 500, byokErr.Error())
-		return
-	}
-
-	// multipart（参考图/视频）也要拿到 model 才能校验候选并按秒计费。
-	// BYOK 已在上方直接转发；这里只处理走平台点数的请求。管理员切到渠道模式且没有 um 时保持原样流式转发。
+	// multipart（参考图/视频）必须在 BYOK 判断之前解析出 model：
+	// BYOK 只是免平台扣点，写请求仍要校验用户模型/候选；重复/冲突的 model 也必须先拒绝。
+	// 管理员切到渠道模式且没有 um 时保持原样流式转发（既有调试路径）。
 	if strings.HasPrefix(contentType, "multipart/form-data") && credentialID != "" && (session.Role != "admin" || userModelID != "") {
 		file, fields, err := bufferMultipartBody(c)
 		if err != nil {
 			if errors.Is(err, errMultipartBodyTooLarge) {
 				response.Abort(c, 413, 413, "参考文件过大，无法计费校验")
+				return
+			}
+			if errors.Is(err, service.ErrBillingModelConflict) || errors.Is(err, service.ErrInvalidBillingSeconds) {
+				response.Abort(c, 400, 400, err.Error())
 				return
 			}
 			response.Abort(c, 400, 400, "读取 multipart 请求失败")
@@ -148,6 +154,40 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		multipartHasSeconds = fields.HasSeconds
 		multipartQualities = billingCandidates(fields.Resolutions, fields.Qualities, imageEndpoint)
 	}
+	// 地址模型与请求体/表单模型不一致时必须拒绝（multipart 的 model 在上方才解析出来）。
+	if urlModel != "" {
+		if modelName != "" && !strings.EqualFold(modelName, urlModel) {
+			response.Abort(c, 400, 400, fmt.Sprintf("请求体模型 %q 与地址中的模型 %q 不一致", modelName, urlModel))
+			return
+		}
+		modelName = urlModel
+	}
+
+	// BYOK：用户绑定 MOAI 且渠道属于同一条中转时，用用户自己的 API Key，不扣平台点数。
+	// 指定分组失败不换组；自动模式按价格顺序尝试全部候选分组。
+	// 写请求仍必须先过用户模型/候选授权（跳过平台扣点不等于跳过授权）。
+	if route, applicable, byokErr := h.wallet.Plan(session.ID, credentialID, modelName); applicable {
+		if byokErr != nil {
+			response.Abort(c, 400, 400, byokErr.Error())
+			return
+		}
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
+			if authErr := h.authorizeGenerationWrite(session, credentialID, modelName, userModelID); authErr != nil {
+				if isUserModelAuthorizationError(authErr) {
+					response.Abort(c, 403, 403, authErr.Error())
+				} else {
+					response.Abort(c, 500, 500, authErr.Error())
+				}
+				return
+			}
+		}
+		h.forwardBYOK(c, session, route, targetURL, credentialID, rawBody, body, modelName)
+		return
+	} else if byokErr != nil {
+		response.Abort(c, 500, 500, byokErr.Error())
+		return
+	}
+
 	// 只有能识别出模型的请求才计费；查询类或非生成类请求不扣点。
 	seconds, bodyHasSeconds, err := extractSecondsField(rawBody)
 	if err != nil {
@@ -196,7 +236,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 			response.Abort(c, 400, 400, err.Error())
 			return
 		}
-		if errors.Is(err, service.ErrUserModelRequired) || errors.Is(err, service.ErrUserModelUnavailable) || errors.Is(err, service.ErrUserModelMismatch) || errors.Is(err, service.ErrModelUnidentifiable) {
+		if isUserModelAuthorizationError(err) {
 			response.Abort(c, 403, 403, err.Error())
 			return
 		}
@@ -255,7 +295,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 // forwardBYOK 用用户自己的 MOAI API Key 转发请求：
 //   - 指定分组：只试这一组，失败直接返回，不换组；
 //   - 自动分组：按价格顺序逐个尝试（有几个组就试几个），不可重试错误立即停止。
-func (h *ProxyHandler) forwardBYOK(c *gin.Context, session *auth.Session, route *service.BYOKRoute, targetURL, credentialID string, rawBody []byte, modelName string) {
+func (h *ProxyHandler) forwardBYOK(c *gin.Context, session *auth.Session, route *service.BYOKRoute, targetURL, credentialID string, rawBody []byte, bodyReader io.Reader, modelName string) {
 	if len(route.Groups) == 0 {
 		response.Abort(c, 400, 400, "没有可用的 MOAI 分组")
 		return
@@ -284,7 +324,7 @@ func (h *ProxyHandler) forwardBYOK(c *gin.Context, session *auth.Session, route 
 		if rawBody != nil {
 			body = bytes.NewReader(rawBody)
 		} else {
-			body = c.Request.Body
+			body = bodyReader
 		}
 		resp, err := h.service.Do(service.ProxyRequest{
 			CredentialID: credentialID,
@@ -417,16 +457,26 @@ func extractModelFromURL(raw string) string {
 	return ""
 }
 
-// extractModelName 从 JSON 请求体里取 model 字段。
-// 取不到（例如 /models 列表、任务轮询）就不计费。
-func extractModelName(raw []byte) string {
-	var payload struct {
-		Model string `json:"model"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(payload.Model)
+// isUserModelAuthorizationError 判断是否为用户模型/候选授权类错误（代理入口统一映射 403）。
+func isUserModelAuthorizationError(err error) bool {
+	return errors.Is(err, service.ErrUserModelRequired) ||
+		errors.Is(err, service.ErrUserModelUnavailable) ||
+		errors.Is(err, service.ErrUserModelMismatch) ||
+		errors.Is(err, service.ErrModelUnidentifiable)
+}
+
+// authorizeGenerationWrite 校验 BYOK 写请求的用户模型授权（不扣点）。
+// 与生成任务共用 CreditService.AuthorizeGenerationWrite，避免「BYOK 免扣点就跳过候选校验」。
+func (h *ProxyHandler) authorizeGenerationWrite(session *auth.Session, credentialID, modelName, userModelID string) error {
+	return h.credits.AuthorizeGenerationWrite(service.ChargeForGenerationInput{
+		UserID:        session.ID,
+		Role:          session.Role,
+		CredentialID:  credentialID,
+		UserModelID:   userModelID,
+		ModelName:     modelName,
+		BillableWrite: true,
+		SkipCharge:    true,
+	})
 }
 
 // chargeBeforeGenerate 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
@@ -479,6 +529,7 @@ const maxMultipartBillableBodyBytes = 512 << 20 // 512 MiB
 
 type multipartBillingFields struct {
 	Model       string
+	HasModel    bool
 	Seconds     int64
 	HasSeconds  bool
 	Resolutions []string
@@ -528,12 +579,30 @@ func bufferMultipartBody(c *gin.Context) (*os.File, multipartBillingFields, erro
 		}
 		switch part.FormName() {
 		case "model":
-			value, err := io.ReadAll(io.LimitReader(part, 4096))
+			value, err := io.ReadAll(io.LimitReader(part, 4097))
 			if err != nil {
 				cleanup()
 				return nil, multipartBillingFields{}, err
 			}
-			fields.Model = strings.TrimSpace(string(value))
+			if len(value) > 4096 {
+				cleanup()
+				return nil, multipartBillingFields{}, errors.New("multipart model 字段过长")
+			}
+			// 与 service.ParseBillingParams 的 parseMultipartBilling 保持一致：
+			// 重复 model 只要出现不同取值就拒绝（原始 body 会原样转发，上游可能按首值或末值解析）；
+			// 相同值可以接受，空值忽略。
+			text := strings.TrimSpace(string(value))
+			if text == "" {
+				continue
+			}
+			if fields.HasModel {
+				if !strings.EqualFold(fields.Model, text) {
+					cleanup()
+					return nil, multipartBillingFields{}, fmt.Errorf("%w: multipart 里出现多个不同的 model 字段（%q 与 %q）", service.ErrBillingModelConflict, fields.Model, text)
+				}
+				continue
+			}
+			fields.Model, fields.HasModel = text, true
 		case "seconds", "duration":
 			value, err := io.ReadAll(io.LimitReader(part, 64))
 			if err != nil {
@@ -547,7 +616,7 @@ func bufferMultipartBody(c *gin.Context) (*os.File, multipartBillingFields, erro
 			}
 			if fields.HasSeconds && fields.Seconds != parsed {
 				cleanup()
-				return nil, multipartBillingFields{}, errors.New("seconds 与 duration 不一致")
+				return nil, multipartBillingFields{}, fmt.Errorf("%w: multipart 里 seconds 与 duration 不一致（%d 与 %d）", service.ErrInvalidBillingSeconds, fields.Seconds, parsed)
 			}
 			fields.Seconds, fields.HasSeconds = parsed, true
 		case "resolution", "vquality", "size":
@@ -643,7 +712,10 @@ func isImageBillingEndpoint(targetURL string) bool {
 		return false
 	}
 	path := strings.ToLower(parsed.Path)
-	return strings.Contains(path, "/images/generations") || strings.Contains(path, "/images/edits")
+	if strings.Contains(path, "/images/generations") || strings.Contains(path, "/images/edits") {
+		return true
+	}
+	return false
 }
 
 // extractBillingQualities 从 JSON 请求体里取清晰度/质量候选。

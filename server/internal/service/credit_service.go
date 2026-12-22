@@ -75,10 +75,10 @@ func userModelAllowsCandidateInTx(tx *gorm.DB, userModelID, credentialID, modelN
 // UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
 // qualities 是请求里识别到的清晰度候选，按档位价取最高的一档。
 func (s *CreditService) UserModelCost(userModelID string, seconds int64, imageContext bool, qualities ...string) (int64, string, error) {
-	return userModelCostInTx(s.db, userModelID, seconds, imageContext, qualities...)
+	return userModelCostInTx(s.db, userModelID, seconds, imageContext, "", qualities...)
 }
 
-func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageContext bool, qualities ...string) (int64, string, error) {
+func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageContext bool, midjourneyMode string, qualities ...string) (int64, string, error) {
 	var item model.UserModel
 	if err := tx.Model(&model.UserModel{}).
 		Joins("JOIN user_model_groups g ON g.id = user_models.group_id").
@@ -95,6 +95,10 @@ func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageCont
 			return 0, "", ErrInvalidBillingSeconds
 		}
 		cost = cost * seconds
+	}
+	// Fast 只影响平台点数：先算完整 Relax 价格（含档位/HD/动作/按秒），再乘用户模型的 Fast 倍率。
+	if strings.EqualFold(strings.TrimSpace(midjourneyMode), "fast") {
+		cost = ApplyMJFastMultiplier(cost, item.MJFastMultiplierBps)
 	}
 	return cost, item.Name, nil
 }
@@ -183,6 +187,10 @@ type ChargeForGenerationInput struct {
 	Qualities     []string
 	RequestID     string
 	BillableWrite bool
+	// MidjourneyMode 仅原生 MJ 的 Fast 模式传 "fast"；其它协议/Relax 为空或 "relax"。
+	MidjourneyMode string
+	// SkipCharge 仅跳过平台扣点，仍须通过用户模型与候选校验（BYOK）。
+	SkipCharge bool
 }
 
 // ChargeForGeneration 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
@@ -206,37 +214,72 @@ func (s *CreditService) ChargeForGeneration(input ChargeForGenerationInput) (Cha
 }
 
 func (s *CreditService) chargeForGeneration(tx *gorm.DB, input ChargeForGenerationInput) (ChargeResult, error) {
+	cost, modelName, skipped, err := s.quoteForGeneration(tx, input)
+	if err != nil {
+		return ChargeResult{}, err
+	}
+	if skipped {
+		return ChargeResult{Skipped: true}, nil
+	}
+	input.ModelName = modelName
+	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
+	return chargeInTx(tx, input.UserID, input.CredentialID, input.UserModelID, cost, input.ModelName, input.RequestID)
+}
+
+// QuoteForGeneration 只校验并计算本次生成预计消耗的点数（内部单位），不扣点；规则与 chargeForGeneration 完全一致。
+func (s *CreditService) QuoteForGeneration(input ChargeForGenerationInput) (int64, string, error) {
+	cost, modelName, _, err := s.quoteForGeneration(s.db, input)
+	return cost, modelName, err
+}
+
+// AuthorizeGenerationWrite 只做生成写请求的用户模型/候选授权校验，不扣点。
+// 供 BYOK 代理写请求复用：BYOK 免平台扣点，但不免用户模型启用状态与「密钥 + 模型」候选校验；
+// 管理员不选用户模型的渠道调试仍按既有规则放行。
+func (s *CreditService) AuthorizeGenerationWrite(input ChargeForGenerationInput) error {
+	input.BillableWrite = true
+	input.SkipCharge = true
+	_, _, _, err := s.quoteForGeneration(s.db, input)
+	return err
+}
+
+// quoteForGeneration 是计费校验与定价的唯一实现：扣点与费用预估都走这里，避免两套规则。
+// skipped 表示这次请求不需要平台扣点（BYOK / 无托管密钥 / 管理员渠道调试）。
+func (s *CreditService) quoteForGeneration(tx *gorm.DB, input ChargeForGenerationInput) (cost int64, modelName string, skipped bool, err error) {
 	// 只有「创建生成任务」的写请求才扣点；轮询、查询类请求不扣。
 	if !input.BillableWrite {
-		return ChargeResult{Skipped: true}, nil
+		return 0, input.ModelName, true, nil
 	}
 	// 没有托管密钥的请求不走平台计费，只可能是外部地址直连/调试。
 	if input.CredentialID == "" {
-		return ChargeResult{Skipped: true}, nil
+		return 0, input.ModelName, true, nil
 	}
 	if input.UserModelID == "" {
 		// 管理员切到「渠道」模式调试时不扣点；普通用户不允许绕过用户模型直接白嫖托管渠道。
 		if input.Role == "admin" {
-			return ChargeResult{Skipped: true}, nil
+			return 0, input.ModelName, true, nil
 		}
-		return ChargeResult{}, ErrUserModelRequired
+		return 0, "", false, ErrUserModelRequired
 	}
-	cost, displayName, err := userModelCostInTx(tx, input.UserModelID, input.Seconds, input.ImageContext, input.Qualities...)
+	cost, displayName, err := userModelCostInTx(tx, input.UserModelID, input.Seconds, input.ImageContext, input.MidjourneyMode, input.Qualities...)
 	if err != nil {
-		return ChargeResult{}, ErrUserModelUnavailable
+		return 0, "", false, ErrUserModelUnavailable
 	}
 	// 防止拿便宜的 um 搭配更贵的渠道模型：写请求必须能识别出模型，并校验「密钥 + 模型」候选。
 	if input.ModelName == "" {
-		return ChargeResult{}, ErrModelUnidentifiable
+		return 0, "", false, ErrModelUnidentifiable
 	}
 	if !userModelAllowsCandidateInTx(tx, input.UserModelID, input.CredentialID, input.ModelName) {
-		return ChargeResult{}, ErrUserModelMismatch
+		return 0, "", false, ErrUserModelMismatch
 	}
 	if displayName != "" {
-		input.ModelName = displayName
+		modelName = displayName
+	} else {
+		modelName = input.ModelName
 	}
-	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
-	return chargeInTx(tx, input.UserID, input.CredentialID, input.UserModelID, cost, input.ModelName, input.RequestID)
+	if input.SkipCharge {
+		return 0, modelName, true, nil
+	}
+	return cost, modelName, false, nil
 }
 
 // markChargeSettledSuccess 是事务内版本，供生成任务的终态结算与状态更新放进同一事务。

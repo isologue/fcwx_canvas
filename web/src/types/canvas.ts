@@ -1,3 +1,6 @@
+import type { GenerationJobMidjourneyActions } from "@/services/api/generation-jobs";
+import type { MidjourneyActionSource } from "@/types/image-generation";
+
 export type Position = {
     x: number;
     y: number;
@@ -39,7 +42,7 @@ export type CanvasGenerationTaskMetadata = {
     createdAt: number;
     lastPolledAt?: number;
     progress?: number;
-    phase: "waiting" | "rendering";
+    phase: "waiting" | "rendering" | "paused" | "cancelling";
     resultReceivedAt?: number;
     referenceImageCount?: number;
     hasMask?: boolean;
@@ -89,8 +92,10 @@ export type CanvasNodeMetadata = {
     vquality?: string;
     generateAudio?: string;
     watermark?: string;
-    videoMode?: string;
-    audioVoice?: string;
+        videoMode?: string;
+        /** Midjourney 原生协议速度：relax / fast；节点级保存，重试沿用。 */
+        mjSpeed?: "relax" | "fast";
+        audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;
     audioInstructions?: string;
@@ -110,7 +115,23 @@ export type CanvasNodeMetadata = {
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
+    /** 视频原文件：HEVC 等被自动转成 H.264 预览后，原文件另存在此键，供「下载原视频」。 */
+    originalStorageKey?: string;
+    originalBytes?: number;
+    originalMimeType?: string;
+    /** 服务端实际保存的视频编码（h264 / hevc / ...）；旧节点可能没有。 */
+    videoCodec?: string;
+    transcoded?: boolean;
+    videoUnsupported?: boolean;
     generationTask?: CanvasGenerationTaskMetadata;
+    generationSubmissionPending?: boolean;
+    generationCancellationPending?: boolean;
+    /** Midjourney II：上游任务号与 U/V 动作按钮，用于继续放大、变体。 */
+    mj?: GenerationJobMidjourneyActions;
+    /** Midjourney II：本节点结果由哪个动作产生（失败后「重试」按原动作重新提交）。 */
+    mjAction?: MidjourneyActionSource;
+    /** 画布生成操作版本：每次生成/重试/动作写入新值，用于丢弃旧取消结果的迟到回调。 */
+    generationOperationId?: string;
     waitingDurationMs?: number;
     renderDurationMs?: number;
     videoTaskId?: string;

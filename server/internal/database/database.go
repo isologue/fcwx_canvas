@@ -71,6 +71,9 @@ func Migrate(db *gorm.DB) error {
 	if err := ensureUserFileJobID(db); err != nil {
 		return err
 	}
+	if err := ensureAiCallLogAPIPath(db); err != nil {
+		return err
+	}
 	if err := ensureTransactionTypeConstraint(db); err != nil {
 		return err
 	}
@@ -183,6 +186,35 @@ func ensureUserFileJobID(db *gorm.DB) error {
 	}
 	if err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_user_files_job_id ON user_files (user_id, job_id)`).Error; err != nil {
 		return fmt.Errorf("建立文件表任务索引失败: %w", err)
+	}
+	return nil
+}
+
+// ensureAiCallLogAPIPath 给已存在的 ai_call_logs 补 api_path 列。
+// 调用日志的旧表不在 AutoMigrate 里，新列必须显式补；已有记录留空，
+// 查询时对任务日志会回退用 generation_jobs.target_url 推出路径。
+func ensureAiCallLogAPIPath(db *gorm.DB) error {
+	var tableExists bool
+	if err := db.Raw(`SELECT EXISTS (
+		SELECT 1 FROM information_schema.tables WHERE table_name = 'ai_call_logs'
+	)`).Scan(&tableExists).Error; err != nil {
+		return fmt.Errorf("检查调用日志表失败: %w", err)
+	}
+	if !tableExists {
+		return nil
+	}
+	var columnExists bool
+	if err := db.Raw(`SELECT EXISTS (
+		SELECT 1 FROM information_schema.columns
+		WHERE table_name = 'ai_call_logs' AND column_name = 'api_path'
+	)`).Scan(&columnExists).Error; err != nil {
+		return fmt.Errorf("检查调用日志表结构失败: %w", err)
+	}
+	if columnExists {
+		return nil
+	}
+	if err := db.Exec(`ALTER TABLE ai_call_logs ADD COLUMN api_path text NOT NULL DEFAULT ''`).Error; err != nil {
+		return fmt.Errorf("补充调用日志接口路径字段失败: %w", err)
 	}
 	return nil
 }

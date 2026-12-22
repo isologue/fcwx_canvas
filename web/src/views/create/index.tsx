@@ -17,37 +17,39 @@ import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { useModelProtocol } from "@/hooks/use-model-protocol";
-import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, finalizeImageLog, PAGE_SWITCH_PAUSE_NOTICE } from "@/lib/image-generation-log";
+import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, effectiveImageCount, finalizeImageLog, generatedImageFromJobItem, imageJobExtraItems, planInterruptedImageItem } from "@/lib/image-generation-log";
+import { withSystemPrompt } from "@/lib/generation-prompt";
 import type { ItemRequestMeta } from "@/types/image-generation";
 import { buildEditableFileImages } from "@/lib/editable-file-references";
 import { referenceImageBytes, referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { isNonRetryableGenerationError, shortGenerationError } from "@/lib/generation-retry";
-import { requestImageJob } from "@/services/api/image";
+import { requestImageJob, requestMidjourneyActionJob } from "@/services/api/image";
 import { requestAudioJob } from "@/services/api/audio";
 import { audioFormatLabel, audioFormatOptions, audioSpeedLabel, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
 import { requestVideoJob } from "@/services/api/video";
 import { downloadEditableFile, importEditableFileUrls, requestFileJob } from "@/services/api/editable-files";
 import type { EditableFileKind, EditableFileResult } from "@/types/file-generation";
-import { cancelGenerationJob, generationJobFailure, generationJobItemUrl, generationJobItems, isGenerationUnfinishedError, waitGenerationJob, type GenerationJobItem } from "@/services/api/generation-jobs";
+import { cancelGenerationJob, generationJobFailure, generationJobItemUrl, generationJobItems, generationJobMidjourney, isGenerationUnfinishedError, waitGenerationJob, type GenerationJobView } from "@/services/api/generation-jobs";
 import { deleteStoredImages, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { storageFileUrl } from "@/services/storage-url";
 import { uploadMediaFile } from "@/services/file-storage";
 import { buildVideoConfig } from "@/lib/video-config";
+import { useMidjourneyEstimate } from "@/hooks/use-midjourney-estimate";
 import { createUserLogStore } from "@/services/user-log-store";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { modelOptionName, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig, type MidjourneySpeed } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
-import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelImageUnitPrice, userModelUnitPrice, userModelsByCapability } from "@/stores/use-user-model-store";
+import { estimateUserModelCost, findUserModel, formatUserModelCost, isUserModelValue, resolveUserModelCandidates, useUserModelStore, userModelIdOf, userModelImageUnitPrice, userModelMjFastMultiplier, userModelUnitPrice, userModelsByCapability } from "@/stores/use-user-model-store";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import type { GeneratedImage, GenerationLog, ImageGenerationLogItem, LogMediaResult } from "@/types/image-generation";
+import type { GeneratedImage, GenerationLog, ImageGenerationLogItem, LogMediaResult, MidjourneyActionSource } from "@/types/image-generation";
 
 import { AspectPill, CompactParamsPill, CountPill, ModePill, SliderPill, type CompactParamGroup, type ParamOption } from "./components/param-controls";
 import { FileCarousel, PendingElapsedText, ResultCarousel, VideoCarousel, type QuickFileResult, type QuickVideoResult } from "./components/result-carousels";
 import { PromptExpandOverlay } from "./components/prompt-expand";
 import { ModelSourcePicker } from "./components/model-source-picker";
-import { MidjourneyParamsButton } from "./components/midjourney-params";
+import { MidjourneyParamsButton } from "@/components/midjourney-params";
 
 /*
  * 注意：项目里有一条未分层的 `input, button, select { color: inherit }` 规则，
@@ -212,20 +214,6 @@ const MODES: Array<{ key: CreateMode; label: string }> = [
     { key: "audio", label: "音频" },
 ];
 
-/** 后端任务产物已经转存到本站存储，直接转成展示用的 GeneratedImage。 */
-function generatedImageFromJobItem(item: GenerationJobItem, durationMs: number): GeneratedImage {
-    return {
-        id: item.storageKey,
-        dataUrl: generationJobItemUrl(item),
-        storageKey: item.storageKey,
-        durationMs,
-        width: item.width || 0,
-        height: item.height || 0,
-        bytes: item.bytes,
-        mimeType: item.mimeType,
-    };
-}
-
 /** 文件任务的 job.result 是上游最终响应，主文件/素材包地址可能在根上或包在 result 里。 */
 function editableFileJobResult(result: unknown) {
     const payload = (result ?? {}) as { id?: string; result?: EditableFileResult; primary_url?: string; zip_url?: string };
@@ -332,7 +320,13 @@ const lastSlotSubmittedRef = useRef(false);
      */
     // 图片链路同样按模型解析协议：Midjourney 走自己的参数与同步请求。
     const imageProtocol = useModelProtocol(effectiveConfig.imageModel || model);
-    const isMidjourneyImage = imageProtocol.apiFormat === "midjourney";
+    const isMidjourneyImage = imageProtocol.apiFormat === "midjourney" || imageProtocol.apiFormat === "midjourney_ii" || imageProtocol.apiFormat === "midjourney_native";
+    // MJ II 一次提交固定 1 个任务（单次出图是一组候选图），隐藏的数量选择器不能再生效；
+    // 但不清空用户的数量偏好，切回普通模型后原来的数量还在。
+    const isMidjourneyIIImage = mode === "image" && (imageProtocol.apiFormat === "midjourney_ii" || imageProtocol.apiFormat === "midjourney_native");
+    const isNativeMidjourneyImage = mode === "image" && imageProtocol.apiFormat === "midjourney_native";
+    const mjSpeed: MidjourneySpeed = isNativeMidjourneyImage && effectiveConfig.mjSpeed === "fast" ? "fast" : "relax";
+    const effectiveCount = mode === "image" ? effectiveImageCount(imageProtocol.apiFormat, count) : count;
     const isGeminiImage = imageProtocol.apiFormat === "gemini";
     const videoProtocol = useModelProtocol(videoModel);
     const isMiniMaxVideo = videoProtocol.apiFormat === "minimax";
@@ -348,16 +342,20 @@ const lastSlotSubmittedRef = useRef(false);
         if (mode === "audio") return findUserModel(userModelGroups, effectiveConfig.audioModel || effectiveConfig.model);
         return findUserModel(userModelGroups, model);
     }, [mode, userModelGroups, effectiveConfig.videoModel, effectiveConfig.fileModel, effectiveConfig.model, model]);
+    const mjFastMultiplier = userModelMjFastMultiplier(activeUserModel);
+    const mjFastSuffix = isNativeMidjourneyImage && mjSpeed === "fast" ? `（Fast ×${Number.isInteger(mjFastMultiplier) ? mjFastMultiplier : mjFastMultiplier.toFixed(2)}）` : "";
     const videoSecondsValue = Math.max(1, Math.round(Number(effectiveConfig.videoSeconds) || 1));
     const estimatedCost = useMemo(
         () =>
-            estimateUserModelCost(activeUserModel, {
-                count: mode === "image" ? count : 1,
-                seconds: mode === "video" ? videoSecondsValue : undefined,
-                quality: mode === "image" ? (isGeminiImage ? undefined : effectiveConfig.quality) : mode === "video" ? videoQualityValue : undefined,
-                resolution: mode === "image" ? effectiveConfig.resolution : undefined,
-            }),
-        [activeUserModel, mode, count, videoSecondsValue, videoQualityValue, effectiveConfig.quality, effectiveConfig.resolution, isGeminiImage],
+            isMidjourneyIIImage
+                ? 0
+                : estimateUserModelCost(activeUserModel, {
+                      count: mode === "image" ? effectiveCount : 1,
+                      seconds: mode === "video" ? videoSecondsValue : undefined,
+                      quality: mode === "image" ? (isGeminiImage ? undefined : effectiveConfig.quality) : mode === "video" ? videoQualityValue : undefined,
+                      resolution: mode === "image" ? effectiveConfig.resolution : undefined,
+                  }),
+        [activeUserModel, mode, effectiveCount, videoSecondsValue, videoQualityValue, effectiveConfig.quality, effectiveConfig.resolution, isGeminiImage, isMidjourneyIIImage],
     );
     // 模型是否可用于生成：用户模型查用户模型列表（有候选会在生成时解析），渠道模型走原检查。
     const modelReady = useCallback(
@@ -378,9 +376,12 @@ const lastSlotSubmittedRef = useRef(false);
         if (!activeUserModel || estimatedCost <= 0) return "";
         const unitPrice = mode === "image" ? userModelImageUnitPrice(activeUserModel, effectiveConfig.resolution, isGeminiImage ? undefined : effectiveConfig.quality) : userModelUnitPrice(activeUserModel, mode === "video" ? videoQualityValue : undefined);
         if (activeUserModel.billingMode === "per_second") return `${unitPrice} 点/秒 × ${videoSecondsValue}s`;
-        const units = mode === "image" ? count : 1;
+        const units = mode === "image" ? effectiveCount : 1;
         return `${unitPrice} 点/次 × ${units}`;
-    }, [activeUserModel, estimatedCost, mode, count, videoSecondsValue, videoQualityValue, effectiveConfig.resolution, effectiveConfig.quality, isGeminiImage]);
+    }, [activeUserModel, estimatedCost, mode, effectiveCount, videoSecondsValue, videoQualityValue, effectiveConfig.resolution, effectiveConfig.quality, isGeminiImage]);
+    // Midjourney II 预估价由后端按提示词参数统一计算（与真实扣费同一套档位）；加载中/失败仍显示「按实际参数计费」。
+    // 传入与提交一致的提示词（trim 后；系统提示词由 hook 按真实请求同一逻辑拼接）。
+    const mjEstimate = useMidjourneyEstimate({ enabled: isMidjourneyIIImage && Boolean(activeUserModel), model, prompt: prompt.trim(), speed: isNativeMidjourneyImage ? mjSpeed : undefined });
 
     const setLogState = useCallback((next: GenerationLog[]) => {
         logsRef.current = next;
@@ -409,6 +410,62 @@ const lastSlotSubmittedRef = useRef(false);
         },
         [patchLog],
     );
+
+    /**
+     * 图片任务成功后的统一落地：主条目写成功结果，其余候选图追加为独立结果。
+     * 正常等待、刷新恢复、Midjourney 动作三个入口共用；追加前按 storageKey 去重，
+     * 避免刷新恢复时重复插入。计费来源（byok）以本次任务返回的为准。
+     */
+    const applyImageJobSuccess = (logId: string, itemId: string, job: GenerationJobView, durationMs: number) => {
+        const allJobItems = generationJobItems(job);
+        // Midjourney 原生协议会额外转存一张四宫格（role=grid），不参与分图数量与 U1–U4 的图序对应。
+        const jobItems = allJobItems.filter((item) => item.role !== "grid");
+        const gridJobItem = allJobItems.find((item) => item.role === "grid");
+        const raw = jobItems[0];
+        if (!raw) throw new Error("任务已完成，但没有返回图片");
+        const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+        const requestMeta: ItemRequestMeta = {
+            ...(current?.requestMeta || {}),
+            byok: Boolean(job.byok),
+            ...(job.midjourneyMode ? { midjourneyMode: job.midjourneyMode } : {}),
+        };
+        const mj = generationJobMidjourney(job) || undefined;
+        const mjGrid = gridJobItem ? generatedImageFromJobItem(gridJobItem, durationMs) : undefined;
+        patchLog(logId, (entry) => {
+            // Midjourney 一个任务的多张结果共享同一个 taskId/按钮组；每张图记下自己在组内的序号，
+            // 前端据此把 U1/V1、U2/V2 分到对应图下方。已存在的候选图（刷新恢复/重复落地）也补齐分组信息。
+            let items = entry.items.map((item) => {
+                if (item.id === itemId) {
+                    return {
+                        ...item,
+                        status: "success" as const,
+                        image: generatedImageFromJobItem(raw, durationMs),
+                        waitingDurationMs: durationMs,
+                        renderDurationMs: 0,
+                        error: undefined,
+                        notice: undefined,
+                        mj,
+                        mjSlot: mj ? 1 : undefined,
+                        mjTotal: mj ? jobItems.length : undefined,
+                        mjGrid: mj ? mjGrid : undefined,
+                        requestMeta,
+                    };
+                }
+                if (!mj || !item.image?.storageKey) return item;
+                const jobIndex = jobItems.findIndex((jobItem) => jobItem.storageKey === item.image?.storageKey);
+                return jobIndex >= 0 ? { ...item, mj, mjSlot: jobIndex + 1, mjTotal: jobItems.length } : item;
+            });
+            if (jobItems.length > 1) {
+                const extras = imageJobExtraItems(items, itemId, jobItems, durationMs, requestMeta).map((extra) => {
+                    const jobIndex = jobItems.findIndex((jobItem) => jobItem.storageKey === extra.image?.storageKey);
+                    return mj && jobIndex >= 0 ? { ...extra, mj, mjSlot: jobIndex + 1, mjTotal: jobItems.length } : extra;
+                });
+                if (extras.length) items = [...items, ...extras];
+            }
+            return { ...entry, items };
+        });
+        persistLog(logId);
+    };
 
     /*
      * 补转存：记录里的图如果只有上游临时地址、没有 storageKey（比如转存还没跑完就刷新了），
@@ -816,6 +873,8 @@ const lastSlotSubmittedRef = useRef(false);
     const itemAbortsRef = useRef(new Map<string, AbortController>());
     // 用户主动取消过的条目：和「切页面卸载」区分开，前者标记失败，后者保留任务等待恢复。
     const itemCanceledRef = useRef(new Set<string>());
+    // 同一个源任务的 MJ 动作正在提交/等待时，不允许再点其它动作（避免连点重复建任务、重复扣点）。
+    const mjActionBusyRef = useRef(new Set<string>());
     // 区分「用户点停止」和「切页面导致的卸载中断」：后者保留任务，回来能续上。
     const explicitStopRef = useRef(false);
     const itemController = (key: string) => {
@@ -826,6 +885,50 @@ const lastSlotSubmittedRef = useRef(false);
     const releaseItemController = (key: string) => itemAbortsRef.current.delete(key);
     const cancelItems = (keys: string[]) => keys.forEach((key) => itemAbortsRef.current.get(key)?.abort());
 
+    // 取消请求去重：同一个 job 同时只允许一个取消请求；结果统一按服务端终态落地。
+    const cancelInFlightRef = useRef(new Set<string>());
+
+    /**
+     * 取消一个已提交的图片任务：只发一次取消请求，按服务端返回的终态落地。
+     * - succeeded：任务在取消前已完成，正常展示结果（多图 / mj / byok 一并处理）
+     * - cancelled：显示已取消
+     * - failed：显示真实失败原因
+     * - 请求异常或服务端尚未到终态：保留 jobId 等待恢复查询，不能直接判失败
+     */
+    const cancelSubmittedImageJob = async (logId: string, itemId: string, jobId: string) => {
+        if (cancelInFlightRef.current.has(jobId)) return;
+        cancelInFlightRef.current.add(jobId);
+        const current = () => logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+        try {
+            const job = await cancelGenerationJob(jobId);
+            const item = current();
+            if (!item) return;
+            if (job.status === "succeeded") {
+                const receivedAt = Date.now();
+                const durationMs = Math.max(0, receivedAt - (item.taskCreatedAt || receivedAt));
+                patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: receivedAt, waitingDurationMs: durationMs });
+                applyImageJobSuccess(logId, itemId, job, durationMs);
+                return;
+            }
+            if (job.status === "failed") {
+                patchItem(logId, itemId, { status: "failed", error: generationJobFailure(job), notice: undefined });
+            } else if (job.status === "cancelled") {
+                patchItem(logId, itemId, { status: "failed", error: "已取消生成", notice: undefined });
+            } else {
+                // 取消请求已发出但服务端还没到终态：保留 jobId 等恢复查询。
+                patchItem(logId, itemId, { status: "waiting", error: undefined, notice: QUERY_PAUSE_NOTICE });
+            }
+            persistLog(logId);
+        } catch {
+            // 取消失败不等于任务失败：任务可能仍在执行，保留 jobId 允许恢复查询。
+            if (!current()) return;
+            patchItem(logId, itemId, { status: "waiting", error: undefined, notice: QUERY_PAUSE_NOTICE });
+            persistLog(logId);
+        } finally {
+            cancelInFlightRef.current.delete(jobId);
+        }
+    };
+
     /** 图片结果统一走「提交后端任务并等待」入口，本地不再轮询上游或转存。 */
     const runSlot = async (logId: string, itemId: string, text: string, config: AiConfig, refs: ReferenceImage[], globalSignal: AbortSignal, mask?: ReferenceImage) => {
         const key = `${logId}:${itemId}`;
@@ -835,7 +938,7 @@ const lastSlotSubmittedRef = useRef(false);
         globalSignal.addEventListener("abort", onGlobalAbort, { once: true });
         if (globalSignal.aborted) controller.abort();
         const startedAt = Date.now();
-        patchItem(logId, itemId, { status: "creating", syncPending: false, jobId: undefined, task: undefined, taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined, notice: undefined });
+        patchItem(logId, itemId, { status: "creating", syncPending: false, jobId: undefined, task: undefined, taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined, notice: undefined, mj: undefined });
         try {
             // 服务端持有任务：提交后由后端重放上游请求、轮询、转存结果并结算点数，前端只等终态。
             const outcome = await requestImageJob(config, text, refs, mask, {
@@ -849,48 +952,38 @@ const lastSlotSubmittedRef = useRef(false);
                     // 拿到 jobId 说明任务已建立（服务端已扣点）：主循环据此判断不再换候选渠道。
                     lastSlotSubmittedRef.current = true;
                     // 先把 jobId 落进记录：切页/刷新回来后靠它继续读取同一个任务。
-                    // byok 标记让结果卡片知道这次扣的是用户自己的 MOAI 余额。
-                    patchItem(logId, itemId, { status: "waiting", jobId: job.id, task: undefined, progress: job.progress, taskCreatedAt: startedAt, waitingDurationMs: 0, renderDurationMs: 0, error: undefined, ...(job.byok ? { requestMeta: { ...(logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId)?.requestMeta || {}), byok: true } } : {}) });
+                    // byok 标记让结果卡片知道这次扣的是用户自己的 MOAI 余额；每次都以本次任务为准（重试可能换了计费来源）。
+                    const currentMeta = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId)?.requestMeta || {};
+                    patchItem(logId, itemId, {
+                        status: "waiting",
+                        jobId: job.id,
+                        task: undefined,
+                        progress: job.progress,
+                        taskCreatedAt: startedAt,
+                        waitingDurationMs: 0,
+                        renderDurationMs: 0,
+                        error: undefined,
+                        requestMeta: { ...currentMeta, byok: Boolean(job.byok), ...(job.midjourneyMode ? { midjourneyMode: job.midjourneyMode } : {}) },
+                    });
                     persistLog(logId);
                 },
             });
-            const raw = outcome.items[0];
-            if (!raw) throw new Error("接口没有返回图片");
             const receivedAt = Date.now();
             const durationMs = Math.max(0, receivedAt - startedAt);
             patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: receivedAt, waitingDurationMs: durationMs });
-            patchItem(logId, itemId, { status: "success", image: generatedImageFromJobItem(raw, durationMs), waitingDurationMs: durationMs, renderDurationMs: 0, error: undefined, notice: undefined });
-            persistLog(logId);
-            /*
-             * 一次请求可能返回多张候选图（Midjourney 标准接口一次作业会返回多张）。
-             * 除了第一张，其余也补成记录里的独立结果，避免只展示 items[0]。
-             */
-            const extraItems = outcome.items.slice(1);
-            if (extraItems.length) {
-                const extraEntries: ImageGenerationLogItem[] = extraItems.map((item) => ({
-                    id: nanoid(),
-                    status: "success" as const,
-                    image: generatedImageFromJobItem(item, durationMs),
-                }));
-                patchLog(logId, (entry) => ({ ...entry, items: [...entry.items, ...extraEntries] }));
-                persistLog(logId);
-            }
+            applyImageJobSuccess(logId, itemId, outcome.job, durationMs);
             return true;
         } catch (error) {
             if (signal.aborted) {
-                const canceled = explicitStopRef.current || itemCanceledRef.current.has(key);
-                if (canceled) {
-                    const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
-                    // 提交后才断开的，服务端任务要一起取消（服务端按取消/失败退点）。
-                    if (current?.jobId) void cancelGenerationJob(current.jobId).catch(() => undefined);
-                    patchItem(logId, itemId, { status: "failed", error: "已取消生成", notice: undefined });
-                    persistLog(logId);
+                const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+                const plan = planInterruptedImageItem({ explicitStop: explicitStopRef.current, itemCanceled: itemCanceledRef.current.has(key), hasJobId: Boolean(current?.jobId) });
+                // 主动停止/取消单条：取消请求与终态处理统一交给 cancelSubmittedImageJob（只发一次，按服务端终态落地）；
+                // 切页面只停本地等待，保留 jobId 回来续上。
+                if (plan.cancelBackend && current?.jobId) {
+                    await cancelSubmittedImageJob(logId, itemId, current.jobId);
                     return false;
                 }
-                // 切到别的页面导致中断：任务还在服务端跑，保留 jobId，回来自动续上。
-                const current = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
-                if (current?.jobId) patchItem(logId, itemId, { status: "waiting", error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE });
-                else patchItem(logId, itemId, { status: "failed", error: "生成已中断，请重试" });
+                patchItem(logId, itemId, { status: plan.status, error: plan.error, notice: plan.notice });
                 persistLog(logId);
                 return false;
             }
@@ -936,13 +1029,11 @@ const lastSlotSubmittedRef = useRef(false);
                 },
             });
             if (job.status === "succeeded") {
-                const raw = generationJobItems(job)[0];
-                if (!raw) throw new Error("任务已完成，但没有返回图片");
                 const receivedAt = Date.now();
                 const durationMs = Math.max(0, receivedAt - (item.taskCreatedAt || log.createdAt));
                 patchItem(logId, itemId, { status: "rendering", progress: 100, resultReceivedAt: receivedAt, waitingDurationMs: durationMs });
-                patchItem(logId, itemId, { status: "success", image: generatedImageFromJobItem(raw, durationMs), waitingDurationMs: durationMs, renderDurationMs: 0, error: undefined, notice: undefined });
-                persistLog(logId);
+                // 恢复路径同样补齐多图结果（按 storageKey 去重），并校正 byok 计费来源。
+                applyImageJobSuccess(logId, itemId, job, durationMs);
             } else {
                 patchItem(logId, itemId, { status: "failed", error: generationJobFailure(job), notice: undefined });
                 persistLog(logId);
@@ -950,8 +1041,8 @@ const lastSlotSubmittedRef = useRef(false);
         } catch (error) {
             if (controller.signal.aborted) {
                 if (explicitStopRef.current || itemCanceledRef.current.has(key)) {
-                    patchItem(logId, itemId, { status: "failed", error: "已取消生成", notice: undefined });
-                    persistLog(logId);
+                    // 取消请求与终态处理统一走 cancelSubmittedImageJob：若服务端其实已完成，要恢复结果而不是标已取消。
+                    await cancelSubmittedImageJob(logId, itemId, item.jobId);
                 }
                 return;
             }
@@ -969,14 +1060,18 @@ const lastSlotSubmittedRef = useRef(false);
         }
     };
 
-    /** 取消单条图片生成：同时取消服务端任务（服务端按取消/失败退点）。 */
+    /** 取消单条图片生成：取消请求与终态处理统一走 cancelSubmittedImageJob（只发一次）。 */
     const cancelImageItem = (logId: string, itemId: string) => {
         const key = `${logId}:${itemId}`;
         const item = logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
         itemCanceledRef.current.add(key);
-        if (item?.jobId) void cancelGenerationJob(item.jobId).catch(() => undefined);
         if (itemAbortsRef.current.has(key)) {
+            // 有本地等待：只中断等待，由等待分支统一取消一次并按服务端终态落地。
             cancelItems([key]);
+            return;
+        }
+        if (item?.jobId) {
+            void cancelSubmittedImageJob(logId, itemId, item.jobId).finally(() => itemCanceledRef.current.delete(key));
             return;
         }
         // 没有在途等待（例如刚打开记录还没开始刷新）时直接落失败，避免继续显示生成中。
@@ -998,13 +1093,63 @@ const lastSlotSubmittedRef = useRef(false);
         }
     }, [activeLogId, configLoaded, logs]);
 
+    // 刷新/切页后内存锁会丢失：执行动作前还要检查记录里是否已有同一源任务的未完成动作（等待中/执行中）。
+    const hasPendingMjAction = (logId: string, taskId: string, excludeItemId?: string) => {
+        const log = logsRef.current.find((entry) => entry.id === logId);
+        return Boolean(
+            log?.items.some(
+                (item) =>
+                    item.id !== excludeItemId &&
+                    item.mjAction?.taskId === taskId &&
+                    (["waiting", "rendering"].includes(item.status) || (item.status === "creating" && Boolean(item.jobId))),
+            ),
+        );
+    };
+
     /** 失败重试：用当前模型和参数重跑这一条。 */
     const retryImageItem = async (logId: string, itemId: string) => {
         const log = logsRef.current.find((entry) => entry.id === logId);
         const item = log?.items.find((entry) => entry.id === itemId);
         if (!log || !item) return;
+        if (item.error && /REQUIRES_REVIEW|待确认/.test(item.error)) {
+            message.warning("任务结果待确认，请保留任务号并联系管理员核对，不要重复提交");
+            return;
+        }
         const retryKey = `${logId}:${itemId}`;
         if (itemAbortsRef.current.has(retryKey)) return;
+        // Midjourney 动作失败后重试：按保存的动作参数（taskId/customId）重新提交动作，
+        // 不能退化成用当前会话提示词重新生成一张普通图片。
+        if (item.mjAction) {
+            const busyKey = `${logId}:${item.mjAction.taskId}`;
+            if (mjActionBusyRef.current.has(busyKey) || hasPendingMjAction(logId, item.mjAction.taskId, itemId)) {
+                message.warning("上一个动作还在执行中，请稍候");
+                return;
+            }
+            mjActionBusyRef.current.add(busyKey);
+            try {
+                const target = await resolveMjActionTarget();
+                if (!target) return;
+                const retryStartedAt = Date.now();
+                patchItem(logId, itemId, {
+                    status: "creating",
+                    jobId: undefined,
+                    progress: 0,
+                    error: undefined,
+                    notice: undefined,
+                    image: undefined,
+                    mj: undefined,
+                    taskCreatedAt: retryStartedAt,
+                    waitingDurationMs: 0,
+                    renderDurationMs: 0,
+                    requestMeta: { ...(item.requestMeta || {}), userModelId: target.userModelId, byok: undefined },
+                });
+                persistLog(logId);
+                await executeMjAction(logId, itemId, item.mjAction, target, retryStartedAt);
+            } finally {
+                mjActionBusyRef.current.delete(busyKey);
+            }
+            return;
+        }
         const target = effectiveConfig.imageModel || effectiveConfig.model;
         const gate = userModelGate("image", target);
         if (gate) {
@@ -1013,23 +1158,138 @@ const lastSlotSubmittedRef = useRef(false);
         }
         // 用户模型要先把候选渠道解析出来，直接拿 um: 去请求会报「渠道不可用」。
         const retryUserModelId = isUserModelValue(target) ? userModelIdOf(target) : "";
-        const attempts = isUserModelValue(target)
-            ? (await resolveUserModelCandidates(retryUserModelId)).map((candidate) => candidate.modelId)
-            : [target];
+        const retryCandidates = isUserModelValue(target) ? await resolveUserModelCandidates(retryUserModelId) : [];
+        const attempts = isUserModelValue(target) ? retryCandidates.map((candidate) => candidate.modelId) : [target];
         if (!attempts.length) {
             message.error("这个模型暂时没有可用渠道，请联系管理员");
             return;
         }
         lastSlotNonRetryableRef.current = false;
-        for (const attemptModel of attempts) {
+        const retryMode: MidjourneySpeed = item.requestMeta?.midjourneyMode === "fast" ? "fast" : "relax";
+        for (const [attemptIndex, attemptModel] of attempts.entries()) {
+            const candidateFormat = isUserModelValue(target) ? retryCandidates[attemptIndex]?.apiFormat : imageProtocol.apiFormat;
+            const attemptSpeed: MidjourneySpeed = candidateFormat === "midjourney_native" && retryMode === "fast" ? "fast" : "relax";
             lastSlotSubmittedRef.current = false;
-            const ok = await runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model: attemptModel, count: "1", userModelId: retryUserModelId }, log.references || [], new AbortController().signal);
+            const ok = await runSlot(logId, itemId, log.prompt, { ...effectiveConfig, model: attemptModel, count: "1", userModelId: retryUserModelId, mjSpeed: attemptSpeed }, log.references || [], new AbortController().signal);
             if (ok) return;
             // 任务已提交（失败会退回点数）或错误与渠道无关时，换候选只会让用户白等一轮，直接停。
             if (lastSlotSubmittedRef.current || lastSlotNonRetryableRef.current) break;
         }
         const lastReason = shortGenerationError(lastSlotErrorRef.current, "");
         if (!unmountingRef.current) message.error(lastReason ? `失败：${lastReason}` : "生成失败，请稍后重试");
+    };
+
+    /** 解析一次图片动作要用的请求配置（服务端会按源任务固定渠道与模型，这里只取首个候选用于请求包装与候选校验）。 */
+    const resolveMjActionTarget = async () => {
+        const target = effectiveConfig.imageModel || effectiveConfig.model;
+        const gate = userModelGate("image", target);
+        if (gate) {
+            message.warning(gate);
+            return null;
+        }
+        const usingUserModel = isUserModelValue(target);
+        const userModelId = usingUserModel ? userModelIdOf(target) : "";
+        const attempts = usingUserModel ? (await resolveUserModelCandidates(userModelId)).map((candidate) => candidate.modelId) : [target];
+        if (!attempts.length) {
+            message.error("这个模型暂时没有可用渠道，请联系管理员");
+            return null;
+        }
+        return { attemptModel: attempts[0], userModelId };
+    };
+
+    /**
+     * 提交并等待一个 Midjourney 动作任务：新建动作结果与失败重试共用。
+     * 成功落地、多图追加、byok 校正、切页等待、等待超时恢复都复用普通图片任务的同一套规则。
+     */
+    const executeMjAction = async (logId: string, itemId: string, action: MidjourneyActionSource, target: { attemptModel: string; userModelId: string }, startedAt: number) => {
+        const key = `${logId}:${itemId}`;
+        const controller = itemController(key);
+        const currentItem = () => logsRef.current.find((entry) => entry.id === logId)?.items.find((entry) => entry.id === itemId);
+        try {
+            const outcome = await requestMidjourneyActionJob({ ...effectiveConfig, model: target.attemptModel, count: "1", userModelId: target.userModelId }, action.taskId, action.customId, {
+                signal: controller.signal,
+                onSubmitted: (job) => {
+                    // byok 属于本次动作任务（可能和源图片不同），必须按服务端返回校正；先落 jobId 供切页续查。
+                    const current = currentItem();
+                    patchItem(logId, itemId, {
+                        status: "waiting",
+                        jobId: job.id,
+                        progress: job.progress,
+                        waitingDurationMs: 0,
+                        renderDurationMs: 0,
+                        error: undefined,
+                        notice: undefined,
+                        requestMeta: { ...(current?.requestMeta || {}), byok: Boolean(job.byok), ...(job.midjourneyMode ? { midjourneyMode: job.midjourneyMode } : {}) },
+                    });
+                    persistLog(logId);
+                },
+                onProgress: (job) => {
+                    const current = currentItem();
+                    if (current?.jobId === job.id && current.progress === job.progress) return;
+                    patchItem(logId, itemId, { progress: job.progress, jobId: job.id });
+                },
+            });
+            const durationMs = Math.max(0, Date.now() - startedAt);
+            applyImageJobSuccess(logId, itemId, outcome.job, durationMs);
+        } catch (error) {
+            if (controller.signal.aborted) {
+                const current = currentItem();
+                const plan = planInterruptedImageItem({ explicitStop: explicitStopRef.current, itemCanceled: itemCanceledRef.current.has(key), hasJobId: Boolean(current?.jobId) });
+                // 主动停止/取消单条：取消请求与终态处理统一交给 cancelSubmittedImageJob（只发一次，按服务端终态落地）；
+                // 切页面只停本地等待，保留 jobId 回来续查。
+                if (plan.cancelBackend && current?.jobId) {
+                    await cancelSubmittedImageJob(logId, itemId, current.jobId);
+                    return;
+                }
+                patchItem(logId, itemId, { status: plan.status, error: plan.error, notice: plan.notice });
+                persistLog(logId);
+                return;
+            }
+            // 等待超时 / 查询未完成：任务可能仍在服务端执行，保留 jobId 标成等待让恢复逻辑续查，不能判失败。
+            const current = currentItem();
+            if (isGenerationUnfinishedError(error) && current?.jobId) {
+                patchItem(logId, itemId, { status: "waiting", error: undefined, notice: QUERY_PAUSE_NOTICE });
+                persistLog(logId);
+                return;
+            }
+            patchItem(logId, itemId, { status: "failed", error: error instanceof Error ? error.message : "生成失败", notice: undefined });
+            persistLog(logId);
+        } finally {
+            itemCanceledRef.current.delete(key);
+            releaseItemController(key);
+        }
+    };
+
+    /**
+     * Midjourney II 动作（U1–U4 放大、V1–V4 变体等）：提交 /mj/submit/action，
+     * 结果作为同一条记录里的新条目追加，不覆盖原图；动作参数随条目保存，失败重试仍走同一个动作。
+     */
+    const runMjAction = async (logId: string, source: ImageGenerationLogItem, button: { customId: string; label: string }) => {
+        const log = logsRef.current.find((entry) => entry.id === logId);
+        const taskId = source.mj?.taskId;
+        if (!log || !taskId) return;
+        // 同一源任务的动作串行：锁在第一个 await 之前占住，连点不会创建多条动作任务。
+        const busyKey = `${logId}:${taskId}`;
+        if (mjActionBusyRef.current.has(busyKey) || hasPendingMjAction(logId, taskId)) {
+            message.warning("上一个动作还在执行中，请稍候");
+            return;
+        }
+        mjActionBusyRef.current.add(busyKey);
+        try {
+            const target = await resolveMjActionTarget();
+            if (!target) return;
+            const itemId = nanoid();
+            const startedAt = Date.now();
+            const action: MidjourneyActionSource = { taskId, customId: button.customId, label: button.label };
+            // 沿用源结果的展示元信息（模型名等），但 byok 属于本次动作任务，等任务返回后按 job.byok 校正。
+            const requestMeta: ItemRequestMeta = { ...(source.requestMeta || {}), userModelId: target.userModelId, byok: undefined };
+            const newItem: ImageGenerationLogItem = { id: itemId, status: "creating", syncPending: true, taskCreatedAt: startedAt, requestMeta, mjAction: action };
+            patchLog(logId, (entry) => ({ ...entry, items: [...entry.items, newItem] }));
+            persistLog(logId);
+            await executeMjAction(logId, itemId, action, target, startedAt);
+        } finally {
+            mjActionBusyRef.current.delete(busyKey);
+        }
     };
 
     const generate = async (overrideText?: string) => {
@@ -1060,7 +1320,7 @@ const lastSlotSubmittedRef = useRef(false);
         const usingUserModel = isUserModelValue(model);
         const userModel = usingUserModel ? findUserModel(userModelGroups, model) : undefined;
         const userModelId = usingUserModel ? userModelIdOf(model) : "";
-        let candidates: Array<{ channelId: string; modelId: string; modelName: string }> = [];
+        let candidates: Array<{ channelId: string; modelId: string; modelName: string; apiFormat?: string }> = [];
         if (usingUserModel) {
             candidates = await resolveUserModelCandidates(userModelId);
             if (!candidates.length) {
@@ -1077,12 +1337,27 @@ const lastSlotSubmittedRef = useRef(false);
             message.error(referenceError);
             return;
         }
+        // 数量以本次解析出的真实协议为准：用户模型的协议缓存未命中 / 候选返回较慢时，
+        // 渲染期算出的 effectiveCount 可能还是旧协议的数量（如 4），提交前必须重算（MJ II 固定 1）。
+        const submitProtocol = usingUserModel ? candidates[0]?.apiFormat : imageProtocol.apiFormat;
+        const submitCount = effectiveImageCount(submitProtocol, count);
         explicitStopRef.current = false;
         const controller = new AbortController();
         abortRef.current = controller;
         const snapshotConfig: AiConfig = { ...effectiveConfig, model, count: "1", userModelId };
-        const requestMeta: ItemRequestMeta = { model: userModel?.name || model, userModelId, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size };
-        const newItems: ImageGenerationLogItem[] = Array.from({ length: count }, () => ({ id: nanoid(), status: "creating" as const, syncPending: true, taskCreatedAt: Date.now(), requestMeta }));
+        const isMidjourneySubmit = submitProtocol === "midjourney" || submitProtocol === "midjourney_ii" || submitProtocol === "midjourney_native";
+        const requestMeta: ItemRequestMeta = {
+            model: userModel?.name || model,
+            userModelId,
+            quality: effectiveConfig.quality,
+            resolution: effectiveConfig.resolution,
+            size: effectiveConfig.size,
+            // MJ 的分辨率/比例/HD 由最终提示词里的参数决定，记录真实提示词供结果下方展示。
+            ...(isMidjourneySubmit ? { midjourney: true, prompt: withSystemPrompt(effectiveConfig.systemPrompt, text) } : {}),
+            ...(submitProtocol === "midjourney_native" ? { midjourneyMode: effectiveConfig.mjSpeed === "fast" ? "fast" : "relax" } : {}),
+        };
+        // MJ II 固定 1 个任务；其它协议按用户设置的数量建 N 个任务。
+        const newItems: ImageGenerationLogItem[] = Array.from({ length: submitCount }, () => ({ id: nanoid(), status: "creating" as const, syncPending: true, taskCreatedAt: Date.now(), requestMeta }));
         /*
          * 同一次会话里多次生成要累加，不能把上一次的结果冲掉。
          * 只有点了「新建」（activeLogId 为空）才另起一条记录。
@@ -1094,14 +1369,14 @@ const lastSlotSubmittedRef = useRef(false);
                   prompt: text,
                   model,
                   references: [...references],
-                  config: { ...effectiveConfig, count: String(count) },
+                  config: { ...effectiveConfig, count: String(submitCount) },
                   status: "生成中",
                   items: [...existing.items, ...newItems],
               })
             : buildImageGenerationLog({
                   prompt: text,
                   model,
-                  config: { ...effectiveConfig, count: String(count) },
+                  config: { ...effectiveConfig, count: String(submitCount) },
                   references: [...references],
                   durationMs: 0,
                   successCount: 0,
@@ -1713,17 +1988,14 @@ const lastSlotSubmittedRef = useRef(false);
 
     const stop = () => {
         explicitStopRef.current = true;
-        // 取消服务端任务（服务端按取消/失败退点）；没有本地等待的直接落失败。
+        // 图片任务：有本地等待的由中断分支统一取消一次；没有本地等待的（恢复出来的 waiting）直接走统一取消入口。
         for (const log of logsRef.current) {
             for (const item of log.items) {
                 if (!item.jobId || !canPollImageItem(item)) continue;
                 const key = `${log.id}:${item.id}`;
                 itemCanceledRef.current.add(key);
-                void cancelGenerationJob(item.jobId).catch(() => undefined);
-                if (!itemAbortsRef.current.has(key)) {
-                    patchItem(log.id, item.id, { status: "failed", error: "已取消生成", notice: undefined });
-                    persistLog(log.id);
-                }
+                if (itemAbortsRef.current.has(key)) continue;
+                void cancelSubmittedImageJob(log.id, item.id, item.jobId).finally(() => itemCanceledRef.current.delete(key));
             }
         }
         for (const video of videosRef.current) {
@@ -1857,7 +2129,7 @@ const lastSlotSubmittedRef = useRef(false);
             if (mode === "video" && file.type.startsWith("video/")) {
                 try {
                     const stored = await trackPendingUpload(file.name, "video", (onProgress) => uploadMediaFile(file, "video", { title: file.name, onProgress }));
-                    setVideoRefs((value) => [...value, { id: nanoid(), name: file.name, type: file.type, url: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
+                    setVideoRefs((value) => [...value, { id: nanoid(), name: file.name, type: stored.mimeType || file.type, url: stored.url, storageKey: stored.storageKey, bytes: stored.bytes }]);
                 } catch (error) {
                     message.error(error instanceof Error ? error.message : "参考视频上传失败");
                 }
@@ -2196,6 +2468,7 @@ const lastSlotSubmittedRef = useRef(false);
                         ) : items.length ? (
                             <ResultCarousel
                                 items={items}
+                                prompt={activeLog?.prompt}
                                 fallbackMeta={{ model: activeLog?.model, quality: activeLog?.config.quality, resolution: activeLog?.config.resolution, size: activeLog?.config.size }}
                                 onSave={saveToAssets}
                                 onReference={reuseAsReference}
@@ -2205,6 +2478,7 @@ const lastSlotSubmittedRef = useRef(false);
                                 onRefresh={(item) => activeLogId && void refreshImageItem(activeLogId, item.id)}
                                 onSplit={(item) => setSplitItem(item)}
                                 onMaskEdit={(item) => setMaskItem(item)}
+                                onMjAction={(item, button) => activeLogId && void runMjAction(activeLogId, item, button)}
                             />
                         ) : (
                             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
@@ -2403,7 +2677,16 @@ const lastSlotSubmittedRef = useRef(false);
                                             )}
                                             {isMidjourneyImage ? null : <CountPill value={count} onChange={(value) => updateConfig("count", String(value))} />}
                                         </span>
-                                        {isMidjourneyImage ? <MidjourneyParamsButton prompt={prompt} onChange={setPrompt} /> : null}
+                                            {isMidjourneyImage ? (
+                                                <MidjourneyParamsButton
+                                                    prompt={prompt}
+                                                    onChange={setPrompt}
+                                                    apiFormat={imageProtocol.apiFormat}
+                                                    speed={mjSpeed}
+                                                    onSpeedChange={(next) => updateConfig("mjSpeed", next)}
+                                                    fastMultiplier={mjFastMultiplier}
+                                                />
+                                            ) : null}
                                     </>
                                 ) : mode === "video" ? (
                                     <>
@@ -2489,7 +2772,29 @@ const lastSlotSubmittedRef = useRef(false);
                                             <FolderPlus className={`size-4 ${TEXT_MUTED}`} />
                                         </button>
                                     </Tooltip>
-                                    {estimatedCost > 0 ? (
+                                    {isMidjourneyIIImage && activeUserModel ? (
+                                        mjEstimate.estimate ? (
+                                            mjEstimate.estimate.byok ? (
+                                                <Tooltip title="已绑定 MOAI 账号：本次使用你自己的 MOAI 余额，不扣平台点数">
+                                                    <span data-testid="estimated-cost" className="hidden shrink-0 rounded-full bg-subtle px-2 py-1 text-xs text-fg-muted min-[1024px]:inline">
+                                                        使用 MOAI 余额
+                                                    </span>
+                                                </Tooltip>
+                                            ) : mjEstimate.estimate.points > 0 ? (
+                                                <Tooltip title={`预计消耗 ${mjEstimate.estimate.points} 点${mjFastSuffix}（按提示词里的 --ar / --hd / --q 等参数分档，与真实扣费同一套规则；以生成时实际扣点为准）`}>
+                                                    <span data-testid="estimated-cost" className="hidden shrink-0 rounded-full bg-subtle px-2 py-1 text-xs text-fg-muted min-[1024px]:inline">
+                                                        ≈ {mjEstimate.estimate.points} 点{mjFastSuffix}
+                                                    </span>
+                                                </Tooltip>
+                                            ) : null
+                                        ) : (
+                                                <Tooltip title="Midjourney 的档位由提示词里的 --ar / --hd / --q 等实际参数决定；预估加载中或暂不可用，生成后按实际消耗扣点">
+                                                <span data-testid="estimated-cost" className="hidden shrink-0 rounded-full bg-subtle px-2 py-1 text-xs text-fg-muted min-[1024px]:inline">
+                                                    按实际参数计费
+                                                </span>
+                                            </Tooltip>
+                                        )
+                                    ) : estimatedCost > 0 ? (
                                         <Tooltip title={`预计消耗 ${estimatedCost} 点（${estimatedCostDetail}）`}>
                                             <span data-testid="estimated-cost" className="hidden shrink-0 rounded-full bg-subtle px-2 py-1 text-xs text-fg-muted min-[1024px]:inline">
                                                 ≈ {estimatedCost} 点

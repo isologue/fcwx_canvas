@@ -29,9 +29,10 @@ type UserModel = {
     capabilities: string[];
     creditCost: number;
     billingMode: "per_call" | "per_second";
-    priceTiers: Record<string, number>;
-    defaultQuality: string;
-    sortOrder: number;
+	priceTiers: Record<string, number>;
+	defaultQuality: string;
+	mjFastMultiplier: number;
+	sortOrder: number;
     enabled: boolean;
     candidates: Candidate[];
 };
@@ -68,8 +69,9 @@ export default function AdminUserModelsPage() {
     const [batchSaving, setBatchSaving] = useState(false);
     const [draggingId, setDraggingId] = useState("");
     const [pricingTarget, setPricingTarget] = useState<UserModel | null>(null);
-    const [pricingDraft, setPricingDraft] = useState<Record<string, number | null>>({});
-    const [pricingDefault, setPricingDefault] = useState("");
+	const [pricingDraft, setPricingDraft] = useState<Record<string, number | null>>({});
+	const [pricingDefault, setPricingDefault] = useState("");
+	const [pricingFastMultiplier, setPricingFastMultiplier] = useState<number | null>(2);
     const groupsRef = useRef(groups);
     groupsRef.current = groups;
 
@@ -130,6 +132,14 @@ export default function AdminUserModelsPage() {
         { value: "xhigh", label: "极高" },
         { value: "max", label: "最高" },
     ];
+    // Midjourney 原生异步协议（AnyModelX）的按操作价格；留空时按图片档位/基础价回退。
+    const MJ_NATIVE_PRICE_FIELDS = [
+        { key: "mj:imagine", label: "标准生图" },
+        { key: "mj:imagine_hd", label: "原生高清（--hd）" },
+        { key: "mj:upsample", label: "U1–U4 选图" },
+        { key: "mj:variation", label: "变体 / 重抽 / 平移 / 外扩" },
+        { key: "mj:upscale_hd", label: "高清放大（Creative / Subtle）" },
+    ];
     const supportsImagePrice = (model: UserModel) => model.capabilities?.includes("image");
     const supportsVideoPrice = (model: UserModel) => model.capabilities?.includes("video");
     const openPricing = (model: UserModel) => {
@@ -140,16 +150,23 @@ export default function AdminUserModelsPage() {
         }
         if (supportsImagePrice(model)) {
             IMAGE_RESOLUTIONS.forEach((resolution) => IMAGE_QUALITIES.forEach(({ value }) => { draft[`${resolution}|${value}`] = model.priceTiers?.[`${resolution}|${value}`] ?? null; }));
+            MJ_NATIVE_PRICE_FIELDS.forEach(({ key }) => { draft[key] = model.priceTiers?.[key] ?? null; });
         }
-        setPricingDraft(draft);
-        setPricingDefault(model.defaultQuality || "");
-    };
-    const savePricing = () => {
-        if (!pricingTarget) return;
-        const group = groups.find((item) => item.id === pricingTarget.groupId);
-        const tiers = Object.fromEntries(Object.entries(pricingDraft).filter(([, value]) => typeof value === "number" && Number.isFinite(value)).map(([quality, value]) => [quality, Math.max(0, value as number)]));
-        const defaultQuality = supportsVideoPrice(pricingTarget) && pricingDefault && tiers[pricingDefault] !== undefined ? pricingDefault : "";
-        if (group) updateGroupModel(group, pricingTarget, { priceTiers: tiers, defaultQuality });
+		setPricingDraft(draft);
+		setPricingDefault(model.defaultQuality || "");
+		setPricingFastMultiplier(model.mjFastMultiplier ?? 2);
+	};
+	const savePricing = () => {
+		if (!pricingTarget) return;
+		const fastMultiplier = Number(pricingFastMultiplier ?? 2);
+		if (!Number.isFinite(fastMultiplier) || fastMultiplier < 1 || fastMultiplier > 10) {
+			message.error("MJ Fast 倍率需要在 1.00–10.00 之间");
+			return;
+		}
+		const group = groups.find((item) => item.id === pricingTarget.groupId);
+		const tiers = Object.fromEntries(Object.entries(pricingDraft).filter(([, value]) => typeof value === "number" && Number.isFinite(value)).map(([quality, value]) => [quality, Math.max(0, value as number)]));
+		const defaultQuality = supportsVideoPrice(pricingTarget) && pricingDefault && tiers[pricingDefault] !== undefined ? pricingDefault : "";
+		if (group) updateGroupModel(group, pricingTarget, { priceTiers: tiers, defaultQuality, mjFastMultiplier: Math.round(fastMultiplier * 100) / 100 });
         setPricingTarget(null);
     };
 
@@ -241,7 +258,8 @@ export default function AdminUserModelsPage() {
             sortOrder: next.sortOrder,
             enabled: next.enabled,
             priceTiers: next.priceTiers,
-            defaultQuality: next.defaultQuality,
+			defaultQuality: next.defaultQuality,
+			mjFastMultiplier: next.mjFastMultiplier,
         }).catch(async (error) => {
             message.error(error instanceof Error ? error.message : "保存失败");
             await load({ silent: true });
@@ -261,7 +279,8 @@ export default function AdminUserModelsPage() {
                 capabilities: model.capabilities,
                 creditCost: model.creditCost,
                 priceTiers: model.priceTiers || {},
-                defaultQuality: model.defaultQuality || "",
+				defaultQuality: model.defaultQuality || "",
+				mjFastMultiplier: model.mjFastMultiplier ?? 2,
                 sortOrder: model.sortOrder,
                 enabled: model.enabled,
             });
@@ -380,6 +399,7 @@ export default function AdminUserModelsPage() {
                 billingMode: model.billingMode,
                 priceTiers: model.priceTiers || {},
                 defaultQuality: model.defaultQuality || "",
+                mjFastMultiplier: model.mjFastMultiplier ?? 2,
                 sortOrder,
                 enabled: model.enabled,
             });
@@ -730,6 +750,52 @@ export default function AdminUserModelsPage() {
                                         ))}
                                     </div>
                                 </div>
+                            </div>
+                        ) : null}
+                        {pricingTarget && supportsImagePrice(pricingTarget) ? (
+                            <div className="flex flex-col gap-2">
+                                <div className="text-sm font-medium text-fg">Midjourney 原生动作价（可选）</div>
+                                <p className="text-xs text-fg-faint">
+                                    仅 Midjourney 原生异步协议使用；留空时回退：标准生图/变体等用 1K|medium 档（未配置用基础价），--hd 用 2K|high 档，U1–U4 用 1K|low 档，高清放大用 2K|medium 档。
+                                </p>
+                                <div className="grid grid-cols-2 gap-x-4 gap-y-2">
+                                    {MJ_NATIVE_PRICE_FIELDS.map(({ key, label }) => (
+                                        <label key={key} className="flex items-center justify-between gap-2 text-sm">
+                                            <span className="text-fg-muted">{label}</span>
+                                            <InputNumber
+                                                size="small"
+                                                min={0}
+                                                step={0.01}
+                                                precision={2}
+                                                className="w-32"
+                                                placeholder="回退档位/基础价"
+                                                value={pricingDraft[key] ?? null}
+                                                onChange={(value) => setPricingDraft((prev) => ({ ...prev, [key]: value }))}
+                                            />
+                                        </label>
+                                    ))}
+                                </div>
+                            </div>
+                        ) : null}
+                        {pricingTarget && supportsImagePrice(pricingTarget) ? (
+                            <div className="flex items-center justify-between gap-4 rounded-md border border-line px-3 py-2.5">
+                                <div className="flex min-w-0 flex-col gap-1">
+                                    <div className="text-sm font-medium text-fg">MJ Fast 倍率</div>
+                                    <div className="text-xs leading-5 text-fg-faint">
+                                        用户切到 Fast 时，按当前 MJ 全部价格（基础价、档位价、HD、原生动作价）乘以该倍率；仅 Midjourney 原生协议生效，BYOK 不扣平台点。默认 2.00，范围 1.00–10.00。
+                                    </div>
+                                </div>
+                                <InputNumber
+                                    size="small"
+                                    min={1}
+                                    max={10}
+                                    step={0.01}
+                                    precision={2}
+                                    addonAfter="倍"
+                                    className="w-32 shrink-0"
+                                    value={pricingFastMultiplier}
+                                    onChange={(value) => setPricingFastMultiplier(value ?? null)}
+                                />
                             </div>
                         ) : null}
                     </div>

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/isologue/fcwx/server/internal/model"
 )
@@ -27,17 +28,18 @@ type UserModelCandidateView struct {
 }
 
 type AdminUserModelView struct {
-	ID             string                   `json:"id"`
-	GroupID        string                   `json:"groupId"`
-	Name           string                   `json:"name"`
-	Capabilities   []string                 `json:"capabilities"`
-	CreditCost     float64                  `json:"creditCost"`
-	BillingMode    string                   `json:"billingMode"`
-	PriceTiers     map[string]float64       `json:"priceTiers"`
-	DefaultQuality string                   `json:"defaultQuality"`
-	SortOrder      int                      `json:"sortOrder"`
-	Enabled        bool                     `json:"enabled"`
-	Candidates     []UserModelCandidateView `json:"candidates"`
+	ID               string                   `json:"id"`
+	GroupID          string                   `json:"groupId"`
+	Name             string                   `json:"name"`
+	Capabilities     []string                 `json:"capabilities"`
+	CreditCost       float64                  `json:"creditCost"`
+	BillingMode      string                   `json:"billingMode"`
+	PriceTiers       map[string]float64       `json:"priceTiers"`
+	DefaultQuality   string                   `json:"defaultQuality"`
+	MJFastMultiplier float64                  `json:"mjFastMultiplier"`
+	SortOrder        int                      `json:"sortOrder"`
+	Enabled          bool                     `json:"enabled"`
+	Candidates       []UserModelCandidateView `json:"candidates"`
 }
 
 type AdminUserModelGroupView struct {
@@ -49,15 +51,16 @@ type AdminUserModelGroupView struct {
 }
 
 type PublicUserModelView struct {
-	ID             string             `json:"id"`
-	Name           string             `json:"name"`
-	Capabilities   []string           `json:"capabilities"`
-	CreditCost     float64            `json:"creditCost"`
-	BillingMode    string             `json:"billingMode"`
-	PriceTiers     map[string]float64 `json:"priceTiers"`
-	DefaultQuality string             `json:"defaultQuality"`
-	GroupID        string             `json:"groupId"`
-	GroupName      string             `json:"groupName"`
+	ID               string             `json:"id"`
+	Name             string             `json:"name"`
+	Capabilities     []string           `json:"capabilities"`
+	CreditCost       float64            `json:"creditCost"`
+	BillingMode      string             `json:"billingMode"`
+	PriceTiers       map[string]float64 `json:"priceTiers"`
+	DefaultQuality   string             `json:"defaultQuality"`
+	MJFastMultiplier float64            `json:"mjFastMultiplier"`
+	GroupID          string             `json:"groupId"`
+	GroupName        string             `json:"groupName"`
 }
 
 type PublicUserModelGroupView struct {
@@ -83,16 +86,17 @@ type UserModelGroupInput struct {
 }
 
 type UserModelInput struct {
-	ID             string             `json:"id"`
-	GroupID        string             `json:"groupId"`
-	Name           string             `json:"name"`
-	Capabilities   []string           `json:"capabilities"`
-	CreditCost     float64            `json:"creditCost"`
-	BillingMode    string             `json:"billingMode"`
-	PriceTiers     map[string]float64 `json:"priceTiers"`
-	DefaultQuality string             `json:"defaultQuality"`
-	SortOrder      int                `json:"sortOrder"`
-	Enabled        *bool              `json:"enabled"`
+	ID               string             `json:"id"`
+	GroupID          string             `json:"groupId"`
+	Name             string             `json:"name"`
+	Capabilities     []string           `json:"capabilities"`
+	CreditCost       float64            `json:"creditCost"`
+	BillingMode      string             `json:"billingMode"`
+	PriceTiers       map[string]float64 `json:"priceTiers"`
+	DefaultQuality   string             `json:"defaultQuality"`
+	MJFastMultiplier *float64           `json:"mjFastMultiplier"`
+	SortOrder        int                `json:"sortOrder"`
+	Enabled          *bool              `json:"enabled"`
 }
 
 type UserModelService struct {
@@ -176,17 +180,18 @@ func (s *UserModelService) ListAdmin() ([]AdminUserModelGroupView, error) {
 			modelCapabilities = []string{}
 		}
 		byGroup[item.GroupID] = append(byGroup[item.GroupID], AdminUserModelView{
-			ID:             item.ID,
-			GroupID:        item.GroupID,
-			Name:           item.Name,
-			Capabilities:   modelCapabilities,
-			CreditCost:     CentsToCredits(item.CreditCost),
-			BillingMode:    item.BillingMode,
-			PriceTiers:     PriceTiersToCredits(item.PriceTiers),
-			DefaultQuality: item.DefaultQuality,
-			SortOrder:      item.SortOrder,
-			Enabled:        item.Enabled,
-			Candidates:     candidates,
+			ID:               item.ID,
+			GroupID:          item.GroupID,
+			Name:             item.Name,
+			Capabilities:     modelCapabilities,
+			CreditCost:       CentsToCredits(item.CreditCost),
+			BillingMode:      item.BillingMode,
+			PriceTiers:       PriceTiersToCredits(item.PriceTiers),
+			DefaultQuality:   item.DefaultQuality,
+			MJFastMultiplier: MJFastMultiplierValue(item.MJFastMultiplierBps),
+			SortOrder:        item.SortOrder,
+			Enabled:          item.Enabled,
+			Candidates:       candidates,
 		})
 	}
 
@@ -236,15 +241,16 @@ func (s *UserModelService) ListPublic() ([]PublicUserModelGroupView, error) {
 				modelCapabilities = []string{}
 			}
 			models = append(models, PublicUserModelView{
-				ID:             item.ID,
-				Name:           item.Name,
-				Capabilities:   modelCapabilities,
-				CreditCost:     CentsToCredits(item.CreditCost),
-				BillingMode:    item.BillingMode,
-				PriceTiers:     PriceTiersToCredits(item.PriceTiers),
-				DefaultQuality: item.DefaultQuality,
-				GroupID:        group.ID,
-				GroupName:      group.Name,
+				ID:               item.ID,
+				Name:             item.Name,
+				Capabilities:     modelCapabilities,
+				CreditCost:       CentsToCredits(item.CreditCost),
+				BillingMode:      item.BillingMode,
+				PriceTiers:       PriceTiersToCredits(item.PriceTiers),
+				DefaultQuality:   item.DefaultQuality,
+				MJFastMultiplier: MJFastMultiplierValue(item.MJFastMultiplierBps),
+				GroupID:          group.ID,
+				GroupName:        group.Name,
 			})
 		}
 		// 分组下没有可用模型就不展示，避免用户点进去是空的。
@@ -414,10 +420,6 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 	if billingMode != "per_second" {
 		billingMode = "per_call"
 	}
-	capabilitiesJSON, err := json.Marshal(capabilities)
-	if err != nil {
-		return "", err
-	}
 	creditCost, err := CreditsToCents(input.CreditCost)
 	if err != nil {
 		return "", err
@@ -435,19 +437,33 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 			return "", errors.New("默认清晰度必须配置对应价格")
 		}
 	}
-	priceTiersJSON, err := json.Marshal(priceTiers)
+	mjFastMultiplierBps, err := NormalizeMJFastMultiplierBps(input.MJFastMultiplier)
 	if err != nil {
 		return "", err
 	}
 	now := time.Now()
-	err = s.db.Exec(`INSERT INTO user_models (id, group_id, name, capabilities, credit_cost, billing_mode, price_tiers, default_quality, sort_order, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?::jsonb, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET group_id = EXCLUDED.group_id, name = EXCLUDED.name,
-			capabilities = EXCLUDED.capabilities, credit_cost = EXCLUDED.credit_cost,
-			billing_mode = EXCLUDED.billing_mode, price_tiers = EXCLUDED.price_tiers,
-			default_quality = EXCLUDED.default_quality,
-			sort_order = EXCLUDED.sort_order, enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at`,
-		id, input.GroupID, name, string(capabilitiesJSON), creditCost, billingMode, string(priceTiersJSON), defaultQuality, input.SortOrder, enabled, now, now).Error
+	row := model.UserModel{
+		ID:                  id,
+		GroupID:             input.GroupID,
+		Name:                name,
+		Capabilities:        capabilities,
+		CreditCost:          creditCost,
+		BillingMode:         billingMode,
+		PriceTiers:          priceTiers,
+		DefaultQuality:      defaultQuality,
+		MJFastMultiplierBps: mjFastMultiplierBps,
+		SortOrder:           input.SortOrder,
+		Enabled:             enabled,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+	}
+	err = s.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"group_id", "name", "capabilities", "credit_cost", "billing_mode", "price_tiers",
+			"default_quality", "mj_fast_multiplier_bps", "sort_order", "enabled", "updated_at",
+		}),
+	}).Create(&row).Error
 	if err != nil {
 		return "", err
 	}

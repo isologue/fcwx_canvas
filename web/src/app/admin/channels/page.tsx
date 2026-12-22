@@ -28,9 +28,9 @@ type Credential = {
     name: string;
     apiFormat: string;
     apiFormatMode: string;
-    imageResponseFormat: string;
-    referenceImageRequestFormat: string;
-    enabled: boolean;
+	imageResponseFormat: string;
+	referenceImageRequestFormat: string;
+	enabled: boolean;
     sortOrder: number;
     hasApiKey: boolean;
     models: ChannelModel[];
@@ -60,9 +60,9 @@ type CredentialForm = {
     apiKey?: string;
     apiFormat: string;
     apiFormatMode: string;
-    imageResponseFormat: string;
-    referenceImageRequestFormat: string;
-    enabled: boolean;
+	imageResponseFormat: string;
+	referenceImageRequestFormat: string;
+	enabled: boolean;
     sortOrder: number;
 };
 
@@ -91,6 +91,8 @@ const API_FORMAT_OPTIONS = [
     { value: "minimax", label: "MiniMax" },
     { value: "sd", label: "Stable Diffusion" },
     { value: "midjourney", label: "Midjourney" },
+    { value: "midjourney_ii", label: "Midjourney II" },
+    { value: "midjourney_native", label: "Midjourney 原生（AnyModelX）" },
 ];
 
 const capabilityLabel = (value: string) => CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value;
@@ -224,9 +226,9 @@ export default function AdminChannelsPage() {
                       apiKey: "",
                       apiFormat: credential.apiFormat,
                       apiFormatMode: credential.apiFormatMode,
-                      imageResponseFormat: credential.imageResponseFormat,
-                      referenceImageRequestFormat: credential.referenceImageRequestFormat,
-                      enabled: credential.enabled,
+					imageResponseFormat: credential.imageResponseFormat,
+					referenceImageRequestFormat: credential.referenceImageRequestFormat,
+					enabled: credential.enabled,
                       sortOrder: credential.sortOrder,
                   }
                 : {
@@ -235,9 +237,9 @@ export default function AdminChannelsPage() {
                       apiKey: "",
                       apiFormat: "openai",
                       apiFormatMode: "auto",
-                      imageResponseFormat: "url",
-                      referenceImageRequestFormat: "url",
-                      enabled: true,
+					imageResponseFormat: "url",
+					referenceImageRequestFormat: "url",
+					enabled: true,
                       sortOrder: 0,
                   },
         );
@@ -290,7 +292,7 @@ export default function AdminChannelsPage() {
             const payload = (await fetch("/go-api/admin/channels/credentials", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ id: credential.id, channelId: credential.channelId, name: credential.name, apiFormat: credential.apiFormat, apiFormatMode: credential.apiFormatMode, imageResponseFormat: credential.imageResponseFormat, referenceImageRequestFormat: credential.referenceImageRequestFormat, enabled, sortOrder: credential.sortOrder }),
+				body: JSON.stringify({ id: credential.id, channelId: credential.channelId, name: credential.name, apiFormat: credential.apiFormat, apiFormatMode: credential.apiFormatMode, imageResponseFormat: credential.imageResponseFormat, referenceImageRequestFormat: credential.referenceImageRequestFormat, enabled, sortOrder: credential.sortOrder }),
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             await load();
@@ -691,7 +693,13 @@ export default function AdminChannelsPage() {
                         </Form.Item>
                         <div className="grid grid-cols-2 gap-3">
                             <Form.Item name="apiFormat" label="接口协议">
-                                <Select options={API_FORMAT_OPTIONS} />
+                                <Select
+                                    options={API_FORMAT_OPTIONS}
+                                    onChange={(value) => {
+                                        // Midjourney II / 原生协议与旧 midjourney 的模型名重名，必须手动指定协议。
+                                        if (value === "midjourney_ii" || value === "midjourney_native") credentialForm.setFieldValue("apiFormatMode", "manual");
+                                    }}
+                                />
                             </Form.Item>
                             <Form.Item name="apiFormatMode" label="协议选择方式">
                                 <Select

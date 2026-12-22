@@ -25,11 +25,32 @@ export function createCanvasNode(type: CanvasNodeTypeId, position: Position, met
 }
 
 export function imageMetadata(image: UploadedImage): CanvasNodeMetadata {
-    return { content: image.url, storageKey: image.storageKey, status: "success", naturalWidth: image.width, naturalHeight: image.height, bytes: image.bytes, mimeType: image.mimeType };
+    // Midjourney 动作信息跟着图片对象走：换图/上传/裁剪后的新图没有 mj，旧动作信息自然失效。
+    // 新图落地后旧的「失败重试原动作」来源也一并清除：之后的重试按新图/新配置处理。
+    return { content: image.url, storageKey: image.storageKey, status: "success", naturalWidth: image.width, naturalHeight: image.height, bytes: image.bytes, mimeType: image.mimeType, mj: image.mj, mjAction: undefined, generationOperationId: undefined, generationTask: undefined, generationSubmissionPending: false, generationCancellationPending: false };
 }
 
 export function videoMetadata(video: UploadedFile): CanvasNodeMetadata {
-    return { content: video.url, storageKey: video.storageKey, status: "success", naturalWidth: video.width, naturalHeight: video.height, bytes: video.bytes, mimeType: video.mimeType || "video/mp4", durationMs: video.durationMs };
+    return {
+        content: video.url,
+        storageKey: video.storageKey,
+        status: "success",
+        naturalWidth: video.width,
+        naturalHeight: video.height,
+        bytes: video.bytes,
+        mimeType: video.mimeType || "video/mp4",
+        durationMs: video.durationMs,
+        originalStorageKey: video.originalStorageKey,
+        originalBytes: video.originalBytes,
+        originalMimeType: video.originalMimeType,
+        videoCodec: video.videoCodec,
+        transcoded: video.transcoded,
+        videoUnsupported: video.videoUnsupported,
+        generationOperationId: undefined,
+        generationTask: undefined,
+        generationSubmissionPending: false,
+        generationCancellationPending: false,
+    };
 }
 
 export function audioMetadata(audio: UploadedFile): CanvasNodeMetadata {
@@ -45,10 +66,13 @@ export function buildImageGenerationMetadata(type: CanvasImageGenerationType, co
         generationType: type,
         model: config.model,
         size: config.size,
-        quality: config.quality,
-        resolution: config.resolution,
+		quality: config.quality,
+		resolution: config.resolution,
+		mjSpeed: config.mjSpeed === "fast" ? "fast" : "relax",
         ...(config.background ? { background: config.background } : {}),
         count,
+        // 普通生成/重试成功后清除上一次 MJ 动作的失败重试来源，避免旧动作被错误重放。
+        mjAction: undefined,
         references: references.map(referenceUrl).filter((url): url is string => Boolean(url)),
     };
 }

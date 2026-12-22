@@ -25,6 +25,8 @@ export function buildReferenceAssetLogParams({ images, videos, audios, hasMask }
 export type ReportAiCallInput = {
     kind: AiCallLogKind;
     model: string;
+    /** 这次调用实际打到的上游接口路径，如 /v1/responses、/v1beta/models/xxx:streamGenerateContent。 */
+    apiPath?: string;
     status: AiCallLogStatus;
     reason?: string;
     durationSeconds?: number;

@@ -182,6 +182,9 @@ export default function RedeemCodesPage() {
         }
     };
 
+    // 表格勾选的是行 id，复制时按当前列表顺序换成兑换码，每行一个。
+    const selectedCodes = result.items.filter((item) => selected.includes(item.id)).map((item) => item.code);
+
     const columns: ColumnsType<RedeemCode> = [
         {
             title: "兑换码",
@@ -298,6 +301,11 @@ export default function RedeemCodesPage() {
                         <Button icon={<RefreshCw className="size-4" />} onClick={() => void load()}>
                             刷新
                         </Button>
+                        <Tooltip title="把勾选的兑换码按每行一个复制到剪贴板">
+                            <Button icon={<Copy className="size-4" />} disabled={!selected.length} onClick={() => void copyCodes(selectedCodes)}>
+                                复制所选
+                            </Button>
+                        </Tooltip>
                         <Button danger icon={<Ban className="size-4" />} disabled={!selected.length} onClick={() => void revoke(selected)}>
                             作废所选
                         </Button>
@@ -315,7 +323,7 @@ export default function RedeemCodesPage() {
                             pageSize,
                             total: result.total,
                             showSizeChanger: true,
-                            pageSizeOptions: [20, 50, 100],
+                            pageSizeOptions: [20, 50, 100, 200],
                             onChange: (nextPage, nextSize) => {
                                 setPage(nextPage);
                                 setPageSize(nextSize);

@@ -7,13 +7,14 @@ import i18n from "@/i18n";
 import { useUserStore } from "@/stores/use-user-store";
 import { findUserModel, isUserModelValue, userModelIdOf, useUserModelStore } from "@/stores/use-user-model-store";
 
-export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd" | "midjourney";
+export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd" | "midjourney" | "midjourney_ii" | "midjourney_native";
 export type ApiFormatMode = "auto" | "manual";
 export type ImageResponseFormat = "url" | "b64_json";
 /** 参考素材请求格式：form-data 直接上传文件；url 传公网地址（需要 WebDAV 公网前缀）。 */
 export type ReferenceImageRequestFormat = "form-data" | "url";
 export type ModelCapability = "image" | "video" | "text" | "audio" | "file";
 export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "xhigh";
+export type MidjourneySpeed = "relax" | "fast";
 
 export type ChannelModel = {
     name: string;
@@ -66,6 +67,8 @@ export type AiConfig = {
     videoGenerateAudio: string;
     videoWatermark: string;
     videoMode: string;
+    /** Midjourney 原生协议速度：relax（标准）/ fast（按用户模型倍率计费）。 */
+    mjSpeed?: MidjourneySpeed;
     systemPrompt: string;
     reasoningEffort: ReasoningEffort;
     models: string[];
@@ -112,6 +115,10 @@ const MINIMAX_BASE_URL = "https://api.minimaxi.com";
 const SD_BASE_URL = "https://api.meaicc.com";
 // Midjourney 标准图片接口（OpenAI Images 兼容 + mj 扩展字段）。
 const MIDJOURNEY_BASE_URL = "https://direct-iav.moai.wiki";
+// Midjourney II：MJ Proxy 协议（/mj/submit/imagine + /mj/task/<id>/fetch）。
+const MIDJOURNEY_II_BASE_URL = "https://api2.duolapi.cn";
+// Midjourney 原生异步协议（AnyModelX）：/v1/midjourney/tasks + /v1/midjourney/tasks/<id>。
+const MIDJOURNEY_NATIVE_BASE_URL = "https://anymodelx.com";
 
 /*
  * 前端初始值。渠道与默认模型一律留空：真实渠道来自 channels 表，
@@ -143,6 +150,7 @@ export const defaultConfig: AiConfig = {
     videoGenerateAudio: "true",
     videoWatermark: "false",
     videoMode: "reference",
+    mjSpeed: "relax",
     systemPrompt: "",
     reasoningEffort: "auto",
     models: [],
@@ -394,7 +402,10 @@ export function inferChannelApiFormat(models: Array<string | ChannelModel> | und
 export function incompatibleModelNames(models: ChannelModel[], apiFormat: ApiCallFormat) {
     return models.filter((model) => {
         const inferred = inferModelApiFormat(model.name);
-        return Boolean(inferred && inferred !== apiFormat);
+        if (!inferred || inferred === apiFormat) return false;
+        // Midjourney 各协议的模型名相同（midjourney / mj_*），不能按名字判不兼容。
+        if ((apiFormat === "midjourney_ii" || apiFormat === "midjourney_native") && inferred === "midjourney") return false;
+        return true;
     }).map((model) => model.name);
 }
 
@@ -412,7 +423,8 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
     const hasMode = Boolean(channel && Object.prototype.hasOwnProperty.call(channel, "apiFormatMode"));
     const apiFormatMode: ApiFormatMode = channel?.apiFormatMode === "manual" || (!hasMode && Boolean(channel?.id)) ? "manual" : "auto";
     const configuredFormat = normalizeApiFormat(channel?.apiFormat);
-    const apiFormat = apiFormatMode === "auto" ? inferChannelApiFormat(models) || configuredFormat : configuredFormat;
+    // Midjourney II / 原生协议与旧 midjourney 的模型名重名，自动推断会选错协议，只能手动指定。
+    const apiFormat = apiFormatMode === "auto" && configuredFormat !== "midjourney_ii" && configuredFormat !== "midjourney_native" ? inferChannelApiFormat(models) || configuredFormat : configuredFormat;
     return {
         id: channel?.id?.trim() || nanoid(),
         name: channel?.name?.trim() || i18n.t("config.channels.newName"),
@@ -579,6 +591,7 @@ function normalizeConfig(config: AiConfig) {
         ...config,
         channels,
         videoWorkflowId: config.videoWorkflowId || defaultConfig.videoWorkflowId,
+        mjSpeed: config.mjSpeed === "fast" ? "fast" : "relax",
         models: modelOptionsFromChannels(channels),
         baseUrl: channels[0]?.baseUrl || config.baseUrl,
         apiKey: channels[0]?.apiKey || config.apiKey,
@@ -626,11 +639,13 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "minimax") return MINIMAX_BASE_URL;
     if (apiFormat === "sd") return SD_BASE_URL;
     if (apiFormat === "midjourney") return MIDJOURNEY_BASE_URL;
+    if (apiFormat === "midjourney_ii") return MIDJOURNEY_II_BASE_URL;
+    if (apiFormat === "midjourney_native") return MIDJOURNEY_NATIVE_BASE_URL;
     return OPENAI_BASE_URL;
 }
 
 function normalizeApiFormat(apiFormat: unknown): ApiCallFormat {
-    return apiFormat === "gemini" || apiFormat === "minimax" || apiFormat === "sd" || apiFormat === "midjourney" ? apiFormat : "openai";
+    return apiFormat === "gemini" || apiFormat === "minimax" || apiFormat === "sd" || apiFormat === "midjourney" || apiFormat === "midjourney_ii" || apiFormat === "midjourney_native" ? apiFormat : "openai";
 }
 
 function uniqueModelOptions(models: string[]) {
@@ -681,5 +696,3 @@ export function buildApiUrl(baseUrl: string, path: string) {
     const apiBaseUrl = lowerBaseUrl.endsWith("/v1") ? normalizedBaseUrl : `${normalizedBaseUrl}/v1`;
     return `${apiBaseUrl}${path}`;
 }
-
-

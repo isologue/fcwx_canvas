@@ -18,9 +18,12 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var nativeSlotLabelPattern = regexp.MustCompile(`^[uv][1-9]\d*$`)
 
 // CaptureTask 从创建响应里提取上游任务 ID / 状态轮询地址。
 // 图片任务响应自带 poll_url 时优先使用；其它协议按创建地址推导。
@@ -28,6 +31,21 @@ func CaptureTask(targetURL string, body []byte) (string, string) {
 	var payload any
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", ""
+	}
+	// Midjourney Proxy 协议：提交成功 {code:1, description, result:"<taskId>"}，
+	// 响应里没有 poll_url，轮询地址由创建地址推导。
+	if IsMidjourneyURL(targetURL) {
+		if taskID := MidjourneyTaskID(payload); taskID != "" {
+			return taskID, DerivePollURL(targetURL, taskID)
+		}
+	}
+	// Midjourney 原生异步协议（AnyModelX）：创建响应顶层直接给 id：{id, status, data, actions}。
+	if IsMidjourneyNativeURL(targetURL) {
+		if node, ok := payload.(map[string]any); ok {
+			if taskID := StringValue(node["id"]); taskID != "" && !strings.HasPrefix(taskID, "http://") && !strings.HasPrefix(taskID, "https://") {
+				return taskID, DerivePollURL(targetURL, taskID)
+			}
+		}
 	}
 	if !IsAsyncTask(payload) {
 		return "", ""
@@ -40,6 +58,267 @@ func CaptureTask(targetURL string, body []byte) (string, string) {
 		return taskID, pollURL
 	}
 	return taskID, DerivePollURL(targetURL, taskID)
+}
+
+// IsMidjourneyURL 判断地址是否 Midjourney Proxy 协议（/mj/submit/* 或 /mj/task/*）。
+func IsMidjourneyURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(parsed.Path, "/mj/")
+}
+
+// IsMidjourneyNativeURL 判断地址是否 Midjourney 原生异步协议（/v1/midjourney/tasks...）。
+// 与 MJ Proxy（/mj/...）是两套不同协议：原生协议用顶层 id/status/data/actions 字段。
+func IsMidjourneyNativeURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(parsed.Path), "/midjourney/tasks")
+}
+
+// MidjourneyTaskID 从 MJ Proxy 的提交响应里取任务 ID。
+//
+// 成功响应形如 {"code":1,"description":"Submit success","result":"1765520300123456"}；
+// 失败响应里 result 为空或不是任务号，这里返回空串，由错误解析分支处理。
+func MidjourneyTaskID(value any) string {
+	node, ok := value.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if code, ok := node["code"]; ok && !midjourneyCodeOK(code) {
+		return ""
+	}
+	taskID := StringValue(node["result"])
+	if taskID == "" || strings.HasPrefix(taskID, "http://") || strings.HasPrefix(taskID, "https://") {
+		return ""
+	}
+	return taskID
+}
+
+// midjourneyCodeOK 判断 MJ Proxy 响应里的 code 是否为成功值（1）。
+func midjourneyCodeOK(value any) bool {
+	switch code := value.(type) {
+	case float64:
+		return code == 1
+	case json.Number:
+		parsed, err := code.Int64()
+		return err == nil && parsed == 1
+	case string:
+		return strings.TrimSpace(code) == "1"
+	}
+	return false
+}
+
+// MidjourneyButton 是 MJ Proxy 终态响应里的可执行动作（U1–U4 放大、V1–V4 变体等）。
+type MidjourneyButton struct {
+	CustomID string `json:"customId"`
+	Label    string `json:"label"`
+	// Operation 是原生异步协议返回的动作类型（upsample / variation / reroll / pan / zoom / upscale_hd），
+	// 用于按操作定价；MJ Proxy 没有该字段。
+	Operation string `json:"operation,omitempty"`
+}
+
+// MidjourneyActions 从 MJ Proxy 的终态响应里取任务 ID 与可执行动作。
+func MidjourneyActions(payload any) (string, []MidjourneyButton) {
+	node, ok := payload.(map[string]any)
+	if !ok {
+		return "", nil
+	}
+	taskID := StringValue(node["id"])
+	if taskID == "" {
+		taskID = StringValue(node["taskId"])
+	}
+	raw, ok := node["buttons"].([]any)
+	if !ok || len(raw) == 0 {
+		return taskID, nil
+	}
+	buttons := make([]MidjourneyButton, 0, len(raw))
+	for _, item := range raw {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		customID := StringValue(entry["customId"])
+		if customID == "" {
+			customID = StringValue(entry["custom_id"])
+		}
+		if customID == "" {
+			continue
+		}
+		label := StringValue(entry["label"])
+		if label == "" {
+			label = StringValue(entry["emoji"])
+		}
+		buttons = append(buttons, MidjourneyButton{CustomID: customID, Label: label})
+	}
+	return taskID, buttons
+}
+
+// NormalizeMidjourneyOperation 把上游返回的动作类型归一成可计价的操作名；
+// 不支持/未开放计价的动作返回空，由调用方忽略该按钮。
+func NormalizeMidjourneyOperation(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "upsample":
+		return "upsample"
+	case "variation", "high_variation", "low_variation":
+		return "variation"
+	case "reroll":
+		return "reroll"
+	case "pan":
+		return "pan"
+	case "zoom":
+		return "zoom"
+	case "upscale_hd":
+		return "upscale_hd"
+	}
+	return ""
+}
+
+// NativeOperationFromCustomID 从原生动作的 customId 反推标准 operation，
+// 用于给上游返回的 operation 做本地二次校验，避免 customId 与 operation 冲突时按便宜值计价。
+// 无法识别的 customId 返回空；调用方应拒绝该按钮（不能只信上游 operation）。
+func NativeOperationFromCustomID(customID string) string {
+	id := strings.ToLower(strings.TrimSpace(customID))
+	if id == "" {
+		return ""
+	}
+	// 只看动作段：MJ::JOB::<action>::... 或 MJ::<action>::...。
+	// 不能在整个 customId 上做 Contains，否则随机的 taskId 里出现 creative/upsample 等词会被误判。
+	action := id
+	if parts := strings.Split(id, "::"); len(parts) >= 3 && parts[0] == "mj" {
+		if parts[1] == "job" {
+			action = parts[2]
+		} else {
+			action = parts[1]
+		}
+	}
+	switch {
+	case strings.Contains(action, "upscale_hd") || strings.Contains(action, "upscalehd"):
+		return "upscale_hd"
+	// Midjourney 新版高级放大（Subtle/Creative）的 customId 形如
+	// `MJ::JOB::upsample_v7_2x_subtle::1::...`，必须优先于普通 U1 的 `upsample` 识别。
+	case strings.HasPrefix(action, "upsample") && (strings.Contains(action, "subtle") || strings.Contains(action, "creative")):
+		return "upscale_hd"
+	case strings.Contains(action, "upsample"):
+		return "upsample"
+	case strings.Contains(action, "variation"):
+		return "variation"
+	case strings.Contains(action, "reroll"):
+		return "reroll"
+	case strings.HasPrefix(action, "pan"):
+		return "pan"
+	case strings.Contains(action, "zoom") || strings.Contains(action, "outpaint"):
+		return "zoom"
+	}
+	return ""
+}
+
+// NativeOperationFromLabel 在 customId 无法识别时按按钮文案兜底识别标准 operation。
+// 只识别明确的 U/V、重抽、Creative/Subtle、平移、缩放/外扩，不明确的返回空（由调用方拒绝）。
+func NativeOperationFromLabel(label string) string {
+	text := strings.ToLower(strings.TrimSpace(label))
+	if text == "" {
+		return ""
+	}
+	if nativeSlotLabelPattern.MatchString(text) {
+		if strings.HasPrefix(text, "u") {
+			return "upsample"
+		}
+		return "variation"
+	}
+	switch {
+	case strings.Contains(text, "重新生成") || strings.Contains(text, "reroll") || strings.Contains(text, "🔄"):
+		return "reroll"
+	case strings.Contains(text, "upscale") && (strings.Contains(text, "creative") || strings.Contains(text, "subtle")):
+		return "upscale_hd"
+	case strings.Contains(text, "zoom") || strings.Contains(text, "outpaint") || strings.Contains(text, "扩图"):
+		return "zoom"
+	case strings.Contains(text, "pan") || strings.Contains(text, "平移") ||
+		strings.Contains(text, "⬅") || strings.Contains(text, "➡") || strings.Contains(text, "⬆") || strings.Contains(text, "⬇"):
+		return "pan"
+	case strings.Contains(text, "vary") || strings.Contains(text, "变体"):
+		return "variation"
+	}
+	return ""
+}
+
+// NativeOperationForButton 先按 customId、再按 label 推导按钮应对应的标准 operation。
+// 两者都无法识别时返回空，调用方应丢弃该按钮/拒绝动作，不能只信上游 operation。
+func NativeOperationForButton(customID, label string) string {
+	if operation := NativeOperationFromCustomID(customID); operation != "" {
+		return operation
+	}
+	return NativeOperationFromLabel(label)
+}
+
+// MidjourneyNativeActions 从原生异步协议的查询/终态响应里取任务 ID 与可执行动作。
+// 只保留可计价、已支持的操作按钮；未知动作（如旧式 Upscale 2×/4×）不展示，避免点了之后无法定价。
+func MidjourneyNativeActions(payload any) (string, []MidjourneyButton) {
+	node, ok := payload.(map[string]any)
+	if !ok {
+		return "", nil
+	}
+	taskID := StringValue(node["id"])
+	if taskID == "" {
+		taskID = StringValue(node["taskId"])
+	}
+	raw, ok := node["actions"].([]any)
+	if !ok || len(raw) == 0 {
+		// 重启补结算时 result.Raw 是已落库的 mj 结构（{taskId, buttons}），
+		// 没有 actions；从 buttons 读回，避免重新落库时把动作按钮清空。
+		raw, ok = node["buttons"].([]any)
+		if !ok || len(raw) == 0 {
+			return taskID, nil
+		}
+	}
+	buttons := make([]MidjourneyButton, 0, len(raw))
+	for _, item := range raw {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		actionID := StringValue(entry["id"])
+		if actionID == "" {
+			actionID = StringValue(entry["customId"])
+		}
+		if actionID == "" {
+			continue
+		}
+		operation := NormalizeMidjourneyOperation(StringValue(entry["operation"]))
+		if operation == "" {
+			continue
+		}
+		// 计费信任边界：operation 必须与 customId 可识别的动作一致；
+		// 冲突或无法识别的按钮直接丢弃，不展示也不允许提交（避免按便宜 operation 计价）。
+		label := StringValue(entry["label"])
+		if label == "" {
+			label = StringValue(entry["emoji"])
+		}
+		expected := NativeOperationForButton(actionID, label)
+		if expected == "" || expected != operation {
+			continue
+		}
+		buttons = append(buttons, MidjourneyButton{CustomID: actionID, Label: label, Operation: operation})
+	}
+	return taskID, buttons
+}
+
+// FindGridURL 取 Midjourney 上游响应里的四宫格地址（原生协议为 gridImageUrl）。
+// 单图结果没有该字段；返回空表示没有可单独展示/下载的四宫格。
+func FindGridURL(payload any) string {
+	node, ok := payload.(map[string]any)
+	if !ok {
+		return ""
+	}
+	for _, key := range []string{"gridImageUrl", "gridImageURL", "grid_url"} {
+		if value := StringValue(node[key]); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func IsAsyncTask(value any) bool {
@@ -143,7 +422,18 @@ func DerivePollURL(targetURL, taskID string) string {
 	}
 	url := parsed.URL
 	path := url.Path
+	query := ""
 	switch {
+	case strings.Contains(path, "/mj/submit/"):
+		// MJ Proxy：提交接口 /mj/submit/*，查询接口 /mj/task/<id>/fetch。
+		base := path[:strings.Index(path, "/mj/submit/")]
+		url.Path = strings.TrimRight(base, "/") + "/mj/task/" + EscapeTaskID(taskID) + "/fetch"
+	case strings.Contains(path, "/midjourney/tasks"):
+		// Midjourney 原生异步协议：提交/动作地址统一换成 /midjourney/tasks/<id>；
+		// ?split=1 让四宫格直接返回 4 张无损单图。
+		base := path[:strings.Index(path, "/midjourney/tasks")]
+		url.Path = strings.TrimRight(base, "/") + "/midjourney/tasks/" + EscapeTaskID(taskID)
+		query = "split=1"
 	case strings.Contains(path, ":predictLongRunning"):
 		base := path
 		if index := strings.Index(base, "/models/"); index >= 0 {
@@ -173,7 +463,7 @@ func DerivePollURL(targetURL, taskID string) string {
 	default:
 		url.Path = strings.TrimRight(path, "/") + "/" + EscapeTaskID(taskID)
 	}
-	url.RawQuery = ""
+	url.RawQuery = query
 	return url.String()
 }
 
@@ -208,11 +498,13 @@ func FindTaskStatus(value any) string {
 // TaskStatusGroup 把上游状态归一到 pending / succeeded / failed / unknown。
 func TaskStatusGroup(status string) string {
 	switch status {
-	case "failed", "error", "cancelled", "canceled", "expired", "timeout", "timed_out":
+	case "failed", "failure", "error", "cancelled", "canceled", "expired", "timeout", "timed_out", "modal":
 		return "failed"
 	case "completed", "complete", "succeeded", "success", "done", "finished":
 		return "succeeded"
-	case "pending", "queued", "running", "processing", "in_progress", "created", "waiting", "submitted":
+	case "requires_review", "review":
+		return "review"
+	case "pending", "queued", "running", "processing", "in_progress", "created", "waiting", "submitted", "not_start":
 		return "pending"
 	}
 	return "unknown"
@@ -247,13 +539,20 @@ func FindResultURLsWithRole(value any) []ResultURL {
 					}
 				}
 			}
-			for _, key := range []string{"task", "data", "result", "response", "content", "file", "files", "output"} {
+			for _, key := range []string{"task", "data", "result", "response", "content", "file", "files", "output", "imageUrls", "image_urls"} {
 				if raw, ok := item[key]; ok {
 					walk(raw)
 				}
 			}
 		case []any:
 			for _, child := range item {
+				// 有些协议（如 MJ Proxy 的 imageUrls）直接给 URL 数组，不能再往下递归对象。
+				if text, ok := child.(string); ok {
+					if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") || strings.HasPrefix(text, "data:") {
+						results = append(results, ResultURL{URL: text, Role: "primary"})
+						continue
+					}
+				}
 				walk(child)
 			}
 		}
@@ -281,7 +580,7 @@ func FindResultURLs(value any) []string {
 	walk = func(node any) {
 		switch item := node.(type) {
 		case map[string]any:
-			for _, key := range []string{"url", "video_url", "result_url", "uri", "object", "download_url", "output_url", "dataUrl", "primary_url", "zip_url", "file_url", "audio_url"} {
+			for _, key := range []string{"url", "video_url", "result_url", "uri", "object", "download_url", "output_url", "dataUrl", "primary_url", "zip_url", "file_url", "audio_url", "imageUrl", "image_url"} {
 				if raw, ok := item[key]; ok {
 					if text := StringValue(raw); strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") || strings.HasPrefix(text, "data:") {
 						urls = append(urls, text)
@@ -313,13 +612,20 @@ func FindResultURLs(value any) []string {
 					}
 				}
 			}
-			for _, key := range []string{"task", "data", "result", "response", "content", "images", "videos", "audios", "samples", "generatedVideos", "generateVideoResponse", "candidates", "parts", "file", "files", "output", "video", "audio"} {
+			for _, key := range []string{"task", "data", "result", "response", "content", "images", "imageUrls", "image_urls", "videos", "audios", "samples", "generatedVideos", "generateVideoResponse", "candidates", "parts", "file", "files", "output", "video", "audio"} {
 				if raw, ok := item[key]; ok {
 					walk(raw)
 				}
 			}
 		case []any:
 			for _, child := range item {
+				// 有些协议（如 MJ Proxy 的 imageUrls）直接给 URL 数组。
+				if text, ok := child.(string); ok {
+					if strings.HasPrefix(text, "http://") || strings.HasPrefix(text, "https://") || strings.HasPrefix(text, "data:") {
+						urls = append(urls, text)
+						continue
+					}
+				}
 				walk(child)
 			}
 		}
@@ -344,6 +650,9 @@ func dedupe(values []string) []string {
 func HasPayloadError(value any) bool {
 	switch node := value.(type) {
 	case map[string]any:
+		if midjourneyErrorText(node) != "" {
+			return true
+		}
 		if raw, ok := node["error"]; ok {
 			switch item := raw.(type) {
 			case string:
@@ -377,6 +686,9 @@ func HasPayloadError(value any) bool {
 func PayloadError(value any) string {
 	switch node := value.(type) {
 	case map[string]any:
+		if text := midjourneyErrorText(node); text != "" {
+			return text
+		}
 		if raw, ok := node["error"]; ok {
 			switch item := raw.(type) {
 			case string:
@@ -411,6 +723,56 @@ func PayloadError(value any) string {
 		}
 	}
 	return ""
+}
+
+// midjourneyErrorText 读取 MJ Proxy 信封里的错误信息。
+//
+// 提交失败形如 {"code":4,"description":"..."}，轮询失败形如
+// {"status":"FAILURE","failReason":"..."}。注意轮询响应里的 description 是提示词，
+// 不能当错误信息，所以只在 code 非成功值时读取。
+func midjourneyErrorText(node map[string]any) string {
+	if isMidjourneyEnvelope(node) {
+		if code, ok := node["code"]; ok && !midjourneyCodeOK(code) {
+			for _, key := range []string{"description", "message", "failReason", "fail_reason"} {
+				if text := StringValue(node[key]); text != "" {
+					return text
+				}
+			}
+			return "Midjourney 请求失败"
+		}
+	}
+	for _, key := range []string{"failReason", "fail_reason"} {
+		if text := StringValue(node[key]); text != "" {
+			return text
+		}
+	}
+	if strings.EqualFold(StringValue(node["status"]), "modal") {
+		return "Midjourney 任务需要人工确认（MODAL），请调整提示词或参数后重试"
+	}
+	return ""
+}
+
+// isMidjourneyEnvelope 判断 payload 是否是 MJ Proxy 的提交响应信封。
+// 必须带 code，并且有 description / failReason，或 result 为空（失败提交的形态）。
+// 其它协议常见的 {code:0, result:{...}} 这类成功信封不会命中，避免误报成 MJ 失败。
+func isMidjourneyEnvelope(node map[string]any) bool {
+	if _, ok := node["code"]; !ok {
+		return false
+	}
+	for _, key := range []string{"description", "failReason", "fail_reason"} {
+		if _, ok := node[key]; ok {
+			return true
+		}
+	}
+	if raw, ok := node["result"]; ok {
+		switch value := raw.(type) {
+		case nil:
+			return true
+		case string:
+			return strings.TrimSpace(value) == ""
+		}
+	}
+	return false
 }
 
 func MediaKindForTask(pollURL, pollPath, modelName string) string {

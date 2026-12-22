@@ -1,21 +1,33 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Tooltip } from "antd";
 import { Brush, ChevronLeft, ChevronRight, Download, FileStack, Grid2x2 } from "lucide-react";
 import { motion } from "motion/react";
 
+import { collapseMidjourneyGridItems, describeMidjourneyAction, hydrateMidjourneyResultGroups, midjourneyGridAvailable, midjourneyResultMetaParts, splitMidjourneyActionButtons } from "@/lib/midjourney-actions";
 import type { GeneratedImage, ImageGenerationLogItem, ItemRequestMeta, LogMediaResult } from "@/types/image-generation";
 import { DotMatrixLoader } from "./dot-matrix-loader";
 
 const TEXT_MUTED = "text-fg-muted";
+const MJ_VIEW_STORAGE_KEY = "fcwx:midjourney-result-view";
 
 const QUALITY_LABELS: Record<string, string> = { auto: "自动匹配", low: "低", medium: "中", high: "高", max: "最高" };
 const KIND_LABELS: Record<string, string> = { ppt: "PPTX", psd: "PSD", svg: "SVG" };
 
-/** 结果下方那行小字：用了什么模型、什么画质/分辨率/比例。 */
-function MetaLine({ meta }: { meta?: ItemRequestMeta }) {
+/** 结果下方那行小字：用了什么模型、什么画质/分辨率/比例；Midjourney 显示提示词里真实生效的版本/比例/HD/质量。 */
+function MetaLine({ meta, prompt, midjourney }: { meta?: ItemRequestMeta; prompt?: string; midjourney?: boolean }) {
     if (!meta) return null;
+    if (midjourney) {
+    const parts = midjourneyResultMetaParts({ model: meta.model, prompt: meta.prompt || prompt, byok: meta.byok, midjourneyMode: meta.midjourneyMode });
+        if (!parts.length) return null;
+        const text = parts.join(" · ");
+        return (
+            <div data-testid="result-meta" className="max-w-[560px] truncate px-1 text-center text-xs text-fg-faint" title={text}>
+                {text}
+            </div>
+        );
+    }
     // 模型 ID 形如 "<channelId>::<modelName>"，只展示模型名本身。
     const model = meta.model ? meta.model.split("::").pop() : "";
     const resolution = meta.resolution ? (/^\d+$/.test(meta.resolution) ? `${meta.resolution}p` : meta.resolution === "auto" ? "自动" : meta.resolution) : "";
@@ -250,20 +262,32 @@ function Coverflow({
 function useFollowTail(count: number) {
     const [index, setIndex] = useState(0);
     const prev = useRef(count);
+    const preserve = useRef<number | null>(null);
     useEffect(() => {
-        if (count > prev.current) setIndex(prev.current);
+        if (preserve.current !== null) {
+            setIndex(Math.min(Math.max(0, preserve.current), Math.max(0, count - 1)));
+            preserve.current = null;
+        } else if (count > prev.current) {
+            setIndex(prev.current);
+        }
         prev.current = count;
     }, [count]);
     useEffect(() => {
         if (index > count - 1) setIndex(Math.max(0, count - 1));
     }, [count, index]);
-    return [index, setIndex] as const;
+    // 展示模式切换（分图 ↔ 四宫格）会改变条目数，但不能被「追加新结果自动切尾部」覆盖。
+    const setIndexPreserving = (target: number) => {
+        preserve.current = target;
+        setIndex(target);
+    };
+    return [index, setIndex, setIndexPreserving] as const;
 }
 
 /** 图片结果。 */
 export function ResultCarousel({
     items,
     fallbackMeta,
+    prompt: fallbackPrompt,
     onSave,
     onReference,
     onDownload,
@@ -272,9 +296,12 @@ export function ResultCarousel({
     onRefresh,
     onSplit,
     onMaskEdit,
+    onMjAction,
 }: {
     items: ImageGenerationLogItem[];
     fallbackMeta?: ItemRequestMeta;
+    /** 记录当前的提示词：旧 Midjourney 记录没有逐条存真实提示词时用它解析 --ar/--hd 等。 */
+    prompt?: string;
     onSave: (image: GeneratedImage) => void;
     onReference: (image: GeneratedImage) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
@@ -284,22 +311,75 @@ export function ResultCarousel({
     /** 图片节点同款：按行列切分、蒙版局部修改。 */
     onSplit?: (item: ImageGenerationLogItem) => void;
     onMaskEdit?: (item: ImageGenerationLogItem) => void;
+    /** Midjourney II：点击 U1–U4 放大 / V1–V4 变体等动作。 */
+    onMjAction?: (item: ImageGenerationLogItem, button: { customId: string; label: string }) => void;
 }) {
-    const [index, setIndex] = useFollowTail(items.length);
-    const active = items[index];
+    const [mjView, setMjView] = useState<"split" | "grid">("split");
+    useEffect(() => {
+        try {
+            if (window.localStorage.getItem(MJ_VIEW_STORAGE_KEY) === "grid") setMjView("grid");
+        } catch {
+            // 本地存储不可用时按默认分图展示。
+        }
+    }, []);
+    // 旧记录（没有 mjSlot/mjTotal）展示前按按钮序号补分组，便于把动作分到每张图下方。
+    const normalizedItems = useMemo(() => hydrateMidjourneyResultGroups(items), [items]);
+    const gridAvailable = useMemo(() => midjourneyGridAvailable(normalizedItems), [normalizedItems]);
+    const viewMode: "split" | "grid" = gridAvailable ? mjView : "split";
+    const displayItems = useMemo(() => (viewMode === "grid" ? collapseMidjourneyGridItems(normalizedItems) : normalizedItems), [normalizedItems, viewMode]);
+    const [index, setIndex, setIndexPreserving] = useFollowTail(displayItems.length);
+    const active = displayItems[index];
+    const switchMjView = (next: "split" | "grid") => {
+        if (next === mjView) return;
+        const taskId = active?.mj?.taskId;
+        setMjView(next);
+        try {
+            window.localStorage.setItem(MJ_VIEW_STORAGE_KEY, next);
+        } catch {
+            // 忽略本地存储失败，当前会话仍然生效。
+        }
+        if (!taskId) return;
+        const nextItems = next === "grid" ? collapseMidjourneyGridItems(normalizedItems) : normalizedItems;
+        const nextIndex = nextItems.findIndex((item) => item.mj?.taskId === taskId);
+        if (nextIndex >= 0) setIndexPreserving(nextIndex);
+    };
+    // 当前图自己的动作（U2/V2、单图上的 Creative/平移等）放图片下方；重抽等整组动作放同一行末尾。
+    const mjActions = splitMidjourneyActionButtons(active?.mj?.buttons, active?.mjSlot, active?.mjTotal);
+    const activeMeta = active?.requestMeta || fallbackMeta;
+    // Midjourney 的通用配置（2K / 1:1 / 高）不会发给上游，结果参数应取最终提示词里的 --ar / --hd / --v 等；
+    // 旧记录没有 midjourney 标记时按 mj 动作信息或模型名识别。
+    const midjourneyResult = Boolean(activeMeta?.midjourney || active?.mj || active?.mjAction || (activeMeta?.model && /midjourney|(^|[-_:])mj([-_]|$)/i.test(activeMeta.model)));
+    const renderMjButton = (button: { customId: string; label: string; operation?: string }, key: string) => {
+        const hint = describeMidjourneyAction(button.customId, button.label);
+        return (
+            <Tooltip key={key} title={`${hint.title}：${hint.description}`} mouseEnterDelay={0.15}>
+                {/* 禁用按钮本身不触发 hover，包一层 span 才能显示提示 */}
+                <span className="inline-flex">
+                    <button
+                        type="button"
+                        disabled={!hint.supported}
+                        onClick={() => onMjAction?.(active, button)}
+                        className={`rounded border border-line px-1.5 py-1 text-xs transition ${hint.supported ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-45"}`}
+                    >
+                        <span className={TEXT_MUTED}>{button.label || hint.title}</span>
+                    </button>
+                </span>
+            </Tooltip>
+        );
+    };
     return (
         <Coverflow
-            count={items.length}
+            count={displayItems.length}
             index={index}
             onIndex={setIndex}
             sizeOf={(i) => {
-                const image = items[i]?.image;
+                const image = displayItems[i]?.image;
                 const ratio = image?.width && image?.height ? image.width / image.height : 0.75;
                 const width = Math.min(620, 430 * ratio);
                 return { width, height: width / ratio };
             }}
             renderCard={(i, isActive) => {
-                const item = items[i];
+                const item = displayItems[i];
                 return (
                     <div className="flex size-full items-center justify-center bg-subtle">
                         {item?.image?.dataUrl ? (
@@ -321,7 +401,28 @@ export function ResultCarousel({
             }}
             footer={
                 <div className="flex flex-col items-center gap-1">
-                    <MetaLine meta={active?.requestMeta || fallbackMeta} />
+                    <MetaLine meta={activeMeta} prompt={activeMeta?.prompt || fallbackPrompt} midjourney={midjourneyResult} />
+                    {gridAvailable ? (
+                        <div className="flex items-center gap-1 text-[11px]" data-testid="mj-view-toggle">
+                            <span className="text-fg-faint">展示</span>
+                            {(
+                                [
+                                    ["split", "分图"],
+                                    ["grid", "四宫格"],
+                                ] as const
+                            ).map(([value, label]) => (
+                                <button
+                                    key={value}
+                                    type="button"
+                                    aria-pressed={viewMode === value}
+                                    onClick={() => switchMjView(value)}
+                                    className={`rounded px-1.5 py-0.5 transition ${viewMode === value ? "bg-surface-hover" : "hover:bg-surface-hover"}`}
+                                >
+                                    <span className={viewMode === value ? "text-fg" : "text-fg-faint"}>{label}</span>
+                                </button>
+                            ))}
+                        </div>
+                    ) : null}
                     {active && (active.status === "failed" || active.status === "waiting" || active.status === "creating") ? (
                         <div className="flex items-center gap-1">
                             {active.status === "failed" ? (
@@ -361,6 +462,13 @@ export function ResultCarousel({
                             <button type="button" onClick={() => onDownload(active.image!, index)} className="rounded p-1 transition hover:bg-surface-hover" aria-label="下载">
                                 <Download className={`size-3.5 ${TEXT_MUTED}`} />
                             </button>
+                        </div>
+                    ) : null}
+                    {active?.status === "success" && (mjActions.imageButtons.length > 0 || mjActions.globalButtons.length > 0) ? (
+                        <div className="flex flex-wrap items-center justify-center gap-1" data-testid="mj-actions">
+                            {mjActions.imageButtons.map((button, buttonIndex) => renderMjButton(button, `image-${buttonIndex}-${button.customId}`))}
+                            {mjActions.imageButtons.length && mjActions.globalButtons.length ? <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden /> : null}
+                            {mjActions.globalButtons.map((button, buttonIndex) => renderMjButton(button, `group-${buttonIndex}-${button.customId}`))}
                         </div>
                     ) : null}
                 </div>

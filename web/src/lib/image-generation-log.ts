@@ -1,9 +1,10 @@
 import { nanoid } from "nanoid";
 
 import { prepareAiLogValue } from "@/lib/ai-log-value";
+import { generationJobItemUrl, type GenerationJobItem } from "@/services/api/generation-jobs";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
-import type { GeneratedImage, GenerationLog, GenerationLogConfig, ImageGenerationLogItem } from "@/types/image-generation";
+import type { GeneratedImage, GenerationLog, GenerationLogConfig, ImageGenerationLogItem, ItemRequestMeta } from "@/types/image-generation";
 
 // 仅压缩诊断字段，图片本身和恢复轮询所需的任务参数保持原样。
 export function compactImageLogTraces(log: GenerationLog): GenerationLog {
@@ -25,8 +26,57 @@ export function compactImageLogTraces(log: GenerationLog): GenerationLog {
 
 export const PAGE_SWITCH_PAUSE_NOTICE = "页面已切换，返回后自动继续";
 
+/** Midjourney II 一次提交固定 1 个任务（单次出图是一组候选图），隐藏的数量选择器不能再生效；其它协议按用户设置的数量。 */
+export function effectiveImageCount(apiFormat: string | undefined, count: number) {
+    return apiFormat === "midjourney_ii" || apiFormat === "midjourney_native" ? 1 : count;
+}
+
+/** 后端任务产物已经转存到本站存储，直接转成展示用的 GeneratedImage。 */
+export function generatedImageFromJobItem(item: GenerationJobItem, durationMs: number): GeneratedImage {
+    return {
+        id: item.storageKey,
+        dataUrl: generationJobItemUrl(item),
+        storageKey: item.storageKey,
+        durationMs,
+        width: item.width || 0,
+        height: item.height || 0,
+        bytes: item.bytes,
+        mimeType: item.mimeType,
+    };
+}
+
+/**
+ * 图片任务成功时除主图外，其余候选图要追加为独立结果条目。
+ * 追加前按 storageKey 去重：刷新恢复 / 重试可能对同一任务重复落地，不能出现重复结果。
+ */
+export function imageJobExtraItems(existingItems: ImageGenerationLogItem[], itemId: string, jobItems: GenerationJobItem[], durationMs: number, requestMeta?: ItemRequestMeta): ImageGenerationLogItem[] {
+    const seen = new Set(existingItems.filter((item) => item.id !== itemId).map((item) => item.image?.storageKey).filter((key): key is string => Boolean(key)));
+    const extras: ImageGenerationLogItem[] = [];
+    for (const item of jobItems.slice(1)) {
+        if (seen.has(item.storageKey)) continue;
+        seen.add(item.storageKey);
+        extras.push({ id: nanoid(), status: "success", image: generatedImageFromJobItem(item, durationMs), requestMeta });
+    }
+    return extras;
+}
+
 export function canPollImageItem(item: ImageGenerationLogItem) {
     return Boolean((item.jobId || item.task) && ["waiting", "creating"].includes(item.status) && !item.image && (!item.error || item.error === PAGE_SWITCH_PAUSE_NOTICE));
+}
+
+/**
+ * 本地等待被中断（AbortController）时怎么处理后端任务：
+ * - 用户主动停止（点停止 / 取消单条）：已提交的话取消服务端任务，条目落失败；
+ * - 切页面 / 组件卸载导致的中断：任务仍在服务端跑，保留 jobId 标成等待，回来续查。
+ */
+export function planInterruptedImageItem(input: { explicitStop: boolean; itemCanceled: boolean; hasJobId: boolean }) {
+    if (input.explicitStop || input.itemCanceled) {
+        return { cancelBackend: input.hasJobId, status: "failed" as const, error: "已取消生成", notice: undefined };
+    }
+    if (input.hasJobId) {
+        return { cancelBackend: false, status: "waiting" as const, error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE };
+    }
+    return { cancelBackend: false, status: "failed" as const, error: "生成已中断，请重试", notice: undefined };
 }
 
 export function finalizeImageLog(log: GenerationLog): GenerationLog {

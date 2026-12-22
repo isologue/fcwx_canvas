@@ -56,18 +56,19 @@ func (h *GenerationJobHandler) Create(c *gin.Context) {
 		return
 	}
 	job, err := h.service.Create(service.CreateGenerationJobInput{
-		UserID:        session.ID,
-		UserRole:      session.Role,
-		Kind:          c.Query("kind"),
-		Model:         c.Query("model"),
-		TargetURL:     targetURL,
-		Method:        c.Query("method"),
-		Header:        filterJobHeaders(c.Request.Header),
-		Body:          body,
-		ContentType:   contentType,
-		CredentialID:  c.Query("credential"),
-		UserModelID:   c.Query("um"),
-		RequestParams: strings.TrimSpace(c.Query("requestParams")),
+		UserID:         session.ID,
+		UserRole:       session.Role,
+		Kind:           c.Query("kind"),
+		Model:          c.Query("model"),
+		TargetURL:      targetURL,
+		Method:         c.Query("method"),
+		Header:         filterJobHeaders(c.Request.Header),
+		Body:           body,
+		ContentType:    contentType,
+		CredentialID:   c.Query("credential"),
+		UserModelID:    c.Query("um"),
+		RequestParams:  strings.TrimSpace(c.Query("requestParams")),
+		MidjourneyMode: strings.TrimSpace(c.Query("speed")),
 	})
 	if err != nil {
 		abortJobError(c, err)
@@ -121,6 +122,40 @@ func (h *GenerationJobHandler) Cancel(c *gin.Context) {
 	response.OK(c, job)
 }
 
+// Estimate 预估一次 Midjourney II 文生图的平台点数（不扣点、不建任务）。
+func (h *GenerationJobHandler) Estimate(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	var input struct {
+		UserModelID  string `json:"userModelId"`
+		CredentialID string `json:"credentialId"`
+		ModelName    string `json:"modelName"`
+		Prompt       string `json:"prompt"`
+		Speed        string `json:"speed"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		response.Abort(c, 400, 400, "请求体格式错误")
+		return
+	}
+	view, err := h.service.EstimateMidjourneyImage(service.EstimateMidjourneyInput{
+		UserID:         session.ID,
+		UserRole:       session.Role,
+		UserModelID:    input.UserModelID,
+		CredentialID:   input.CredentialID,
+		ModelName:      input.ModelName,
+		Prompt:         input.Prompt,
+		MidjourneyMode: input.Speed,
+	})
+	if err != nil {
+		abortJobError(c, err)
+		return
+	}
+	response.OK(c, view)
+}
+
 // ReadSettings 读取管理员配置的队列参数。
 func (h *GenerationJobHandler) ReadSettings(c *gin.Context) {
 	response.OK(c, h.settings.Read())
@@ -143,10 +178,8 @@ func (h *GenerationJobHandler) SaveSettings(c *gin.Context) {
 
 // jobHeaderAllowList 是任务请求允许从浏览器带过来的头。
 //
-// 生成请求只需要内容协商和鉴权：
-//   - 托管渠道的 key 由服务端按 credential 注入，浏览器带的是占位符；
-//   - 用户自填密钥的渠道（本地模式）浏览器带真实 key，这里也放行，
-//     任务记录里同样只落经服务端处理的头，不额外暴露给前端。
+// 生成请求只保留内容协商与协议鉴权头；托管渠道的真实 key 由服务端按 credential 注入。
+// 浏览器使用托管占位符，BYOK 仅支持绑定 MOAI 账号；cookie 等会话头不落库。
 var jobHeaderAllowList = map[string]bool{
 	"content-type":   true,
 	"accept":         true,

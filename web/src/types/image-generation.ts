@@ -1,5 +1,6 @@
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ImageGenerationTask } from "@/services/api/image";
+import type { GenerationJobMidjourneyActions } from "@/services/api/generation-jobs";
 import type { ReferenceImage } from "@/types/image";
 
 export type GeneratedImage = {
@@ -41,6 +42,19 @@ export type ItemRequestMeta = {
     kind?: string;
     /** 这次生成是否走了用户自己的 MOAI 余额（BYOK）。 */
     byok?: boolean;
+    /** Midjourney 结果：真正生效的是最终提示词里的 --ar / --hd / --v / --q，而不是通用清晰度/尺寸偏好。 */
+    midjourney?: boolean;
+		/** Midjourney 本次实际提交的最终提示词（含系统提示词），用于结果下方展示真实参数；旧记录没有该字段时回退日志 prompt。 */
+		prompt?: string;
+		/** Midjourney 原生协议本次速度：relax / fast；旧记录没有时按 relax。 */
+		midjourneyMode?: "relax" | "fast";
+};
+
+/** Midjourney II 动作来源：失败重试按原动作重新提交，不依赖当前会话提示词。 */
+export type MidjourneyActionSource = {
+    taskId: string;
+    customId: string;
+    label: string;
 };
 
 export type ImageGenerationLogItem = {
@@ -66,6 +80,15 @@ export type ImageGenerationLogItem = {
     importError?: string;
     requestParams?: unknown;
     responseResult?: unknown;
+    /** Midjourney II：上游任务号与 U/V 动作按钮，用于继续放大、变体。 */
+    mj?: GenerationJobMidjourneyActions;
+    /** Midjourney 一次任务出多张图时，当前图在分组内的序号（1 起）与分组总数；用于把 U/V 等按钮分到对应图下方。 */
+    mjSlot?: number;
+    mjTotal?: number;
+    /** Midjourney 四宫格原图（上游 gridImageUrl 转存成功时才有）；用于在「分图 / 四宫格」之间切换展示。 */
+    mjGrid?: GeneratedImage;
+    /** Midjourney II 动作来源：失败重试按原动作重新提交（而不是重新生成图片）。 */
+    mjAction?: MidjourneyActionSource;
 };
 
 /** 视频 / 文件 / 音频这类非图片结果，和图片 item 一起存进同一条会话记录。 */
@@ -123,4 +146,3 @@ export type GenerationLog = {
 };
 
 export type GenerationLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "resolution" | "size" | "count">;
-

@@ -30,8 +30,10 @@ func appendModelName(seen map[string]bool, names *[]string, raw string) {
 // FetchModels 用某把密钥请求上游的模型列表，供管理后台挑选。
 //
 // 不同密钥可能暴露不同模型，所以拉取是「按密钥」而不是「按渠道」。
-// 协议为 gemini 时走 Gemini 原生的 /v1beta/models；拉不到再回退到
-// OpenAI 兼容的 /v1/models（很多聚合网关两者都支持，用 Bearer 鉴权）。
+// 所有协议统一先走 OpenAI 兼容的 GET {base}/v1/models（Bearer 鉴权）：
+// 本项目接入的都是聚合网关，AnyModelX / MJ Proxy / Gemini 兼容网关通常都提供该接口。
+// 只有 Gemini 渠道在 OpenAI 兼容列表拉不到（例如直连 Google 原生接口）时，才回退到
+// Gemini 原生的 /v1beta/models。
 func (s *ChannelService) FetchModels(credentialID string) ([]string, error) {
 	ch, credential, key, err := s.ResolveKey(credentialID)
 	if err != nil {
@@ -44,23 +46,25 @@ func (s *ChannelService) FetchModels(credentialID string) ([]string, error) {
 	if strings.TrimSpace(key) == "" {
 		return nil, errors.New("密钥还没有填写")
 	}
-
-	if credential.APIFormat == "gemini" {
-		names, geminiErr := fetchGeminiModels(baseURL, key)
-		if geminiErr == nil && len(names) > 0 {
-			return names, nil
-		}
-		// 回退：有些 Gemini 兼容网关只在 OpenAI 兼容的 /v1/models 暴露列表。
-		fallback, openAiErr := fetchOpenAiModels(baseURL, key)
-		if openAiErr == nil && len(fallback) > 0 {
-			return fallback, nil
-		}
-		if geminiErr != nil {
-			return nil, fmt.Errorf("Gemini 模型列表拉取失败：%v", geminiErr)
-		}
+	names, openAiErr := fetchOpenAiModels(baseURL, key)
+	if openAiErr == nil && len(names) > 0 {
+		return names, nil
+	}
+	if credential.APIFormat != "gemini" {
 		return nil, openAiErr
 	}
-	return fetchOpenAiModels(baseURL, key)
+	// 直连 Gemini 原生接口（或只暴露原生列表的网关）兜底。
+	fallback, geminiErr := fetchGeminiModels(baseURL, key)
+	if geminiErr == nil && len(fallback) > 0 {
+		return fallback, nil
+	}
+	if openAiErr != nil && geminiErr != nil {
+		return nil, fmt.Errorf("模型列表拉取失败：OpenAI 兼容 /v1/models：%v；Gemini 原生 /v1beta/models：%v", openAiErr, geminiErr)
+	}
+	if openAiErr != nil {
+		return nil, openAiErr
+	}
+	return nil, geminiErr
 }
 
 // fetchOpenAiModels 走 OpenAI 兼容的 GET {base}/v1/models，Bearer 鉴权。

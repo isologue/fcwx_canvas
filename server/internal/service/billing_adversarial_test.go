@@ -99,6 +99,22 @@ func TestBillingRejectsAmbiguousInputs(t *testing.T) {
 			wantConflict: true,
 		},
 		{
+			name:         "JSON 重复且不一致的 model",
+			targetURL:    editURL,
+			contentType:  "application/json",
+			apiFormat:    "openai",
+			body:         []byte(`{"model":"expensive-model","model":"cheap-model","prompt":"cat"}`),
+			wantConflict: true,
+		},
+		{
+			name:         "JSON 重复 model 中非字符串",
+			targetURL:    editURL,
+			contentType:  "application/json",
+			apiFormat:    "openai",
+			body:         []byte(`{"model":123,"prompt":"cat"}`),
+			wantConflict: true,
+		},
+		{
 			name:        "multipart 非法时长",
 			targetURL:   videoURL,
 			contentType: badSecondsCT,
@@ -283,5 +299,215 @@ func TestFileArtifactZipOnlyCannotStandInForPrimary(t *testing.T) {
 	// ZIP 的 MIME 也不能被当成主文件的验收依据。
 	if strings.HasPrefix(roles["zip"], "data:") {
 		t.Fatal("这里应拿到 http 地址")
+	}
+}
+
+func TestExtractJSONModelStrict(t *testing.T) {
+	accepted := map[string]string{
+		`{"model":"gpt-image-2","prompt":"cat"}`:                  "gpt-image-2",
+		`{"model":"gpt-image-2","model":"GPT-IMAGE-2"}`:           "gpt-image-2",
+		`{"model":"","model":"gpt-image-2"}`:                      "gpt-image-2",
+		`{"model":null,"model":"gpt-image-2"}`:                    "gpt-image-2",
+		`{"parameters":{"model":"nested"},"model":"gpt-image-2"}`: "gpt-image-2",
+		`{"model":"gpt-image-2","nested":{"model":"other"}}`:      "gpt-image-2",
+		`{"prompt":"cat"}`:        "",
+		`not-json`:                "",
+		`["model","gpt-image-2"]`: "",
+	}
+	for raw, want := range accepted {
+		got, err := ExtractJSONModelStrict([]byte(raw))
+		if err != nil || got != want {
+			t.Fatalf("ExtractJSONModelStrict(%s) = (%q, %v)，期望 %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{
+		`{"model":"expensive-model","model":"cheap-model"}`,
+		`{"model":123}`,
+	} {
+		if _, err := ExtractJSONModelStrict([]byte(raw)); !errors.Is(err, ErrBillingModelConflict) {
+			t.Fatalf("ExtractJSONModelStrict(%s) 应返回 ErrBillingModelConflict，实际 %v", raw, err)
+		}
+	}
+}
+
+// JSON 重复计费字段：seconds/duration/size/resolution/vquality/quality 及 parameters、
+// Gemini generationConfig.imageConfig.imageSize 都必须拒绝「不同值重复」，否则上游可能按首值执行、
+// 平台按末值扣费。相同值（含大小写/字符串数字等价）可接受，不误伤正常调用。
+func TestBillingRejectsDuplicateJSONBillingFields(t *testing.T) {
+	const (
+		videoURL  = "https://upstream.test/v1/videos"
+		imageURL  = "https://upstream.test/v1/images/generations"
+		geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-image:generateContent"
+	)
+	cases := []struct {
+		name      string
+		targetURL string
+		apiFormat string
+		body      string
+		field     string
+	}{
+		{"seconds 30/1", videoURL, "openai", `{"model":"video-model","seconds":30,"seconds":1}`, "seconds"},
+		{"duration 30/1", videoURL, "openai", `{"model":"video-model","duration":30,"duration":1}`, "duration"},
+		{"parameters.durationSeconds", videoURL, "openai", `{"model":"video-model","parameters":{"durationSeconds":30,"durationSeconds":1}}`, "durationSeconds"},
+		{"parameters.duration", videoURL, "openai", `{"model":"video-model","parameters":{"duration":30,"duration":1}}`, "duration"},
+		{"size 2K/1K", imageURL, "openai", `{"model":"gpt-image","size":"2K","size":"1K","prompt":"test"}`, "size"},
+		{"resolution 4K/1K", imageURL, "openai", `{"model":"gpt-image","resolution":"4K","resolution":"1K"}`, "resolution"},
+		{"vquality 2K/1K", imageURL, "openai", `{"model":"gpt-image","vquality":"2K","vquality":"1K"}`, "vquality"},
+		{"quality high/low", imageURL, "openai", `{"model":"gpt-image","quality":"high","quality":"low"}`, "quality"},
+		{"parameters.size", imageURL, "openai", `{"model":"gpt-image","parameters":{"size":"2K","size":"1K"}}`, "size"},
+		{"parameters.resolution", imageURL, "openai", `{"model":"gpt-image","parameters":{"resolution":"4K","resolution":"1K"}}`, "resolution"},
+		{"parameters.vquality", imageURL, "openai", `{"model":"gpt-image","parameters":{"vquality":"2K","vquality":"1K"}}`, "vquality"},
+		{"parameters.quality", imageURL, "openai", `{"model":"gpt-image","parameters":{"quality":"high","quality":"low"}}`, "quality"},
+		{"Gemini imageSize", geminiURL, "gemini", `{"generationConfig":{"imageConfig":{"imageSize":"4K","imageSize":"2K"}}}`, "imageSize"},
+		{"大小写 key 不同值", videoURL, "openai", `{"model":"video-model","seconds":30,"Seconds":1}`, "seconds"},
+		{"字符串数字与数字不同值", videoURL, "openai", `{"model":"video-model","seconds":30,"seconds":"1"}`, "seconds"},
+		{"重复 parameters 子对象", imageURL, "openai", `{"model":"gpt-image","parameters":{"size":"2K"},"parameters":{"size":"1K"}}`, "parameters.size"},
+		{"重复 generationConfig 子对象", geminiURL, "gemini", `{"generationConfig":{"imageConfig":{"imageSize":"4K"}},"generationConfig":{"imageConfig":{"imageSize":"2K"}}}`, "imageSize"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseBillingParams(tc.targetURL, "application/json", tc.apiFormat, []byte(tc.body))
+			if !errors.Is(err, ErrBillingFieldConflict) {
+				t.Fatalf("重复不同计费字段应返回 ErrBillingFieldConflict，实际 %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("错误文案应包含字段 %s，实际 %v", tc.field, err)
+			}
+		})
+	}
+}
+
+func TestBillingAcceptsEqualDuplicateJSONBillingFields(t *testing.T) {
+	const (
+		videoURL  = "https://upstream.test/v1/videos"
+		imageURL  = "https://upstream.test/v1/images/generations"
+		geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-image:generateContent"
+	)
+	cases := []struct {
+		name           string
+		targetURL      string
+		apiFormat      string
+		body           string
+		wantSeconds    int64
+		wantHasSeconds bool
+	}{
+		{"seconds 数字与字符串同值", videoURL, "openai", `{"model":"video-model","seconds":30,"seconds":"30"}`, 30, true},
+		{"seconds 前导零同值", videoURL, "openai", `{"model":"video-model","seconds":"030","seconds":30}`, 30, true},
+		{"size 大小写同值", imageURL, "openai", `{"model":"gpt-image","size":"2K","size":"2k","quality":"high","quality":"HIGH"}`, 1, false},
+		{"parameters.size 同值", imageURL, "openai", `{"model":"gpt-image","parameters":{"size":"2K","size":"2K"}}`, 1, false},
+		{"Gemini imageSize 同值", geminiURL, "gemini", `{"generationConfig":{"imageConfig":{"imageSize":"4K","imageSize":"4k"}}}`, 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			params, err := ParseBillingParams(tc.targetURL, "application/json", tc.apiFormat, []byte(tc.body))
+			if err != nil {
+				t.Fatalf("相同值重复不应被拒绝: %v", err)
+			}
+			if params.Seconds != tc.wantSeconds || params.HasSeconds != tc.wantHasSeconds {
+				t.Fatalf("秒数解析 = (%d, %v)，期望 (%d, %v)", params.Seconds, params.HasSeconds, tc.wantSeconds, tc.wantHasSeconds)
+			}
+		})
+	}
+}
+
+func TestValidateBillingJSONIgnoresUnrelatedNestedKeysAndArrays(t *testing.T) {
+	// 不在计费路径上的同名 key、数组内的对象不能误判成计费字段重复。
+	raw := []byte(`{"options":{"size":"2K"},"options2":{"size":"1K"},"items":[{"size":"2K"},{"size":"1K"}],"model":"gpt-image"}`)
+	if err := ValidateBillingJSON(raw, "openai"); err != nil {
+		t.Fatalf("非计费路径/数组内的重复 size 不应误报: %v", err)
+	}
+	// 同一路径重复且不同值必须报错。
+	if err := ValidateBillingJSON([]byte(`{"size":"2K","size":"1K"}`), "openai"); !errors.Is(err, ErrBillingFieldConflict) {
+		t.Fatalf("顶层重复 size 应报冲突，实际 %v", err)
+	}
+	// null 与具体值不同也必须拒绝；相同重复 null 可接受。
+	if err := ValidateBillingJSON([]byte(`{"size":null,"size":"2K"}`), "openai"); !errors.Is(err, ErrBillingFieldConflict) {
+		t.Fatalf("null 与 size 值不同应报冲突，实际 %v", err)
+	}
+	if err := ValidateBillingJSON([]byte(`{"size":null,"size":null}`), "openai"); err != nil {
+		t.Fatalf("重复 null 应接受: %v", err)
+	}
+	// 非法 JSON：不再沿用宽松回退，语法错误/尾部多余内容都拒绝。
+	for _, raw := range []string{
+		`{"size":`,
+		`{"size":"2K",}`,
+		`{"model":"gpt-image","seconds":1,}`,
+		`{"size":"2K"} garbage`,
+		`{"size":"2K"}{"size":"1K"}`,
+	} {
+		if err := ValidateBillingJSON([]byte(raw), "openai"); !errors.Is(err, ErrBillingJSONSyntax) {
+			t.Fatalf("非法 JSON 应返回 ErrBillingJSONSyntax，raw=%q 实际 %v", raw, err)
+		}
+	}
+	// 合法非对象 JSON 仍可解析（如数组/标量请求体），不因语法校验误伤。
+	for _, raw := range []string{`[]`, `{}`, `"hello"`, `123`} {
+		if err := ValidateBillingJSON([]byte(raw), "openai"); err != nil {
+			t.Fatalf("合法 JSON %s 不应被拒绝: %v", raw, err)
+		}
+	}
+}
+
+// 跨路径同义计费字段不同值（顶层 size/quality/resolution/vquality 与 parameters.*）：
+// 之前会取最高候选（不会少扣但可能多扣），现在按歧义直接拒绝。
+func TestBillingRejectsCrossPathBillingConflicts(t *testing.T) {
+	const (
+		imageURL  = "https://upstream.test/v1/images/generations"
+		geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-image:generateContent"
+	)
+	cases := []struct {
+		name      string
+		targetURL string
+		apiFormat string
+		body      string
+		field     string
+	}{
+		{"size 顶层 2K / parameters 1K", imageURL, "openai", `{"model":"gpt-image","size":"2K","parameters":{"size":"1K"}}`, "分辨率"},
+		{"resolution 顶层 4K / parameters 1K", imageURL, "openai", `{"model":"gpt-image","resolution":"4K","parameters":{"resolution":"1K"}}`, "分辨率"},
+		{"vquality 顶层 2K / parameters 1K", imageURL, "openai", `{"model":"gpt-image","vquality":"2K","parameters":{"vquality":"1K"}}`, "分辨率"},
+		{"size 与 parameters.resolution 不同", imageURL, "openai", `{"model":"gpt-image","size":"2K","parameters":{"resolution":"1K"}}`, "分辨率"},
+		{"顶层 size+resolution 与 parameters 不同", imageURL, "openai", `{"model":"gpt-image","size":"2K","resolution":"4K","parameters":{"size":"2K"}}`, "分辨率"},
+		{"quality 顶层 high / parameters low", imageURL, "openai", `{"model":"gpt-image","quality":"high","parameters":{"quality":"low"}}`, "quality"},
+		{"Gemini imageSize 4K / 顶层 size 2K", geminiURL, "gemini", `{"generationConfig":{"imageConfig":{"imageSize":"4K"}},"size":"2K"}`, "imageSize"},
+		{"Gemini imageSize 4K / parameters size 2K", geminiURL, "gemini", `{"generationConfig":{"imageConfig":{"imageSize":"4K"}},"parameters":{"size":"2K"}}`, "imageSize"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseBillingParams(tc.targetURL, "application/json", tc.apiFormat, []byte(tc.body))
+			if !errors.Is(err, ErrBillingFieldConflict) {
+				t.Fatalf("跨路径不同值应返回 ErrBillingFieldConflict，实际 %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("错误文案应包含 %s，实际 %v", tc.field, err)
+			}
+		})
+	}
+}
+
+func TestBillingAcceptsEquivalentOrUnsetCrossPathBillingFields(t *testing.T) {
+	const (
+		imageURL  = "https://upstream.test/v1/images/generations"
+		geminiURL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-image:generateContent"
+	)
+	cases := []struct {
+		name      string
+		targetURL string
+		apiFormat string
+		body      string
+	}{
+		{"size 顶层与 parameters 同值", imageURL, "openai", `{"model":"gpt-image","size":"2K","parameters":{"size":"2k"}}`},
+		{"size 与 parameters.resolution 同值", imageURL, "openai", `{"model":"gpt-image","size":"2K","parameters":{"resolution":"2K"}}`},
+		{"quality 顶层与 parameters 同值", imageURL, "openai", `{"model":"gpt-image","quality":"high","parameters":{"quality":"HIGH"}}`},
+		{"顶层 size + parameters quality 不冲突", imageURL, "openai", `{"model":"gpt-image","size":"2K","parameters":{"quality":"high"}}`},
+		{"parameters size null 视为未设置", imageURL, "openai", `{"model":"gpt-image","size":"2K","parameters":{"size":null}}`},
+		{"parameters size 空串视为未设置", imageURL, "openai", `{"model":"gpt-image","size":"2K","parameters":{"size":""}}`},
+		{"Gemini imageSize 与 size 同值", geminiURL, "gemini", `{"generationConfig":{"imageConfig":{"imageSize":"4K"}},"size":"4k"}`},
+		{"非 Gemini 的 imageSize 不参与比较", imageURL, "openai", `{"model":"gpt-image","generationConfig":{"imageConfig":{"imageSize":"4K"}},"size":"2K"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseBillingParams(tc.targetURL, "application/json", tc.apiFormat, []byte(tc.body)); err != nil {
+				t.Fatalf("等价/未设置字段不应被拒绝: %v", err)
+			}
+		})
 	}
 }

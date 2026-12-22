@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/url"
 	"strconv"
 	"strings"
@@ -43,9 +44,13 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		response.Abort(c, 400, 400, "缺少 storageKey")
 		return
 	}
-	content, err := io.ReadAll(io.LimitReader(c.Request.Body, service.MaxReferenceImageBytes+1))
+	content, tooLarge, err := readUploadContent(c.Request.Body, service.MaxUploadBytes)
 	if err != nil {
 		response.Abort(c, 400, 400, "读取上传内容失败")
+		return
+	}
+	if tooLarge {
+		response.Abort(c, 413, 413, "文件超过 500MB 上传限制")
 		return
 	}
 	declared := strings.TrimSpace(c.GetHeader("X-Storage-Mime-Type"))
@@ -58,14 +63,60 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		source = "upload"
 	}
 
-	// 参考图类来源限制单张 15MB，其他类型不设这个上限。
+	// 参考图类来源限制单张 15MB；其他类型（如画布视频）走通用 500MB 上限。
 	if strings.HasPrefix(mimeType, "image/") && isReferenceUploadSource(source) && len(content) > service.MaxReferenceImageBytes {
 		response.Abort(c, 413, 413, "参考图超过单张 15MB 限制")
 		return
 	}
 
+	originalMimeType := mimeType
+	isVideo := strings.HasPrefix(originalMimeType, "video/")
 	metadata := decodeMetadataHeader(c.GetHeader("X-Resource-Metadata"))
 	metadata["mimeType"] = mimeType
+	videoCodec := ""
+	videoTranscoded := false
+	videoUnsupported := false
+	originalStorageKey := ""
+	originalBytes := 0
+
+	// iPhone 等设备默认上传 HEVC/H.265 MP4，Chrome 只能播音频、画面黑屏。
+	// 上传时统一探测：H.264/AAC MP4 原样保存；其他视频转成 H.264/AAC 预览，
+	// 原始文件单独保存在 user_files 的 original:<key> 里，下载时仍可取回。
+	if isVideo {
+		normalized := service.NormalizeVideoForUpload(c.Request.Context(), content, mimeType)
+		videoCodec = normalized.Codec
+		videoTranscoded = normalized.Transcoded
+		videoUnsupported = normalized.Unsupported
+		if normalized.Transcoded {
+			originalStorageKey = "original:" + storageKey
+			if err := h.service.SaveAuxFile(session.ID, originalStorageKey, originalMimeType, content); err != nil {
+				log.Printf("保存视频原文件失败 user=%s key=%s: %v", session.ID, storageKey, err)
+				originalStorageKey = ""
+			} else {
+				originalBytes = len(content)
+			}
+			content = normalized.Content
+			mimeType = normalized.MimeType
+		} else if normalized.TranscodeError != "" {
+			log.Printf("视频转码失败，保留原文件 user=%s key=%s mime=%s: %s", session.ID, storageKey, originalMimeType, normalized.TranscodeError)
+		}
+		metadata["mimeType"] = mimeType
+		if videoCodec != "" {
+			metadata["videoCodec"] = videoCodec
+			metadata["sourceVideoCodec"] = normalized.SourceCodec
+		}
+		if videoTranscoded {
+			metadata["transcoded"] = true
+			if originalStorageKey != "" {
+				metadata["originalStorageKey"] = originalStorageKey
+				metadata["originalBytes"] = originalBytes
+				metadata["originalMimeType"] = originalMimeType
+			}
+		}
+		if videoUnsupported {
+			metadata["videoUnsupported"] = true
+		}
+	}
 	url, err := h.service.Save(service.SaveInput{
 		UserID:     session.ID,
 		StorageKey: storageKey,
@@ -79,11 +130,43 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		response.Fail(c, 500, err.Error())
 		return
 	}
+	if isVideo {
+		payload := gin.H{
+			"bytes":            len(content),
+			"mimeType":         mimeType,
+			"videoCodec":       videoCodec,
+			"transcoded":       videoTranscoded,
+			"videoUnsupported": videoUnsupported,
+		}
+		if url != "" {
+			payload["url"] = url
+		}
+		if originalStorageKey != "" {
+			payload["originalStorageKey"] = originalStorageKey
+			payload["originalBytes"] = originalBytes
+			payload["originalMimeType"] = originalMimeType
+		}
+		response.OK(c, payload)
+		return
+	}
 	if url == "" {
 		response.OK(c, nil)
 		return
 	}
 	response.OK(c, gin.H{"url": url})
+}
+
+// readUploadContent 读取上传正文；多读 1 字节判断是否超过上限，避免 LimitReader
+// 读满后被截断的内容被当成完整文件保存（大视频曾被 15MB 参考图上限截断）。
+func readUploadContent(body io.Reader, limit int64) ([]byte, bool, error) {
+	content, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(content)) > limit {
+		return nil, true, nil
+	}
+	return content, false, nil
 }
 
 // Read 输出文件内容，支持 Range 以让视频可以拖动进度。

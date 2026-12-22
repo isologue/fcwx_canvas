@@ -67,6 +67,8 @@ type GenerationJob struct {
 	BYOKGroups    json.RawMessage `gorm:"column:byok_groups;type:jsonb" json:"-"`
 	// BYOKGroup 是实际调用成功的分组，轮询阶段沿用它，避免换组后查不到任务。
 	BYOKGroup string `gorm:"column:byok_group;type:text;not null;default:''" json:"-"`
+	// MidjourneyMode 是原生 MJ 这次任务的速度（relax / fast）；动作任务继承源任务；非原生协议为空。
+	MidjourneyMode string `gorm:"column:midjourney_mode;type:text;not null;default:''" json:"-"`
 
 	// 上游异步任务信息：有 task 时执行阶段只轮询，不再重发创建请求。
 	UpstreamTaskID   string `gorm:"column:upstream_task_id;type:text;not null;default:''" json:"-"`

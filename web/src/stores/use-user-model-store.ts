@@ -10,8 +10,10 @@ export type UserModelItem = {
     capabilities: string[];
     creditCost: number;
     billingMode: "per_call" | "per_second";
-    priceTiers?: Record<string, number>;
-    defaultQuality?: string;
+	priceTiers?: Record<string, number>;
+	defaultQuality?: string;
+	/** MJ 原生协议 Fast 倍率（例如 2 表示 Fast 按 Relax 价格 ×2）；后台默认 2。 */
+	mjFastMultiplier?: number;
     groupId: string;
     groupName: string;
 };
@@ -90,6 +92,12 @@ export function formatUserModelCost(model?: Pick<UserModelItem, "creditCost" | "
     const value = tierValues.length ? Math.min(...tierValues) : model.creditCost;
     if (value <= 0) return "免费";
     return model.billingMode === "per_second" ? `${formatCreditValue(value)} 点/秒${tierValues.length ? "起" : ""}` : `${formatCreditValue(value)} 点/次${tierValues.length ? "起" : ""}`;
+}
+
+/** MJ Fast 倍率：未配置/非法按默认 2.00，与后端一致。 */
+export function userModelMjFastMultiplier(model?: Pick<UserModelItem, "mjFastMultiplier">) {
+    const value = Number(model?.mjFastMultiplier);
+    return Number.isFinite(value) && value >= 1 && value <= 10 ? value : 2;
 }
 
 /**

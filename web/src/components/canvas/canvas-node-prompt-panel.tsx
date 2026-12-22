@@ -4,8 +4,11 @@ import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
+import { MidjourneyParamsButton } from "@/components/midjourney-params";
+import { useMidjourneyEstimate } from "@/hooks/use-midjourney-estimate";
+import { useModelProtocol } from "@/hooks/use-model-protocol";
 import { useUserModelPicker } from "@/hooks/use-user-model-picker";
-import { isUserModelValue } from "@/stores/use-user-model-store";
+import { isUserModelValue, userModelMjFastMultiplier } from "@/stores/use-user-model-store";
 import { defaultConfig, resolveModelForCapability, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
@@ -17,7 +20,8 @@ import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
-import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
+import { buildNodeGenerationContext } from "./canvas-node-generation";
+import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 
@@ -32,6 +36,7 @@ type CanvasNodePromptPanelProps = {
     onStop: (nodeId: string) => void;
     mentionReferences?: CanvasResourceReference[];
     nodes: CanvasNodeData[];
+    connections: CanvasConnection[];
     connectedNodes?: CanvasNodeData[];
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
@@ -39,7 +44,7 @@ type CanvasNodePromptPanelProps = {
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useSharedConfigGate();
@@ -81,6 +86,16 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
+    const imageProtocol = useModelProtocol(mode === "image" ? config.model : undefined);
+    const isMidjourneyIIImage = mode === "image" && (imageProtocol.apiFormat === "midjourney_ii" || imageProtocol.apiFormat === "midjourney_native");
+    const isNativeMidjourneyImage = mode === "image" && imageProtocol.apiFormat === "midjourney_native";
+    const mjSpeed: "relax" | "fast" = isNativeMidjourneyImage && config.mjSpeed === "fast" ? "fast" : "relax";
+    const mjFastMultiplier = userModelMjFastMultiplier(activeUserModel);
+    const fastSuffix = isNativeMidjourneyImage && mjSpeed === "fast" ? `（Fast ×${Number.isInteger(mjFastMultiplier) ? mjFastMultiplier : mjFastMultiplier.toFixed(2)}）` : "";
+    // 预估必须用与正式生成相同的最终提示词：上游文本节点/组装提示词等上下文由同一个 buildNodeGenerationContext 生成；
+    // 系统提示词由 useMidjourneyEstimate 按真实请求同一逻辑拼接。
+    const estimatePrompt = useMemo(() => (isMidjourneyIIImage ? buildNodeGenerationContext(node.id, nodes, connections, prompt).prompt.trim() : ""), [isMidjourneyIIImage, node.id, nodes, connections, prompt]);
+    const mjEstimate = useMidjourneyEstimate({ enabled: isMidjourneyIIImage && Boolean(activeUserModel), model: config.model, prompt: estimatePrompt, speed: isNativeMidjourneyImage ? mjSpeed : undefined });
     const [expanded, setExpanded] = useState(false);
     // 有连线参考内容时允许直接用参考内容生成，不必强制在输入框里再写一遍；
     // 图片/视频可以只靠参考图生成，文本/音频则需要参考内容里有文字。
@@ -140,14 +155,26 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                     {mode === "image" ? (
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" groups={channelModelMode ? undefined : modelPicker.groups} labelOf={modelPicker.labelOf} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasImageSettingsPopover
-                                config={config}
-                                placement="topLeft"
-                                buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
-                                onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
-                                onMissingConfig={() => openConfigDialog(true)}
-                                onOpenChange={onImageSettingsOpenChange}
-                            />
+                            {isMidjourneyIIImage ? (
+                                // MJ II 的清晰度/质量/尺寸/数量都不参与请求：相应用提示词参数与后端预估代替。
+                                <MidjourneyParamsButton
+                                    prompt={prompt}
+                                    onChange={updatePrompt}
+                                    apiFormat={imageProtocol.apiFormat}
+                                    speed={mjSpeed}
+                                    onSpeedChange={(next) => onConfigChange(node.id, { mjSpeed: next })}
+                                    fastMultiplier={mjFastMultiplier}
+                                />
+                            ) : (
+                                <CanvasImageSettingsPopover
+                                    config={config}
+                                    placement="topLeft"
+                                    buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
+                                    onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
+                                    onMissingConfig={() => openConfigDialog(true)}
+                                    onOpenChange={onImageSettingsOpenChange}
+                                />
+                            )}
                         </>
                     ) : mode === "video" ? (
                         <>
@@ -178,7 +205,23 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                             </button>
                         </Tooltip>
                     ) : null}
-                    {estimatedCost > 0 ? (
+                    {isMidjourneyIIImage && activeUserModel ? (
+                        mjEstimate.estimate ? (
+                            mjEstimate.estimate.byok ? (
+                                <span data-testid="estimated-cost" className="shrink-0 whitespace-nowrap text-[11px]" style={{ color: theme.node.text }} title="已绑定 MOAI 账号：本次使用你自己的 MOAI 余额，不扣平台点数">
+                                    使用 MOAI 余额
+                                </span>
+                            ) : mjEstimate.estimate.points > 0 ? (
+                                <span data-testid="estimated-cost" className="shrink-0 whitespace-nowrap text-[11px]" style={{ color: theme.node.text }} title={`预计消耗 ${mjEstimate.estimate.points} 点（按提示词里的 --ar / --hd / --q 等参数分档，与真实扣费同一套规则；以生成时实际扣点为准）`}>
+                                        ≈ {mjEstimate.estimate.points} 点{fastSuffix}
+                                </span>
+                            ) : null
+                        ) : (
+                            <span data-testid="estimated-cost" className="shrink-0 whitespace-nowrap text-[11px]" style={{ color: theme.node.text }} title="Midjourney 的档位由提示词里的 --ar / --hd / --q 等实际参数决定；预估加载中或暂不可用，生成后按实际消耗扣点">
+                                按实际参数计费
+                            </span>
+                        )
+                    ) : estimatedCost > 0 ? (
                         <span data-testid="estimated-cost" className="shrink-0 whitespace-nowrap text-[11px]" style={{ color: theme.node.text }} title={`预计消耗 ${estimatedCost} 点`}>
                             ≈ {estimatedCost} 点
                         </span>
@@ -240,8 +283,9 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
         videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
-        audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
+		videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
+		mjSpeed: node.metadata?.mjSpeed || globalConfig.mjSpeed || defaultConfig.mjSpeed,
+		audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node.metadata?.audioInstructions || globalConfig.audioInstructions || defaultConfig.audioInstructions,

@@ -28,6 +28,7 @@ func (h *AiCallLogHandler) Record(c *gin.Context) {
 	var input struct {
 		Kind                           string  `json:"kind"`
 		Model                          string  `json:"model"`
+		APIPath                        string  `json:"apiPath"`
 		Status                         string  `json:"status"`
 		Reason                         string  `json:"reason"`
 		DurationSeconds                float64 `json:"durationSeconds"`
@@ -45,6 +46,7 @@ func (h *AiCallLogHandler) Record(c *gin.Context) {
 		UserID:                         session.ID,
 		Kind:                           input.Kind,
 		Model:                          input.Model,
+		APIPath:                        input.APIPath,
 		Status:                         input.Status,
 		Reason:                         input.Reason,
 		RequestParams:                  input.RequestParams,

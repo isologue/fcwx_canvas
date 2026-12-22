@@ -18,6 +18,10 @@ var (
 // 参考图单张上限，与上传入口保持一致。
 const MaxReferenceImageBytes = 15 * 1024 * 1024
 
+// 通用上传入口单次请求上限，与远端媒体 500MB 转存上限一致；参考图另有 15MB 限制。
+// 画布上传的视频/音频等非图片资源不套用参考图 15MB 上限，但必须有整体上限避免无限读入内存。
+const MaxUploadBytes = 500 * 1024 * 1024
+
 // StorageService 负责用户文件的存取（内容存 PostgreSQL bytea）。
 type StorageService struct {
 	db     *gorm.DB
@@ -67,6 +71,12 @@ func (s *StorageService) Save(input SaveInput) (string, error) {
 	// WebDAV 是可选的外部镜像，失败不应让上传整体失败，因此这里忽略错误。
 	url, _ := s.webdav.Upload(input.UserID, input.StorageKey, input.MimeType, input.Source, input.Content)
 	return url, nil
+}
+
+// SaveAuxFile 保存不进素材库的辅助文件（例如视频统一转成 H.264 时保留的原文件），
+// 只写 user_files，不登记 user_resources，也不同步 WebDAV。
+func (s *StorageService) SaveAuxFile(userID, storageKey, mimeType string, content []byte) error {
+	return upsertFile(s.db, userID, storageKey, mimeType, int64(len(content)), content, "")
 }
 
 func upsertResource(tx *gorm.DB, input SaveInput, kind string) error {

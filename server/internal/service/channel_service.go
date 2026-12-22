@@ -279,12 +279,18 @@ func (s *ChannelService) SaveCredential(input CredentialInput) (CredentialView, 
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
+	apiFormat := defaultString(input.APIFormat, "openai")
+	apiFormatMode := defaultString(input.APIFormatMode, "auto")
+	// Midjourney II / 原生协议的模型名与旧 midjourney 协议重名，自动推断会选错协议，强制手动指定。
+	if IsMidjourneyIIFormat(apiFormat) || IsMidjourneyNativeFormat(apiFormat) {
+		apiFormatMode = "manual"
+	}
 	row := model.ChannelCredential{
 		ID:                          id,
 		ChannelID:                   channelID,
 		Name:                        name,
-		APIFormat:                   defaultString(input.APIFormat, "openai"),
-		APIFormatMode:               defaultString(input.APIFormatMode, "auto"),
+		APIFormat:                   apiFormat,
+		APIFormatMode:               apiFormatMode,
 		ImageResponseFormat:         defaultString(input.ImageResponseFormat, "url"),
 		ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(input.ReferenceImageRequestFormat),
 		Enabled:                     enabled,
@@ -577,6 +583,14 @@ func normalizeReferenceImageRequestFormat(value string) string {
 		return "form-data"
 	}
 	return "url"
+}
+
+// normalizeMidjourneyMode 只接受 relax / fast；其它值一律按默认 relax。
+func normalizeMidjourneyMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), "fast") {
+		return "fast"
+	}
+	return "relax"
 }
 
 func defaultString(value, fallback string) string {

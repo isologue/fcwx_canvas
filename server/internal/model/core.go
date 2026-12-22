@@ -62,6 +62,8 @@ type AICallLog struct {
 	UserID                         string          `gorm:"column:user_id;type:text;not null;index" json:"userId"`
 	Kind                           string          `gorm:"column:kind;type:text;not null" json:"kind"`
 	Model                          string          `gorm:"column:model;type:text;not null;default:''" json:"model"`
+	// APIPath 是这次调用实际打到的上游接口路径（如 /v1/images/generations、/mj/submit/imagine）。
+	APIPath                        string          `gorm:"column:api_path;type:text;not null;default:''" json:"apiPath"`
 	Status                         string          `gorm:"column:status;type:text;not null" json:"status"`
 	Reason                         string          `gorm:"column:reason;type:text;not null;default:''" json:"reason"`
 	RequestParams                  json.RawMessage `gorm:"column:request_params;type:jsonb" json:"requestParams"`

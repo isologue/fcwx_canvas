@@ -94,6 +94,8 @@ type CreateGenerationJobInput struct {
 	CredentialID  string
 	UserModelID   string
 	RequestParams string
+	// MidjourneyMode 仅原生 Midjourney 使用：relax / fast；空按 relax，其它协议不能传 fast。
+	MidjourneyMode string
 }
 
 // GenerationJobView 是返回给前端的任务视图，不含上游地址与密钥线索。
@@ -108,10 +110,14 @@ type GenerationJobView struct {
 	Result       json.RawMessage `json:"result"`
 	StorageKeys  json.RawMessage `json:"storageKeys"`
 	ErrorMessage string          `json:"errorMessage"`
+	// ReviewTaskID 仅 REQUIRES_REVIEW 失败任务返回：保留上游任务号，供用户联系管理员核对。
+	ReviewTaskID string `json:"reviewTaskId,omitempty"`
 	// BYOK 标记这次生成走的是用户自己的 MOAI 额度，不扣平台点数。
-	BYOK       bool       `json:"byok"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	FinishedAt *time.Time `json:"finishedAt"`
+	BYOK bool `json:"byok"`
+	// MidjourneyMode 仅原生 MJ 任务返回：relax / fast；动作任务继承源任务。
+	MidjourneyMode string     `json:"midjourneyMode,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	FinishedAt     *time.Time `json:"finishedAt"`
 }
 
 // GenerationJobItem 是转存到本站存储后的一条产物。
@@ -148,6 +154,10 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 	if len(input.Body) > maxJobRequestBodyBytes {
 		return nil, fmt.Errorf("%w: 请求体超过 %d MiB", ErrJobInvalid, maxJobRequestBodyBytes>>20)
 	}
+	requestedMode, modeErr := normalizeRequestedMidjourneyMode(input.MidjourneyMode)
+	if modeErr != nil {
+		return nil, modeErr
+	}
 
 	// 未结束任务上限：只限制「往队列里塞」，防止单用户把表撑大、把别人任务饿死。
 	// 放在扣点之前，避免为注定被拒的请求先扣再退。
@@ -170,13 +180,145 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 			apiFormat = format
 		}
 	}
+	// Midjourney 动作任务（MJ Proxy 的放大/变体，或原生异步协议的 actions）只带 taskId + 动作 ID：
+	// 先把渠道、目标地址和计价模型/提示词对齐到真正生成这张图的源任务（按当前用户 + taskId 查）。
+	// 这样多候选渠道不会把动作打到别的渠道，也拿不到别人账号的任务；动作请求体里即使被塞了
+	// prompt/model 也不采信，只认源任务建任务时由服务端记下的模型与 prompt。
+	var mjActionPrompt, mjSourceModel string
+	var nativeMidjourneyAction bool
+	var nativeMidjourneyImagine bool
+	var nativeActionOperation string
+	midjourneyMode := ""
+	if isMidjourneyNativeActionURL(input.TargetURL) {
+		taskID, actionID, parseErr := parseNativeMidjourneyActionBody(input.Body)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		source, prompt, sourceErr := s.midjourneyActionSource(input.UserID, input.Body)
+		if sourceErr != nil {
+			return nil, sourceErr
+		}
+		_ = taskID
+		format, formatErr := s.proxy.CredentialAPIFormat(source.CredentialID)
+		if formatErr != nil || !IsMidjourneyNativeFormat(format) {
+			return nil, fmt.Errorf("%w: 源任务的渠道协议不是 Midjourney 原生协议，无法执行动作", ErrJobInvalid)
+		}
+		if !mediapayload.IsMidjourneyNativeURL(source.TargetURL) {
+			return nil, fmt.Errorf("%w: 源任务的上游地址不是 Midjourney 原生异步接口，无法执行动作", ErrJobInvalid)
+		}
+		operation, ok := midjourneyNativeActionOperation(source.ResultJSON, actionID)
+		if !ok {
+			return nil, fmt.Errorf("%w: 动作按钮无效或不属于源任务，请重新生成后再操作", ErrJobInvalid)
+		}
+		actionURL := midjourneyNativeActionURLFromSource(source.TargetURL, source.UpstreamTaskID)
+		if actionURL == "" {
+			return nil, fmt.Errorf("%w: 源任务缺少上游任务号，无法执行动作", ErrJobInvalid)
+		}
+		mjSourceModel = strings.TrimSpace(source.Model)
+		if mjSourceModel == "" {
+			return nil, fmt.Errorf("%w: 源任务缺少模型信息，无法执行动作", ErrJobInvalid)
+		}
+		input.CredentialID = source.CredentialID
+		input.Model = source.Model
+		input.TargetURL = actionURL
+		input.Body = nativeMidjourneyActionBody(actionID)
+		input.ContentType = "application/json"
+		apiFormat = format
+		mjActionPrompt = prompt
+		nativeActionOperation = operation
+		nativeMidjourneyAction = true
+		// 动作任务继承源任务速度；客户端对动作传入的 speed 不采信。
+		midjourneyMode = normalizeMidjourneyMode(source.MidjourneyMode)
+	} else if isMidjourneyActionURL(input.TargetURL) {
+		source, prompt, sourceErr := s.midjourneyActionSource(input.UserID, input.Body)
+		if sourceErr != nil {
+			return nil, sourceErr
+		}
+		mjSourceModel = strings.TrimSpace(source.Model)
+		if mjSourceModel == "" {
+			return nil, fmt.Errorf("%w: 源任务缺少模型信息，无法执行动作", ErrJobInvalid)
+		}
+		actionURL := midjourneyActionURLFromSource(source.TargetURL)
+		if actionURL == "" {
+			return nil, fmt.Errorf("%w: 源任务的上游地址无效，无法执行动作", ErrJobInvalid)
+		}
+		format, formatErr := s.proxy.CredentialAPIFormat(source.CredentialID)
+		if formatErr != nil {
+			return nil, fmt.Errorf("%w: 源任务对应的渠道不可用", ErrJobInvalid)
+		}
+		if !IsMidjourneyIIFormat(format) {
+			return nil, fmt.Errorf("%w: 源任务的渠道协议已变更，无法执行动作", ErrJobInvalid)
+		}
+		input.CredentialID = source.CredentialID
+		input.Model = source.Model
+		input.TargetURL = actionURL
+		apiFormat = format
+		mjActionPrompt = prompt
+	} else if IsMidjourneyNativeFormat(apiFormat) {
+		// 原生异步协议的文生图/垫图：只允许创建任务接口；请求体只保留 model/prompt/mode/base64Array。
+		if !IsMidjourneyNativeImagineURL(input.TargetURL) {
+			return nil, fmt.Errorf("%w: Midjourney 原生协议只支持任务创建与动作接口", ErrJobInvalid)
+		}
+		body, prompt, normalizeErr := normalizeNativeMidjourneyImagineBody(input.Body, requestedMode)
+		if normalizeErr != nil {
+			return nil, normalizeErr
+		}
+		input.Body = body
+		input.ContentType = "application/json"
+		mjActionPrompt = prompt
+		nativeMidjourneyImagine = true
+		midjourneyMode = requestedMode
+	}
+	// 非原生协议（含 MJ II / 其它）不支持 Fast；传了 fast 直接拒绝，不能按 Relax 计费却让上游高速执行。
+	if !nativeMidjourneyAction && !nativeMidjourneyImagine && requestedMode == "fast" {
+		return nil, fmt.Errorf("%w: 仅 Midjourney 原生协议支持 Fast 模式", ErrJobInvalid)
+	}
+	// 渠道协议与目标接口必须一致（动作任务已在上面回源到源协议/源地址后再校验），
+	// 不能只信前端按协议拼 URL；否则 OpenAI/Gemini 密钥可能被用来访问 MJ 专用接口。
+	if protocolErr := validateGenerationProtocolTarget(apiFormat, input.TargetURL); protocolErr != nil {
+		return nil, protocolErr
+	}
 	billing, billingErr := ParseBillingParams(input.TargetURL, input.ContentType, apiFormat, input.Body)
 	if billingErr != nil {
 		// 时长/模型自相矛盾或非法：拒绝提交，不能按兜底值扣点。
 		return nil, fmt.Errorf("%w: %s", ErrJobInvalid, billingErr.Error())
 	}
+	// MJ Proxy 动作的计费模型必须固定为源模型：请求体里的 model 不能参与候选校验与计价
+	// （否则可拿同一密钥下的便宜模型用户模型来给动作少扣点）；带了不同模型直接拒绝。
+	if isMidjourneyActionURL(input.TargetURL) {
+		if requested := strings.TrimSpace(billing.Model); requested != "" && !strings.EqualFold(requested, mjSourceModel) {
+			return nil, fmt.Errorf("%w: 动作请求的模型与源任务不一致", ErrJobInvalid)
+		}
+		billing.Model = mjSourceModel
+	}
+	if nativeMidjourneyAction {
+		// 原生动作：内部模型固定为源任务模型；上游 model 固定 midjourney。
+		// 操作来自源任务按钮的 operation，按操作价计费（不看源提示词档位，也不信客户端自报）。
+		billing.Model = mjSourceModel
+		billing.ImageContext = true
+		billing.Qualities = MidjourneyNativeActionCandidates(nativeActionOperation)
+	}
+	if nativeMidjourneyImagine {
+		// 原生文生图：请求体 model 固定 midjourney（上游协议要求），内部模型名仍是所选渠道模型，
+		// 用于候选校验、定价与调用日志；不能用上游固定名去校验候选。
+		requested := strings.TrimSpace(input.Model)
+		if requested == "" {
+			return nil, fmt.Errorf("%w: 缺少模型信息", ErrJobInvalid)
+		}
+		billing.Model = requested
+	}
 	if billing.Model == "" {
 		billing.Model = strings.TrimSpace(input.Model)
+	}
+	// 动作任务按源任务提示词的档位计价；源任务没记到 prompt 时按基础价。
+	if isMidjourneyActionURL(input.TargetURL) || nativeMidjourneyAction {
+		billing.ImageContext = true
+		billing.Qualities = nil
+		if nativeMidjourneyAction {
+			billing.Qualities = MidjourneyNativeActionCandidates(nativeActionOperation)
+		} else if mjActionPrompt != "" {
+			billing.Qualities = MidjourneyBillingCandidates(mjActionPrompt)
+		}
 	}
 	// BYOK：用户绑定了自己的 MOAI 账号且渠道属于同一条中转时，用他自己的额度，
 	// 不扣平台点数。路由在提交时就定下来并随任务落库，执行阶段不再变。
@@ -194,17 +336,19 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 	}
 	requestID := newID()
 	charger := ChargeForGenerationInput{
-		UserID:       input.UserID,
-		Role:         input.UserRole,
-		CredentialID: input.CredentialID,
-		ModelName:    billing.Model,
-		UserModelID:  input.UserModelID,
-		Seconds:      billing.Seconds,
-		ImageContext: billing.ImageContext,
-		Qualities:    billing.Qualities,
-		RequestID:    requestID,
-		// BYOK 走用户自己的额度，不能扣平台点数。
-		BillableWrite: byokBindingID == "",
+		UserID:         input.UserID,
+		Role:           input.UserRole,
+		CredentialID:   input.CredentialID,
+		ModelName:      billing.Model,
+		UserModelID:    input.UserModelID,
+		Seconds:        billing.Seconds,
+		ImageContext:   billing.ImageContext,
+		Qualities:      billing.Qualities,
+		RequestID:      requestID,
+		MidjourneyMode: midjourneyMode,
+		// BYOK 仍是生成写请求，校验用户模型和候选后才豁免平台扣点。
+		BillableWrite: true,
+		SkipCharge:    byokBindingID != "",
 	}
 
 	headers := sanitizeRequestHeader(input.Header)
@@ -213,6 +357,17 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 	var paramsRaw []byte
 	if text := strings.TrimSpace(input.RequestParams); text != "" && json.Valid([]byte(text)) {
 		paramsRaw = []byte(text)
+	}
+	// MJ 档位由真实请求体里的 prompt 决定：记录服务端解析出的 prompt，
+	// 供后续动作任务按源任务档位计价。动作任务的 prompt 只认源任务。
+	if IsMidjourneyIIFormat(apiFormat) || IsMidjourneyNativeFormat(apiFormat) {
+		prompt := midjourneyPromptFromBody(input.Body)
+		if isMidjourneyActionURL(input.TargetURL) || nativeMidjourneyAction {
+			prompt = mjActionPrompt
+		}
+		if prompt != "" {
+			paramsRaw = withMidjourneyPrompt(paramsRaw, prompt)
+		}
 	}
 
 	job := model.GenerationJob{
@@ -233,6 +388,7 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		ChargeRequestID: requestID,
 		RequestParams:   paramsRaw,
 		BYOKBindingID:   byokBindingID,
+		MidjourneyMode:  midjourneyMode,
 	}
 	// byok_groups 是 jsonb 列，必须按 JSON 写入，不能当 Postgres 数组。
 	if len(byokGroups) > 0 {
@@ -256,6 +412,43 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 	s.kick()
 	view := jobView(&job)
 	return &view, nil
+}
+
+// midjourneyActionSource 定位 MJ 动作任务对应的源任务（只按当前用户 + 上游任务号查）。
+// 返回源任务与源提示词。找不到时返回 ErrJobInvalid：动作必须挂在本人已有的任务上，
+// 渠道、目标地址与计价档位都以源任务为准。
+func (s *GenerationJobService) midjourneyActionSource(userID string, body []byte) (*model.GenerationJob, string, error) {
+	var payload struct {
+		TaskID string `json:"taskId"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, "", fmt.Errorf("%w: 动作请求格式错误", ErrJobInvalid)
+	}
+	taskID := strings.TrimSpace(payload.TaskID)
+	if taskID == "" {
+		return nil, "", fmt.Errorf("%w: 缺少 Midjourney 任务 ID", ErrJobInvalid)
+	}
+	var rows []model.GenerationJob
+	if err := s.db.Where("user_id = ? AND upstream_task_id = ? AND kind = ?", userID, taskID, model.JobKindImage).
+		Order("created_at DESC").Limit(1).Find(&rows).Error; err != nil {
+		return nil, "", err
+	}
+	if len(rows) == 0 {
+		return nil, "", fmt.Errorf("%w: 找不到对应的 Midjourney 任务，请重新生成后再操作", ErrJobInvalid)
+	}
+	source := rows[0]
+	if !strings.Contains(strings.ToLower(source.TargetURL), "/mj/submit/") && !mediapayload.IsMidjourneyNativeURL(source.TargetURL) {
+		return nil, "", fmt.Errorf("%w: 该任务不支持 Midjourney 动作", ErrJobInvalid)
+	}
+	prompt := ""
+	var params map[string]any
+	if err := json.Unmarshal(source.RequestParams, &params); err == nil {
+		prompt, _ = params["prompt"].(string)
+	}
+	if strings.TrimSpace(prompt) == "" {
+		prompt = midjourneyPromptFromBody(source.BodyBytes)
+	}
+	return &source, strings.TrimSpace(prompt), nil
 }
 
 // Get 读取某个用户自己的任务。
@@ -371,7 +564,7 @@ func (s *GenerationJobService) cancelRunning(jobID string) {
 var jobViewColumns = []string{
 	"id", "user_id", "kind", "model", "status", "stage",
 	"result_kind", "result_json", "result_storage_keys", "error_message",
-	"byok_binding_id", "created_at", "finished_at",
+	"byok_binding_id", "upstream_task_id", "midjourney_mode", "created_at", "finished_at",
 }
 
 // jobDispatchColumns 是调度认领时需要的列，不含 body_bytes。
@@ -403,20 +596,33 @@ func (s *GenerationJobService) loadView(jobID string) (*model.GenerationJob, err
 
 func jobView(job *model.GenerationJob) GenerationJobView {
 	return GenerationJobView{
-		ID:           job.ID,
-		Kind:         job.Kind,
-		Model:        job.Model,
-		Status:       job.Status,
-		Stage:        job.Stage,
-		Progress:     jobProgress(job),
-		ResultKind:   job.ResultKind,
-		Result:       job.ResultJSON,
-		StorageKeys:  job.ResultStorageKeys,
-		ErrorMessage: job.ErrorMessage,
-		BYOK:         job.BYOKBindingID != "",
-		CreatedAt:    job.CreatedAt,
-		FinishedAt:   job.FinishedAt,
+		ID:             job.ID,
+		Kind:           job.Kind,
+		Model:          job.Model,
+		Status:         job.Status,
+		Stage:          job.Stage,
+		Progress:       jobProgress(job),
+		ResultKind:     job.ResultKind,
+		Result:         job.ResultJSON,
+		StorageKeys:    job.ResultStorageKeys,
+		ErrorMessage:   job.ErrorMessage,
+		ReviewTaskID:   reviewTaskID(job),
+		BYOK:           job.BYOKBindingID != "",
+		MidjourneyMode: job.MidjourneyMode,
+		CreatedAt:      job.CreatedAt,
+		FinishedAt:     job.FinishedAt,
 	}
+}
+
+// reviewTaskID 只在 REQUIRES_REVIEW 失败任务中返回上游任务号；其它失败/成功任务不暴露上游 ID。
+func reviewTaskID(job *model.GenerationJob) string {
+	if job == nil || job.Status != model.JobStatusFailed {
+		return ""
+	}
+	if !strings.Contains(job.ErrorMessage, "REQUIRES_REVIEW") {
+		return ""
+	}
+	return strings.TrimSpace(job.UpstreamTaskID)
 }
 
 // jobProgress 把阶段换算成前端进度条用的百分比。
@@ -1064,9 +1270,32 @@ func resultUpdates(job *model.GenerationJob, result *jobResult) map[string]any {
 	}
 	// 只有文件任务保留上游原始响应（前端还要拿地址做二次转存）；
 	// 其它类型的结果已经转成本站存储，再存一份上游响应只会把表撑大。
+	// Midjourney Proxy 例外：把 taskId/buttons 一起带回，前端据此展示放大、变体动作。
 	stored := any(map[string]any{"items": result.Items})
 	if job.Kind == model.JobKindFile && result.Raw != nil {
 		stored = result.Raw
+	} else if result.Raw != nil && mediapayload.IsMidjourneyNativeURL(job.TargetURL) {
+		taskID, buttons := mediapayload.MidjourneyNativeActions(result.Raw)
+		if taskID == "" {
+			taskID = job.UpstreamTaskID
+		}
+		if taskID != "" || len(buttons) > 0 {
+			if buttons == nil {
+				buttons = []mediapayload.MidjourneyButton{}
+			}
+			stored = map[string]any{"items": result.Items, "mj": map[string]any{"taskId": taskID, "buttons": buttons}}
+		}
+	} else if result.Raw != nil && mediapayload.IsMidjourneyURL(job.TargetURL) {
+		taskID, buttons := mediapayload.MidjourneyActions(result.Raw)
+		if taskID == "" {
+			taskID = job.UpstreamTaskID
+		}
+		if taskID != "" || len(buttons) > 0 {
+			if buttons == nil {
+				buttons = []mediapayload.MidjourneyButton{}
+			}
+			stored = map[string]any{"items": result.Items, "mj": map[string]any{"taskId": taskID, "buttons": buttons}}
+		}
 	}
 	if raw, err := json.Marshal(stored); err == nil {
 		updates["result_json"] = raw
@@ -1114,6 +1343,15 @@ func restoreResult(job *model.GenerationJob) *jobResult {
 		var raw any
 		if err := json.Unmarshal(job.ResultJSON, &raw); err == nil {
 			result.Raw = raw
+		}
+	}
+	// Midjourney 动作信息同理：重启补结算后前端仍要能继续放大、变体。
+	if (mediapayload.IsMidjourneyURL(job.TargetURL) || mediapayload.IsMidjourneyNativeURL(job.TargetURL)) && len(job.ResultJSON) > 0 {
+		var stored map[string]any
+		if err := json.Unmarshal(job.ResultJSON, &stored); err == nil {
+			if mj, ok := stored["mj"]; ok {
+				result.Raw = mj
+			}
 		}
 	}
 	return result
@@ -1252,6 +1490,7 @@ func (s *GenerationJobService) writeCallLog(job *model.GenerationJob, status, me
 		UserID:                         job.UserID,
 		Kind:                           job.Kind,
 		Model:                          job.Model,
+		APIPath:                        apiPathFromURL(job.TargetURL),
 		Status:                         logStatus,
 		Reason:                         fmt.Sprintf("%s generation: %s", job.Kind, job.Model),
 		RequestParams:                  requestParams,
@@ -1282,7 +1521,9 @@ func (s *GenerationJobService) execute(ctx context.Context, job *model.Generatio
 	}
 
 	// 同步返回的就是媒体字节（音频 speech 接口、部分图片接口）。
-	if !isJSONContent(response.Header.Get("Content-Type")) {
+	// 但有的中转（如 New API 的 /mj/submit/*）会原样写回上游 JSON 却不带 application/json 头
+	//（Go 的 WriteHeader 后直接写 body 会被标成 text/plain），所以这里再按响应内容兜底。
+	if !responseLooksLikeJSON(response.Header.Get("Content-Type"), response.Body) {
 		return s.storeInlineBytes(ctx, job, response.Body, response.Header.Get("Content-Type"), "")
 	}
 
@@ -1349,6 +1590,12 @@ func (s *GenerationJobService) pollUpstream(ctx context.Context, job *model.Gene
 		switch state {
 		case "failed":
 			return nil, errors.New(jobPayloadError(payload))
+		case "review":
+			// 结果待确认：上游要求停止轮询、保留任务号并联系站点核对，不能自动重发。
+			if taskID := strings.TrimSpace(job.UpstreamTaskID); taskID != "" {
+				return nil, fmt.Errorf("任务结果待确认（REQUIRES_REVIEW）：任务号 %s，请保留任务号并联系管理员核对，不要重复提交", taskID)
+			}
+			return nil, errors.New("任务结果待确认（REQUIRES_REVIEW）：上游未返回任务号，请保留任务记录并联系管理员核对，不要重复提交")
 		case "pending", "unknown":
 			continue
 		}
@@ -1366,8 +1613,10 @@ func (s *GenerationJobService) fetchPoll(ctx context.Context, job *model.Generat
 	}
 	status := response.Status
 	payload, decodeErr := decodePayload(response.Body)
+	// Midjourney Proxy 的查询接口只认 GET，404 只是任务还没落库，不能退回 POST 重试。
 	if (status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusMethodNotAllowed ||
-		status == http.StatusUnsupportedMediaType || status == http.StatusUnprocessableEntity) && job.UpstreamPollPath != "" {
+		status == http.StatusUnsupportedMediaType || status == http.StatusUnprocessableEntity) && job.UpstreamPollPath != "" &&
+		!mediapayload.IsMidjourneyURL(job.UpstreamPollURL) && !mediapayload.IsMidjourneyNativeURL(job.UpstreamPollURL) {
 		retryTarget, retryBody := mediapayload.TaskRetryRequest(job.UpstreamPollURL, job.UpstreamPollPath, job.Model, job.UpstreamTaskID)
 		retryResponse, retryErr := s.doRequest(ctx, job, retryTarget, http.MethodPost, retryBody)
 		if retryErr == nil {
@@ -1536,6 +1785,17 @@ func isJSONContent(contentType string) bool {
 	return strings.Contains(lower, "json")
 }
 
+// responseLooksLikeJSON 判断上游 2xx 响应是否应按 JSON 解析。
+// 有的中转（如 New API 的 /mj/submit/*）把 JSON 原样写回却不带 application/json 头，
+// 只按 Content-Type 判断会把 JSON 结果误当成媒体字节。
+func responseLooksLikeJSON(contentType string, body []byte) bool {
+	if isJSONContent(contentType) {
+		return true
+	}
+	trimmed := bytes.TrimSpace(body)
+	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
+}
+
 // jobPayloadError 取上游给出的具体失败原因，取不到给个通用文案。
 func jobPayloadError(payload any) string {
 	if message := mediapayload.PayloadError(payload); message != "" {
@@ -1610,6 +1870,25 @@ func (s *GenerationJobService) collectResult(ctx context.Context, job *model.Gen
 		}
 		return nil, errors.New("生成结果转存失败")
 	}
+	// Midjourney 原生协议一次出四张单图时，上游还给出四宫格（gridImageUrl）。
+	// 额外转存一份并标记 role=grid，供前端在「分图 / 四宫格」之间自由切换，
+	// 不需要为了单图展示重新生成。四宫格是展示增强，转存失败时不拖垮已成功的分图。
+	if gridURL := mediapayload.FindGridURL(payload); gridURL != "" && len(items) > 1 {
+		if err := ctx.Err(); err != nil {
+			s.discardItems(job, items)
+			return nil, err
+		}
+		gridItem, gridErr := s.storeRemote(ctx, job, job.Kind, gridURL, len(items))
+		if gridErr == nil {
+			gridItem.Role = "grid"
+			items = append(items, *gridItem)
+		} else if ctxErr := ctx.Err(); ctxErr != nil {
+			s.discardItems(job, items)
+			return nil, ctxErr
+		} else {
+			log.Printf("Midjourney 四宫格转存失败，仅保留分图 job=%s: %v", job.ID, gridErr)
+		}
+	}
 	return &jobResult{Items: items, Raw: payload, ReceivedAt: receivedAt}, nil
 }
 
@@ -1650,7 +1929,14 @@ func (s *GenerationJobService) storeInlineBytes(ctx context.Context, job *model.
 		return nil, fmt.Errorf("生成结果超过 %d MB 限制", MaxRemoteMediaBytes>>20)
 	}
 	if !mediapayload.ValidMediaBytes(content, job.Kind, contentType) {
-		return nil, errors.New("上游响应不是有效的媒体文件")
+		snippet := truncateRunes(strings.TrimSpace(string(content)), 200)
+		if snippet == "" {
+			return nil, fmt.Errorf("上游返回了空响应（HTTP 200，Content-Type: %s），没有拿到有效媒体", contentType)
+		}
+		if strings.HasPrefix(snippet, "<") {
+			return nil, fmt.Errorf("上游返回了 HTML 页面而不是媒体（HTTP 200，Content-Type: %s）：%s", contentType, snippet)
+		}
+		return nil, fmt.Errorf("上游响应不是有效的媒体文件（HTTP 200，Content-Type: %s）：%s", contentType, snippet)
 	}
 	receivedAt := time.Now()
 	item, err := s.saveBytes(ctx, job, job.Kind, content, resolveJobMimeType(job.Kind, content, contentType), role)

@@ -10,6 +10,8 @@ import { compressImageIfLarge, readImageMeta } from "@/lib/image-utils";
 import { storageFileUrl } from "@/services/storage-url";
 import { markUploadProcessing, trackResourceUpload, uploadResourceFile, type ResourceUploadOptions } from "@/services/api/resource-upload";
 
+import type { GenerationJobMidjourneyActions } from "@/services/api/generation-jobs";
+
 export type UploadedImage = {
     url: string;
     storageKey?: string;
@@ -17,6 +19,8 @@ export type UploadedImage = {
     height: number;
     bytes: number;
     mimeType: string;
+    /** Midjourney II：图片节点上保留的 U/V 动作信息，随图片元数据一起写入节点。 */
+    mj?: GenerationJobMidjourneyActions;
 };
 
 

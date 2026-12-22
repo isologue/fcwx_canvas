@@ -34,11 +34,39 @@ export type GenerationJobView = {
     result: unknown;
     storageKeys: GenerationJobItem[] | null;
     errorMessage: string;
-    /** true 表示这次生成用的是用户自己的 MOAI 额度，不扣平台点数。 */
-    byok: boolean;
-    createdAt: string;
+    /** 仅 REQUIRES_REVIEW 失败任务返回上游任务号；同时会拼进 errorMessage 供用户保留。 */
+    reviewTaskId?: string;
+	/** true 表示这次生成用的是用户自己的 MOAI 额度，不扣平台点数。 */
+	byok: boolean;
+	/** 仅 Midjourney 原生任务返回：relax / fast；动作任务继承源任务。 */
+	midjourneyMode?: "relax" | "fast";
+	createdAt: string;
     finishedAt: string | null;
 };
+
+export type GenerationJobMidjourneyButton = { customId: string; label: string; operation?: string };
+/** Midjourney II：上游任务号与可执行动作（U1–U4 放大、V1–V4 变体等）。 */
+export type GenerationJobMidjourneyActions = { taskId: string; buttons: GenerationJobMidjourneyButton[] };
+
+/** 从任务结果里取 Midjourney 动作信息，非 MJ 任务返回 null。 */
+export function generationJobMidjourney(job: GenerationJobView): GenerationJobMidjourneyActions | null {
+    const result = job.result;
+    if (!result || typeof result !== "object") return null;
+    const mj = (result as { mj?: unknown }).mj;
+    if (!mj || typeof mj !== "object") return null;
+    const record = mj as { taskId?: unknown; buttons?: unknown };
+    const taskId = typeof record.taskId === "string" ? record.taskId : "";
+    const buttons = Array.isArray(record.buttons)
+        ? record.buttons.flatMap((item) => {
+              if (!item || typeof item !== "object") return [];
+              const entry = item as { customId?: unknown; label?: unknown; operation?: unknown };
+              if (typeof entry.customId !== "string" || !entry.customId) return [];
+              return [{ customId: entry.customId, label: typeof entry.label === "string" ? entry.label : "", ...(typeof entry.operation === "string" && entry.operation ? { operation: entry.operation } : {}) }];
+          })
+        : [];
+    if (!taskId && !buttons.length) return null;
+    return { taskId, buttons };
+}
 
 /** 提交任务的入参：请求体由调用方按现有协议构造，服务端原样重放。 */
 export type CreateGenerationJobInput = {
@@ -55,8 +83,10 @@ export type CreateGenerationJobInput = {
     credentialId?: string;
     /** 用户模型 ID，决定按哪个定价扣点。 */
     userModelId?: string;
-    /** 只写进调用日志，不参与计费。 */
-    requestParams?: unknown;
+	/** 只写进调用日志，不参与计费。 */
+	requestParams?: unknown;
+	/** 仅 Midjourney 原生任务：Relax / Fast；不传按 relax，其它协议传 fast 会被拒绝。 */
+	speed?: "relax" | "fast";
 };
 
 const JOB_POLL_INTERVAL_MS = 1_500;
@@ -129,8 +159,9 @@ export async function createGenerationJob(input: CreateGenerationJobInput): Prom
         model: input.model,
         url: input.url,
         method: input.method || "POST",
-        ...(input.credentialId ? { credential: input.credentialId } : {}),
-        ...(input.userModelId ? { um: input.userModelId } : {}),
+		...(input.credentialId ? { credential: input.credentialId } : {}),
+		...(input.userModelId ? { um: input.userModelId } : {}),
+		...(input.speed ? { speed: input.speed } : {}),
         ...(input.requestParams ? { requestParams: JSON.stringify(input.requestParams).slice(0, JOB_REQUEST_PARAMS_LIMIT) } : {}),
     });
     let response;
@@ -179,6 +210,8 @@ export async function waitGenerationJob(id: string, options?: { signal?: AbortSi
         let job: GenerationJobView;
         try {
             job = await readGenerationJob(id);
+            if (options?.signal?.aborted) throw new Error("生成已取消");
+            if (job.id !== id) throw new Error("返回的任务 ID 不匹配");
             lastQueryError = null;
             options?.onProgress?.(job);
         } catch (error) {
@@ -209,6 +242,7 @@ export function generationJobItems(job: GenerationJobView): GenerationJobItem[] 
 
 export function generationJobFailure(job: GenerationJobView) {
     if (job.status === "cancelled") return job.errorMessage || "生成已取消";
+    if (!job.errorMessage && job.reviewTaskId) return `任务结果待确认（REQUIRES_REVIEW）：任务号 ${job.reviewTaskId}，请保留任务号并联系管理员核对，不要重复提交`;
     return job.errorMessage || "生成失败，请稍后重试";
 }
 
@@ -218,10 +252,7 @@ export function generationJobItemUrl(item: GenerationJobItem) {
 }
 
 /**
- * 从已解析的渠道配置里取上游鉴权头。
- *
- * 托管渠道浏览器只有占位符，服务端会用 credential 换真实密钥，这里带不带都行；
- * 用户自己填密钥的渠道没有 credential，真实密钥只能由这里带过去，服务端收到后原样重放。
+ * 浏览器只携带托管占位符，服务端根据 credential 选择真实密钥。
  */
 export function jobAuthHeaders(config: { apiKey?: string; apiFormat?: string }): Record<string, string> | undefined {
     const apiKey = (config.apiKey || "").trim();
@@ -244,6 +275,8 @@ export async function runGenerationJob(
         onSubmitted?: (job: GenerationJobView) => void;
     },
 ): Promise<{ job: GenerationJobView; items: GenerationJobItem[] }> {
+    // 构造请求体可能异步读取参考图。发出 POST 前再查一次；发出后仍要接收 jobId 以便补取消。
+    if (input.signal?.aborted) throw new Error("生成已取消");
     const created = await createGenerationJob(input);
     input.onSubmitted?.(created);
     const job = await waitGenerationJob(created.id, { signal: input.signal, onProgress: input.onProgress });

@@ -9,6 +9,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -31,6 +32,208 @@ const maxBillingSeconds int64 = 3600
 // ErrBillingModelConflict 表示请求里同时声明了不同的模型，无法确定上游实际调用哪个。
 var ErrBillingModelConflict = errors.New("计费模型不合法")
 
+// ErrBillingFieldConflict 表示 JSON 请求体同一计费字段重复出现且取值不一致。
+// 原始请求体会原样转发，上游可能按首值或末值解析；有歧义必须拒绝，不能只按最后一次解析扣费。
+var ErrBillingFieldConflict = errors.New("计费字段存在冲突")
+
+// ErrBillingJSONSyntax 表示声明为 JSON 的计量请求体语法不合法（无法可靠解析计费字段）。
+// 不能对截断/带重复 key 的非法 JSON 走 1 秒等兜底扣费，否则上游若宽松解析就可能少扣。
+var ErrBillingJSONSyntax = errors.New("JSON 请求体格式错误")
+
+// billingJSONFieldPaths 是会影响实际生成参数/计费的 JSON 路径（统一小写）。
+// 顶层与 parameters 下的同名 billing 字段、Gemini 的 imageSize 都要做重复 key 校验。
+var billingJSONFieldPaths = map[string]bool{
+	"seconds": true, "duration": true, "durationseconds": true,
+	"size": true, "resolution": true, "vquality": true, "quality": true,
+	"parameters.seconds": true, "parameters.duration": true, "parameters.durationseconds": true,
+	"parameters.size": true, "parameters.resolution": true, "parameters.vquality": true, "parameters.quality": true,
+	"generationconfig.imageconfig.imagesize": true,
+}
+
+// ValidateBillingJSON 检查 JSON 顶层/parameters/generationConfig 中所有计费相关字段：
+//   - 同一路径重复出现且取值不同 → ErrBillingFieldConflict；相同值可接受；
+//   - 顶层与 parameters 的分辨率/质量字段取值不一致、或 Gemini imageSize 与其它分辨率字段不一致 → ErrBillingFieldConflict；
+//   - JSON 语法不合法/包含多余内容 → ErrBillingJSONSyntax（不再让计费解析回退到默认 1 秒）。
+//
+// apiFormat 只有是 gemini 时才会把 generationConfig.imageConfig.imageSize 当作生效字段与其它分辨率字段比较。
+func ValidateBillingJSON(raw []byte, apiFormat string) error {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	seen := make(map[string]string, 8)
+	if err := walkBillingJSONValue(decoder, nil, seen); err != nil {
+		if errors.Is(err, ErrBillingFieldConflict) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ErrBillingJSONSyntax, err)
+	}
+	// 根值后只能是空白/EOF；`{...} {...}`、`{...} garbage` 等不能漏过。
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrBillingJSONSyntax, err)
+		}
+		return fmt.Errorf("%w: 请求体包含多余内容", ErrBillingJSONSyntax)
+	}
+	return validateBillingJSONCrossPaths(seen, apiFormat)
+}
+
+// validateBillingJSONCrossPaths 处理同一类计费字段写在顶层与 parameters 两处、值又不一致的歧义。
+// 例如顶层 size=2K、parameters.size=1K：之前会取最高价 2K（不会少扣但可能多扣），现在直接拒绝。
+func validateBillingJSONCrossPaths(seen map[string]string, apiFormat string) error {
+	topRes := billingJSONValueSet(seen, "size", "resolution", "vquality")
+	paramRes := billingJSONValueSet(seen, "parameters.size", "parameters.resolution", "parameters.vquality")
+	if len(topRes) > 0 && len(paramRes) > 0 && !sameBillingJSONValueSet(topRes, paramRes) {
+		return fmt.Errorf("%w: 顶层与 parameters 的分辨率/尺寸字段取值不一致（顶层 %v，parameters %v）",
+			ErrBillingFieldConflict, sortedBillingJSONKeys(topRes), sortedBillingJSONKeys(paramRes))
+	}
+	topQuality := billingJSONValueSet(seen, "quality")
+	paramQuality := billingJSONValueSet(seen, "parameters.quality")
+	if len(topQuality) > 0 && len(paramQuality) > 0 && !sameBillingJSONValueSet(topQuality, paramQuality) {
+		return fmt.Errorf("%w: 顶层与 parameters 的 quality 字段取值不一致（顶层 %v，parameters %v）",
+			ErrBillingFieldConflict, sortedBillingJSONKeys(topQuality), sortedBillingJSONKeys(paramQuality))
+	}
+	if strings.EqualFold(strings.TrimSpace(apiFormat), "gemini") {
+		imageSize, hasImageSize := seen["generationconfig.imageconfig.imagesize"]
+		if hasImageSize && !isUnsetBillingJSONValue(imageSize) {
+			allRes := map[string]bool{}
+			for value := range topRes {
+				allRes[value] = true
+			}
+			for value := range paramRes {
+				allRes[value] = true
+			}
+			if len(allRes) > 0 && !(len(allRes) == 1 && allRes[imageSize]) {
+				return fmt.Errorf("%w: Gemini imageSize 与其它分辨率字段取值不一致（imageSize %q，其它 %v）",
+					ErrBillingFieldConflict, imageSize, sortedBillingJSONKeys(allRes))
+			}
+		}
+	}
+	return nil
+}
+
+func billingJSONValueSet(seen map[string]string, paths ...string) map[string]bool {
+	set := map[string]bool{}
+	for _, path := range paths {
+		if value, ok := seen[path]; ok && !isUnsetBillingJSONValue(value) {
+			set[value] = true
+		}
+	}
+	return set
+}
+
+func isUnsetBillingJSONValue(value string) bool {
+	return value == "" || value == "null"
+}
+
+func sameBillingJSONValueSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for value := range a {
+		if !b[value] {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedBillingJSONKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for key := range set {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func walkBillingJSONValue(decoder *json.Decoder, path []string, seen map[string]string) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, isDelim := token.(json.Delim)
+	if !isDelim {
+		key := strings.Join(path, ".")
+		if !billingJSONFieldPaths[key] {
+			return nil
+		}
+		canonical := canonicalBillingJSONValue(key, token)
+		if previous, exists := seen[key]; exists && previous != canonical {
+			display := strings.NewReplacer(
+				"durationseconds", "durationSeconds",
+				"generationconfig", "generationConfig",
+				"imageconfig", "imageConfig",
+				"imagesize", "imageSize",
+			).Replace(key)
+			return fmt.Errorf("%w: 字段 %s 重复出现且取值不一致（%q 与 %q）", ErrBillingFieldConflict, display, previous, canonical)
+		}
+		seen[key] = canonical
+		return nil
+	}
+	switch delim {
+	case '{':
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := keyToken.(string)
+			child := append(append([]string{}, path...), strings.ToLower(strings.TrimSpace(key)))
+			if err := walkBillingJSONValue(decoder, child, seen); err != nil {
+				return err
+			}
+		}
+		_, err := decoder.Token()
+		return err
+	case '[':
+		// 数组不是计费字段；整体跳过，避免数组内对象被误判为顶层路径。
+		for decoder.More() {
+			var discard json.RawMessage
+			if err := decoder.Decode(&discard); err != nil {
+				return err
+			}
+		}
+		_, err := decoder.Token()
+		return err
+	}
+	return nil
+}
+
+func canonicalBillingJSONValue(path string, token any) string {
+	secondsPath := strings.Contains(path, "duration") || strings.HasSuffix(path, "seconds")
+	switch value := token.(type) {
+	case nil:
+		return "null"
+	case string:
+		text := strings.TrimSpace(value)
+		if secondsPath {
+			if parsed, err := strconv.ParseInt(text, 10, 64); err == nil {
+				return strconv.FormatInt(parsed, 10)
+			}
+			return text
+		}
+		return strings.ToLower(text)
+	case json.Number:
+		text := value.String()
+		if secondsPath {
+			if parsed, err := strconv.ParseInt(text, 10, 64); err == nil {
+				return strconv.FormatInt(parsed, 10)
+			}
+			return text
+		}
+		if parsed, err := value.Float64(); err == nil {
+			return strconv.FormatFloat(parsed, 'f', -1, 64)
+		}
+		return text
+	case bool:
+		return strconv.FormatBool(value)
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
 // ParseBillingParams 从目标地址、Content-Type 与请求体里解析计费线索。
 // apiFormat 取渠道密钥的协议，只有真的是 Gemini 渠道时才认 imageSize。
 //
@@ -48,12 +251,25 @@ func ParseBillingParams(targetURL, contentType, apiFormat string, body []byte) (
 			return params, multiErr
 		}
 	} else {
+		if err := ValidateBillingJSON(body, apiFormat); err != nil {
+			return params, err
+		}
 		var candidateErr error
 		params.Qualities, params.ImageContext, candidateErr = jsonBillingCandidates(body, apiFormat, params.ImageContext)
 		if candidateErr != nil {
 			return params, candidateErr
 		}
-		params.Model = extractJSONModel(body)
+		// MJ 动作请求只有 taskId/customId，档位由服务端按源任务提示词计算；
+		// 这里清掉请求体里可能被塞进来的 prompt/quality 推导出的候选，避免伪造低档位少扣点。
+		if isMidjourneyActionURL(targetURL) || isMidjourneyNativeActionURL(targetURL) {
+			params.Qualities = nil
+			params.ImageContext = true
+		}
+		model, modelErr := ExtractJSONModelStrict(body)
+		if modelErr != nil {
+			return params, modelErr
+		}
+		params.Model = model
 	}
 
 	// 请求体、表单里的模型与地址模型同时存在却不一致，说明请求自相矛盾：
@@ -88,7 +304,15 @@ func isImageEndpoint(targetURL string) bool {
 		return false
 	}
 	path := strings.ToLower(parsed.Path)
-	return strings.Contains(path, "/images/generations") || strings.Contains(path, "/images/edits")
+	if strings.Contains(path, "/images/generations") || strings.Contains(path, "/images/edits") {
+		return true
+	}
+	// Midjourney Proxy 协议：/mj/submit/imagine 与 /mj/submit/action 都是图片生成。
+	if strings.Contains(path, "/mj/submit/") {
+		return true
+	}
+	// Midjourney 原生异步协议：/v1/midjourney/tasks（创建）与 /actions（动作）。
+	return strings.Contains(path, "/midjourney/tasks")
 }
 
 // modelFromURL 从 Gemini 风格的路径里取模型名（/v1beta/models/<model>:generateContent）。
@@ -122,14 +346,50 @@ func modelFromURL(raw string) string {
 }
 
 // extractJSONModel 从 JSON 请求体里取 model 字段。
-func extractJSONModel(raw []byte) string {
-	var payload struct {
-		Model string `json:"model"`
+// ExtractJSONModelStrict 取 JSON 顶层的 model 字段，并消除重复 key 的歧义：
+// 原始请求体会原样转发，上游可能按首值或末值解析；出现多个不同的 model 值必须拒绝。
+// 相同的重复值可接受；空值忽略；非字符串 model 视为冲突；非法 JSON/非对象沿用旧行为返回空。
+func ExtractJSONModelStrict(raw []byte) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil {
+		return "", nil
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return ""
+	delim, ok := token.(json.Delim)
+	if !ok || delim != '{' {
+		return "", nil
 	}
-	return strings.TrimSpace(payload.Model)
+	model := ""
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return "", nil
+		}
+		key, _ := keyToken.(string)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return "", nil
+		}
+		if !strings.EqualFold(strings.TrimSpace(key), "model") {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(value, &text); err != nil {
+			return "", fmt.Errorf("%w: 请求体里的 model 字段必须是字符串", ErrBillingModelConflict)
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		if model != "" {
+			if !strings.EqualFold(model, text) {
+				return "", fmt.Errorf("%w: 请求体里出现多个不同的 model 字段（%q 与 %q）", ErrBillingModelConflict, model, text)
+			}
+			continue
+		}
+		model = text
+	}
+	return model, nil
 }
 
 // extractBillingSeconds 取计费时长，返回是否真正声明了时长。
@@ -214,6 +474,18 @@ func jsonBillingCandidates(raw []byte, apiFormat string, imageContext bool) ([]s
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, imageContext, nil
+	}
+	// Midjourney Proxy 协议：档位写在 prompt 的原生参数（--ar/--hd/--q）里。
+	if IsMidjourneyIIFormat(apiFormat) {
+		if prompt, ok := payload["prompt"].(string); ok && strings.TrimSpace(prompt) != "" {
+			return MidjourneyBillingCandidates(prompt), true, nil
+		}
+	}
+	// Midjourney 原生异步协议：只按版本 + --hd 计价；--ar / --q 不影响价格。
+	if IsMidjourneyNativeFormat(apiFormat) {
+		if prompt, ok := payload["prompt"].(string); ok && strings.TrimSpace(prompt) != "" {
+			return MidjourneyNativeBillingCandidates(prompt), true, nil
+		}
 	}
 	// 只有渠道协议确实是 Gemini 时，generationConfig.imageConfig.imageSize 才是实际生效字段。
 	if strings.EqualFold(apiFormat, "gemini") {

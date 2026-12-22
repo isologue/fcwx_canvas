@@ -156,6 +156,7 @@ func Register(router *gin.Engine, deps Deps) {
 
 		// 后端生成任务：提交、查询、取消。浏览器只关心 jobId，执行与转存都在服务端。
 		authorized.POST("/generation/jobs", generationJobHandler.Create)
+		authorized.POST("/generation/estimate", generationJobHandler.Estimate)
 		authorized.GET("/generation/jobs", generationJobHandler.List)
 		authorized.GET("/generation/jobs/:id", generationJobHandler.Get)
 		authorized.POST("/generation/jobs/:id/cancel", generationJobHandler.Cancel)

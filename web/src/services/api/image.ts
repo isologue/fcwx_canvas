@@ -9,6 +9,7 @@ import { dataUrlToFile, normalizeImageSource } from "@/lib/image-utils";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDurationSeconds, prepareAiLogValue, reportAiCall, type AiCallLogKind } from "@/services/ai-call-log";
 import { formDataToCurl } from "@/lib/formdata-curl";
+import { withSystemPrompt as withPromptSystem } from "@/lib/generation-prompt";
 import type { ReferenceImage } from "@/types/image";
 import { runGenerationJob, jobAuthHeaders, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
 
@@ -267,8 +268,8 @@ function readStatusError(status: number | undefined, fallback: string) {
 }
 
 function withSystemPrompt(config: AiConfig, prompt: string) {
-    const systemPrompt = config.systemPrompt.trim();
-    return systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
+    // 与费用预估共用同一份拼接逻辑，保证预估和真实提交的提示词一致。
+    return withPromptSystem(config.systemPrompt, prompt);
 }
 
 function aiApiUrl(config: AiConfig, path: string) {
@@ -302,21 +303,39 @@ function buildImageRequestParams(config: AiConfig, extra?: Record<string, unknow
     };
 }
 
+/**
+ * 文本生成日志记录的「API接口路径」：取实际请求地址的 pathname。
+ * Base URL 带路径前缀（如 https://host/team/v1）时日志也必须是 /team/v1/...，不能手拼 /v1/...。
+ */
+export function textGenerationApiPath(config: AiConfig): string {
+    const upstreamUrl =
+        config.apiFormat === "gemini"
+            ? `${geminiBaseUrl(config)}/models/${encodeURIComponent(geminiModelName(config.model))}:streamGenerateContent`
+            : buildApiUrl(config.baseUrl, "/responses");
+    try {
+        return new URL(upstreamUrl, "https://placeholder.invalid").pathname;
+    } catch {
+        return "";
+    }
+}
+
 // 包裹生成调用并上报 AI 调用日志。图片类日志由页面层在拿到 storageKey 后上报（这里只有 base64），此处只报文本等非图片类型。
 async function withGenerationLog<T>(config: AiConfig, kind: string, run: () => Promise<T>, extra?: Record<string, unknown>) {
     const model = modelOptionName(config.model);
     const logKind = aiLogKindFromReason(kind);
     const requestParams = buildImageRequestParams(config, extra);
+    const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
+    const apiPath = textGenerationApiPath(requestConfig);
     const startedAt = Date.now();
     try {
         const result = await run();
         if (logKind !== "image") {
-            void reportAiCall({ kind: logKind, model, status: "success", reason: kind, durationSeconds: generationDurationSeconds(startedAt), upstreamDurationSeconds: generationDurationSeconds(startedAt), requestParams });
+            void reportAiCall({ kind: logKind, model, apiPath, status: "success", reason: kind, durationSeconds: generationDurationSeconds(startedAt), upstreamDurationSeconds: generationDurationSeconds(startedAt), requestParams });
         }
         return result;
     } catch (error) {
         if (logKind !== "image") {
-            void reportAiCall({ kind: logKind, model, status: "failed", reason: kind, durationSeconds: generationDurationSeconds(startedAt), upstreamDurationSeconds: generationDurationSeconds(startedAt), requestParams, responseResult: buildAiErrorResponseResult(error), errorMessage: error instanceof Error ? error.message : String(error) });
+            void reportAiCall({ kind: logKind, model, apiPath, status: "failed", reason: kind, durationSeconds: generationDurationSeconds(startedAt), upstreamDurationSeconds: generationDurationSeconds(startedAt), requestParams, responseResult: buildAiErrorResponseResult(error), errorMessage: error instanceof Error ? error.message : String(error) });
         }
         throw error;
     }
@@ -646,6 +665,7 @@ export async function requestImageJob(
     const requestConfig = { ...resolveModelRequestConfig(config, model), count: "1" };
     try {
         const request = await buildImageJobRequest(requestConfig, prompt, references, mask);
+        const speed = midjourneyRequestSpeed(requestConfig);
         const outcome = await runGenerationJob({
             kind: "image",
             model: requestConfig.model,
@@ -656,6 +676,7 @@ export async function requestImageJob(
             credentialId: proxyChannelId(requestConfig),
             userModelId: proxyUserModelId(requestConfig),
             requestParams: request.requestParams,
+            speed,
             signal: options?.signal,
             onProgress: options?.onProgress,
             onSubmitted: options?.onSubmitted,
@@ -666,8 +687,106 @@ export async function requestImageJob(
     }
 }
 
+/** 只有 MJ 原生协议才把速度传给服务端；其它协议不带 speed，避免被后端拒绝。 */
+export function midjourneyRequestSpeed(config: { apiFormat?: string; mjSpeed?: "relax" | "fast" }): "relax" | "fast" | undefined {
+    if (config.apiFormat !== "midjourney_native") return undefined;
+    return config.mjSpeed === "fast" ? "fast" : "relax";
+}
+
+/**
+ * 执行 Midjourney 动作（U1–U4 放大、V1–V4 变体等）并等待结果。
+ *
+ * 动作是 MJ Proxy 任务链上的一个新任务：服务端重放 /mj/submit/action，
+ * 再按返回的新任务号轮询 /mj/task/<id>/fetch。
+ */
+export async function requestMidjourneyActionJob(
+    config: AiConfig,
+    taskId: string,
+    customId: string,
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+): Promise<GenerationJobOutcome> {
+    const model = config.model || config.imageModel;
+    assertModelAvailable(config, model);
+    const requestConfig = { ...resolveModelRequestConfig(config, model), count: "1" };
+    try {
+        const isNative = requestConfig.apiFormat === "midjourney_native";
+        // 原生异步协议：动作挂在父任务上（POST /v1/midjourney/tasks/{父任务 ID}/actions），
+        // body 里的 action 必须是父任务返回的 actions[].id；taskId 只用于服务端回源校验。
+        const body = isNative ? { model: "midjourney", action: customId, taskId } : { taskId, customId };
+        const outcome = await runGenerationJob({
+            kind: "image",
+            model: requestConfig.model,
+            url: isNative ? buildApiUrl(requestConfig.baseUrl, `/midjourney/tasks/${encodeURIComponent(taskId)}/actions`) : midjourneyApiUrl(requestConfig.baseUrl, "/mj/submit/action"),
+            method: "POST",
+            body,
+            headers: jobAuthHeaders(requestConfig),
+            credentialId: proxyChannelId(requestConfig),
+            userModelId: proxyUserModelId(requestConfig),
+            requestParams: body,
+            signal: options?.signal,
+            onProgress: options?.onProgress,
+            onSubmitted: options?.onSubmitted,
+        });
+        return outcome;
+    } catch (error) {
+        throw requestError(error, "请求失败");
+    }
+}
+
+/** MJ Proxy 协议的接口地址：Base URL 直接拼 /mj/...，不补 /v1。 */
+function midjourneyApiUrl(baseUrl: string, path: string) {
+    const normalized = baseUrl.trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+    return `${normalized}${path}`;
+}
+
+/** 按 MJ Proxy 协议拼「文生图 / 垫图」请求：提交 /mj/submit/imagine，参考图走 base64Array。 */
+export async function buildMidjourneyIIRequest(
+    config: AiConfig,
+    prompt: string,
+    references: ReferenceImage[],
+    mask?: ReferenceImage,
+): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+    if (mask) throw new Error("Midjourney II 协议不支持蒙版局部重绘");
+    const text = withSystemPrompt(config, prompt);
+    const base64Array = references.length ? await Promise.all(references.map((image) => imageToDataUrl(image))) : [];
+    const body: Record<string, unknown> = { prompt: text };
+    if (base64Array.length) body.base64Array = base64Array;
+    // 日志里不塞整段 base64，只保留参考图张数占位；服务端会用真实请求体里的 prompt 覆盖。
+    const requestParams = base64Array.length
+        ? { prompt: text, base64Array: base64Array.map((_, index) => `[参考图 ${index + 1}]`) }
+        : { prompt: text };
+    return { url: midjourneyApiUrl(config.baseUrl, "/mj/submit/imagine"), body, requestParams };
+}
+
+/**
+ * 按 Midjourney 原生异步协议（AnyModelX）拼「文生图 / 垫图」请求：
+ * POST {base}/v1/midjourney/tasks，body {model:"midjourney", prompt, base64Array?}。
+ * 速度和最终 model 由服务端按请求的 speed 写入（避免浏览器伪造 mode 影响计费）。
+ */
+export async function buildMidjourneyNativeRequest(
+    config: AiConfig,
+    prompt: string,
+    references: ReferenceImage[],
+    mask?: ReferenceImage,
+): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+    if (mask) throw new Error("Midjourney 原生协议不支持蒙版局部重绘");
+    const text = withSystemPrompt(config, prompt);
+    const base64Array = references.length ? await Promise.all(references.map((image) => imageToDataUrl(image))) : [];
+    const body: Record<string, unknown> = { model: "midjourney", prompt: text };
+    if (base64Array.length) body.base64Array = base64Array;
+    // 日志里不塞整段 base64，只保留参考图张数占位；服务端会用真实请求体里的 prompt 覆盖。
+    const requestParams = base64Array.length ? { prompt: text, base64Array: base64Array.map((_, index) => `[参考图 ${index + 1}]`) } : { prompt: text };
+    return { url: buildApiUrl(config.baseUrl, "/midjourney/tasks"), body, requestParams };
+}
+
 /** 按渠道协议拼出「本来要发给上游」的图片请求体。 */
 async function buildImageJobRequest(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+    if (config.apiFormat === "midjourney_native") {
+        return buildMidjourneyNativeRequest(config, prompt, references, mask);
+    }
+    if (config.apiFormat === "midjourney_ii") {
+        return buildMidjourneyIIRequest(config, prompt, references, mask);
+    }
     if (config.apiFormat === "gemini") {
         if (mask) throw new Error("Gemini 调用格式暂不支持蒙版编辑");
         const parts: GeminiPart[] = [{ text: prompt }];

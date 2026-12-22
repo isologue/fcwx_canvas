@@ -8,6 +8,7 @@ import { ChevronRight, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Sta
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { storageImagePreviewUrl } from "@/services/storage-url";
+import { videoDecodeFailed } from "@/lib/video-playback";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -509,7 +510,7 @@ function LoadingContent({ node, theme, onRefreshTask }: Pick<NodeContentRenderer
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.16em]">{task?.phase === "rendering" ? "本地处理中" : task?.progress !== undefined ? `生成中 ${task.progress}%` : "生成中"}</span>
+            <span className="text-[10px] tracking-[0.16em]">{task?.phase === "paused" ? "暂时无法查询任务状态，稍后刷新" : task?.phase === "rendering" ? "本地处理中" : task?.progress !== undefined ? `生成中 ${task.progress}%` : "生成中"}</span>
             {task ? <span className="text-[10px] opacity-70">等待结果 {formatGenerationDuration(waitingMs)}{task.phase === "rendering" ? ` · 本地处理 ${formatGenerationDuration(renderMs)}` : ""}</span> : null}
             {task && task.phase !== "rendering" ? (
                 <button
@@ -678,7 +679,11 @@ function EmptyImageContent({ theme, isBatchRoot, batchCount, batchExpanded, batc
 
 function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const [missing, setMissing] = useState(false);
-    useEffect(() => setMissing(false), [node.metadata?.content]);
+    const [unsupported, setUnsupported] = useState(Boolean(node.metadata?.videoUnsupported));
+    useEffect(() => {
+        setMissing(false);
+        setUnsupported(Boolean(node.metadata?.videoUnsupported));
+    }, [node.metadata?.content, node.metadata?.videoUnsupported]);
     if (missing) return <DeletedResourcePlaceholder label="视频资源已删除" color={theme.node.placeholder} />;
     if (!node.metadata?.content)
         return (
@@ -687,7 +692,37 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 <span className="text-sm">空视频节点</span>
             </div>
         );
-    return <video data-canvas-video={node.id} src={node.metadata.content} controls preload="metadata" onError={() => setMissing(true)} className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-no-zoom />;
+    const checkDecode = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+        if (videoDecodeFailed(event.currentTarget)) setUnsupported(true);
+    };
+    return (
+        <div className="relative h-full w-full">
+            <video
+                data-canvas-video={node.id}
+                src={node.metadata.content}
+                controls
+                preload="metadata"
+                onError={() => setMissing(true)}
+                onLoadedMetadata={checkDecode}
+                onLoadedData={checkDecode}
+                onCanPlay={checkDecode}
+                onPlaying={checkDecode}
+                className="h-full w-full rounded-[18px] bg-black object-contain"
+                data-canvas-no-zoom
+            />
+            {unsupported ? (
+                <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-[18px] px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>
+                    <div className="flex size-12 items-center justify-center rounded-full" style={{ background: theme.toolbar.activeBg }}>
+                        <Video className="size-6 opacity-60" />
+                    </div>
+                    <span className="text-sm font-medium">当前浏览器无法解码此视频</span>
+                    <span className="max-w-[260px] text-xs leading-5" style={{ color: theme.node.placeholder }}>
+                        可能是 HEVC / H.265 编码。重新上传后会自动转为 H.264 预览；旧文件请点「替换视频」重新上传，或使用工具栏下载原视频。
+                    </span>
+                </div>
+            ) : null}
+        </div>
+    );
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {

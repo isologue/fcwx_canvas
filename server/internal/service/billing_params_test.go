@@ -88,12 +88,22 @@ func TestParseBillingParamsSecondsSources(t *testing.T) {
 	}
 }
 
-func TestParseBillingParamsInvalidBodyFallsBack(t *testing.T) {
-	// 请求体不是合法 JSON 时不能崩，也不能解析出 0。
-	for _, body := range [][]byte{nil, {}, []byte("not-json"), []byte("[1,2,3]")} {
+func TestParseBillingParamsEmptyOrNonObjectBody(t *testing.T) {
+	// 空请求体、空对象、合法 JSON 数组仍可解析（按默认 1 秒兜底，不能解析出 0）。
+	for _, body := range [][]byte{nil, {}, []byte("[1,2,3]")} {
 		params := mustParse(t, "https://example.test/v1/videos", "application/json", "openai", body)
 		if params.Seconds < 1 {
 			t.Fatalf("非法 body 解析出的秒数 %d 应至少为 1", params.Seconds)
+		}
+	}
+}
+
+func TestParseBillingParamsRejectsMalformedJSON(t *testing.T) {
+	// 声明为 JSON 但语法不合法的请求体不能静默回退到 1 秒；否则上游若宽松解析会少扣。
+	for _, body := range []string{"not-json", `{"seconds":30,}`, `{"seconds":30} garbage`} {
+		_, err := ParseBillingParams("https://example.test/v1/videos", "application/json", "openai", []byte(body))
+		if !errors.Is(err, ErrBillingJSONSyntax) {
+			t.Fatalf("非法 JSON %q 应返回 ErrBillingJSONSyntax，实际 %v", body, err)
 		}
 	}
 }

@@ -40,6 +40,8 @@ description: 当前项目的 Postgres 持久化结构
   - 渠道下的一把密钥（接入点）：`channel_id` 关联 `channels`，`name` 用于区分多把密钥（如「主账号」「备用账号」）
   - `api_key_cipher`：密钥，使用 AES-256-GCM 加密存储，**永不下发前端**；接口只返回 `hasApiKey` 布尔
   - `api_format` / `api_format_mode` / `image_response_format` / `reference_image_request_format` 属于这把密钥，同一个渠道里不同密钥可以用不同协议
+  - `api_format` 当前取值：`openai`（默认）/ `gemini` / `minimax` / `sd` / `midjourney`（OpenAI Images 兼容 + mj 参数）/ `midjourney_ii`（MJ Proxy：`/mj/submit/imagine` + `/mj/task/<id>/fetch`，支持 U/V 动作）/ `midjourney_native`（AnyModelX 原生异步：`/v1/midjourney/tasks` + `/v1/midjourney/tasks/<id>?split=1` + `/v1/midjourney/tasks/<id>/actions`）。`midjourney_ii` / `midjourney_native` 与旧协议的模型名重名，保存时强制 `api_format_mode=manual`
+  - `midjourney_mode`：已废弃（旧列保留仅为历史数据，不再读取或下发）；MJ 原生速度改为每次生成/预估请求显式传 `speed=relax|fast`，由 `user_models.mj_fast_multiplier_bps` 决定 Fast 倍率（见 2.5）
   - `enabled`、`sort_order`
   - 加密依赖环境变量 `ENCRYPTION_KEY`，轮换该值后已保存的密文将无法解密
 - `channel_models`
@@ -91,7 +93,7 @@ GORM 在插入时会把 `bool` 的零值 `false` 当作「未设置」而套用 
 
 ### 2.4 点数扣费
 
-点数由 `user_models.billing_mode` 与单价决定：按次使用 `credit_cost`，按秒再乘实际秒数；`price_tiers` 按清晰度覆盖单价；图片还会组合质量和清晰度（多个候选取最高价，识别不到时使用 `default_quality`，再回落到 `credit_cost`）。代理请求必须带 `um=<用户模型ID>` 按用户模型计费；用户模型和所属分组都必须启用，`channel_models.credit_cost` 已不参与计费，渠道只负责上游接入。余额存在 `app_users.credit_balance`，变动记入 `credit_transactions`（`type` 取 `consume` / `refund` / `admin_adjust`，受既有 CHECK 约束限制）。
+点数由 `user_models.billing_mode` 与单价决定：按次使用 `credit_cost`，按秒再乘实际秒数；`price_tiers` 按清晰度覆盖单价；图片还会组合质量和清晰度（多个候选取最高价，识别不到时使用 `default_quality`，再回落到 `credit_cost`）；Midjourney 原生协议另支持 `mj:imagine` / `mj:imagine_hd` / `mj:upsample` / `mj:variation` / `mj:reroll` / `mj:pan` / `mj:zoom` / `mj:upscale_hd` 操作价，未配置时回退到图片档位或基础价。**MJ 原生 Fast 计费**：先按同一套规则算出 Relax 价格（含档位、`--hd`、动作价、按秒），再乘 `user_models.mj_fast_multiplier_bps / 10000`（`20000` = 2.00 倍，默认/旧模型自动回填 2.00，范围 1.00–10.00，向上取整）；动作任务继承源任务速度；BYOK 不扣平台点数，不受倍率影响。代理请求必须带 `um=<用户模型ID>` 按用户模型计费；用户模型和所属分组都必须启用，`channel_models.credit_cost` 已不参与计费，渠道只负责上游接入。余额存在 `app_users.credit_balance`，变动记入 `credit_transactions`（`type` 取 `consume` / `refund` / `admin_adjust`，受既有 CHECK 约束限制）。
 
 扣费发生在 Go 代理层（`internal/handler/proxy_handler.go`）：从 `um` 查用户模型单价，转发上游前先扣点，上游返回非 2xx 或请求未能发出时自动退回。普通用户对托管渠道发起写请求必须带有效 `um`，缺失/停用/候选不匹配都会返回 403，不能靠省略 `um` 绕过扣点；multipart 请求会缓存到临时文件解析 `model` 后按同一规则校验（上限 512MB），Gemini 这类把模型放在 URL 路径的协议会从 `/models/<model>` 解析模型。`seconds` 与 `duration` 必须一致，查询参数与请求体冲突时返回 400，时长限制为 1-3600 秒。清晰度从 JSON 的 `resolution`/`vquality`/`size`/`quality`、`parameters` 内同名字段、Gemini 的 `generationConfig.imageConfig.imageSize` 以及 multipart 的同名字段中提取；视频统一成价格档位，图片按前端尺寸预设精确识别 1K/2K/4K 后再生成「清晰度|质量」组合；多个来源不一致时按最高档计费，避免少扣。是否按图片档位计费由服务端解析的目标接口路径决定（`/images/generations`、`/images/edits`），不依赖请求体是否带可选 `quality`；图片没有质量字段时按该清晰度所有质量档位取最高价。Gemini 的 `generationConfig.imageConfig.imageSize` 只在渠道协议确实是 Gemini 时生效；query 里的清晰度参数不参与计价。没有 `um` 只允许管理员切到「渠道」模式调试，且不扣平台点数。
 
@@ -131,7 +133,7 @@ WHERE id = $2 AND credit_balance >= $1
 用户端不再直接看到渠道模型，而是看到 `user_models`。一个用户模型可以绑定多个 `channel_models` 作为候选（`user_model_candidates`），按 `sort_order` 依次尝试，前一个失败自动换下一个，全部失败才向用户报错。候选可以来自同一个渠道的不同密钥（例如两把密钥各有一个同名模型做降级），这些密钥的 `api_format` 必须一致；跨协议要拆成不同的用户模型。分组（`user_model_groups`）用于把模型按「低质量 / 高质量」这类维度归类展示。
 
 - `user_model_groups`：`name`、`sort_order`、`enabled`
-- `user_models`：`group_id`、`name`（用户看到的名称）、`capabilities`（jsonb，**由候选渠道模型的能力并集自动维护，不要手填**）、`credit_cost`、`billing_mode`、`price_tiers`（jsonb，视频按 480p/720p/768p/1080p/2K/4K，图片按 `1K|low` 这类「清晰度|质量」组合覆盖单价，值与 `credit_cost` 同为内部整数单位）、`default_quality`、`sort_order`、`enabled`
+- `user_models`：`group_id`、`name`（用户看到的名称）、`capabilities`（jsonb，**由候选渠道模型的能力并集自动维护，不要手填**）、`credit_cost`、`billing_mode`、`price_tiers`（jsonb，视频按 480p/720p/768p/1080p/2K/4K，图片按 `1K|low` 这类「清晰度|质量」组合覆盖单价，Midjourney 原生操作按 `mj:upsample` 这类键覆盖操作价，值与 `credit_cost` 同为内部整数单位）、`default_quality`、`mj_fast_multiplier_bps`（MJ 原生 Fast 相对 Relax 的倍率，万分比，默认 20000 = 2.00 倍；后台字段 `mjFastMultiplier` 为小数倍率，范围 1.00–10.00）、`sort_order`、`enabled`
 - `user_model_candidates`：`user_model_id`、`channel_model_id`、`sort_order`（即重试顺序）
 
 管理接口 `/go-api/admin/user-model-groups`、`/go-api/admin/user-models`；用户端只读 `/go-api/user-models`（分组 + 启用模型）和 `/go-api/user-models/:id/candidates`（按顺序返回可用渠道模型，停用的渠道或模型会被过滤）。
@@ -156,6 +158,8 @@ WHERE id = $2 AND status = 'unused'
 ### 2.8 MOAI 钱包与 BYOK
 
 用户可以在「钱包」里选择两种充值方式：没有 MOAI 账号时用兑换码充平台点数；有 MOAI 账号时填入**访问令牌**，绑定后经 MOAI 中转的模型直接扣中转站余额，不再扣平台点数。
+
+BYOK 判定在提交请求时一次完成，只看「是否已绑定 + 渠道域名是否命中匹配规则 + 分组是否可用」，**不看 MOAI 余额**：命中后整单只用 MOAI 余额，平台点数既不会扣也不会补；MOAI 余额不足时请求直接失败并返回上游错误（如「用户额度不足」），不会自动回退到平台点数。要用平台点数需先解绑 MOAI（或由管理员把该渠道移出 BYOK 域名匹配）再重新生成。任务一旦提交（`generation_jobs` 已有 jobId），执行阶段失败也不会换候选渠道或改用平台密钥重跑。
 
 MOAI 是 New API 站点，两套凭证不能混用：
 
@@ -182,7 +186,9 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 
 非流式生成（图片 / 视频 / 音频 / PPTX、PSD、SVG）改由服务端持有：浏览器只提交「要发往上游的请求」和计费线索，服务端扣点后落一条排队任务，由进程内 worker 池重放上游请求、轮询异步任务、把结果媒体转存到本站存储、写 `ai_call_logs` 并结算点数。浏览器切页、刷新、关闭都不影响任务，回来按 `id` 查状态即可。文本流式生成不经过这张表，仍走 `/api/ai-proxy` 透传 SSE。
 
-接口：`POST/GET /api/generation/jobs`、`GET /api/generation/jobs/:id`、`POST /api/generation/jobs/:id/cancel`；管理端 `GET/PUT /api/admin/generation-jobs/settings`。
+接口：`POST/GET /api/generation/jobs`、`GET /api/generation/jobs/:id`、`POST /api/generation/jobs/:id/cancel`、`POST /api/generation/estimate`；管理端 `GET/PUT /api/admin/generation-jobs/settings`。
+
+`POST /api/generation/estimate` 用于 Midjourney II / Midjourney 原生文生图费用预估：入参为 `userModelId`、`credentialId`、`modelName`、`prompt`，档位按渠道协议推导（MJ II 用 `--ar` / `--hd` / `--q`；原生协议只按版本 + `--hd`/`--sd`，`--ar`/`--q` 不影响价格），候选校验与用户模型档位价/操作价复用扣点同一套实现（`CreditService.QuoteForGeneration`），只计算不扣点、不建任务；BYOK 命中时返回 `byok=true` 且 `points=0`。调用方必须传入与正式请求完全相同的最终提示词（含系统提示词、画布上游文本/组装提示词），前端估算统一走 `withSystemPrompt` 与 `buildNodeGenerationContext`，再交给该接口；加载中/失败时兜底显示「按实际参数计费」。
 
 - 状态 `status`：`queued` / `running` / `succeeded` / `failed` / `cancelled`
 - 阶段 `stage`：`queued` / `requesting` / `polling` / `downloading` / `done`，任务视图按阶段换算进度百分比（5 / 25 / 60 / 80 / 100）
@@ -214,7 +220,20 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 
 重启恢复：进程启动时把上次中断的 `queued` / `running` 任务捞出来，已经拿到 `upstream_task_id` 与 `upstream_poll_url` 的异步任务回到排队继续轮询；没有上游任务地址的（同步请求执行中进程崩溃）无法续作，按失败退点。
 
-上游异步任务的查询地址：优先用上游响应里自带的 `poll_url`（且必须与创建地址同源）；否则按创建地址推导——`/videos` → `/videos/<id>`，`/images/*` → `/images/tasks/<id>`，Gemini `:predictLongRunning` → 操作名地址，可编辑文件的 `/ppt|psd|svg/generations` → `/editable-file-tasks/<id>`。部分图片协议只接受 POST 查询，GET 返回 400/404/405/415/422 时会用同一任务 ID 改发 POST。
+上游异步任务的查询地址：优先用上游响应里自带的 `poll_url`（且必须与创建地址同源）；否则按创建地址推导——`/videos` → `/videos/<id>`，`/images/*` → `/images/tasks/<id>`，Gemini `:predictLongRunning` → 操作名地址，可编辑文件的 `/ppt|psd|svg/generations` → `/editable-file-tasks/<id>`，Midjourney Proxy 的 `/mj/submit/*` → `/mj/task/<id>/fetch`（响应缺 `poll_url`，`result` 即任务号），Midjourney 原生协议的 `/v1/midjourney/tasks`（或动作地址）→ `/v1/midjourney/tasks/<id>?split=1`（顶层 `id` 即任务号）。部分图片协议只接受 POST 查询，GET 返回 400/404/405/415/422 时会用同一任务 ID 改发 POST；`/mj/` 与原生 `/v1/midjourney/` 查询只走 GET，不会回退 POST。
+
+Midjourney II 的档位来自提示词原生参数：`--hd` → `2K|high`，`--ar` 超宽/超长（≥2:1 或 ≤1:2）→ `2K`，`--q` 按 0.25/0.5→`low`、1→`medium`、2→`high`、4→`max`，缺省 `1K|medium`；动作任务（`/mj/submit/action`）的请求体只有 `taskId`/`customId`，服务端按当前用户 + `upstream_task_id` 找到源任务，把渠道、目标地址、计费模型与档位都对齐到源任务：计费模型固定为源任务模型（请求体带不同 `model` 直接拒绝），档位按源任务的 `request_params_json.prompt` 计算（缺失时回退源任务 `body_bytes`）。动作请求体里伪造的 `prompt`/`quality`/`model` 不参与计价，源任务不存在或不属于当前用户时直接拒绝。Midjourney II 请求只接受生成任务入口，旧代理 `/api/ai-proxy` 命中 `/mj/` 路径会返回 400。任务结果的 `result_json` 里额外保留 `mj.taskId` 与 `mj.buttons`，供前端展示 U/V 按钮。
+
+Midjourney 原生异步协议（`midjourney_native`，AnyModelX）：
+
+- 提交：`POST /v1/midjourney/tasks`，请求体固定规范化为 `{model:"midjourney", prompt, mode:"relax"|"fast", base64Array?}`；`model` 由服务端固定为 `midjourney`，`mode` 取本次请求显式传的 `speed`（Relax 默认；`speed=fast` 时写 `mode:"fast"`，忽略 body 自带 `mode` 与提示词里的 `--fast/--relax/--turbo`），`prompt`/`base64Array` 保留（内部模型名仍用所选渠道模型，用于候选校验、用户模型定价与日志）。`speed` 只允许 `relax`/`fast`，非法值或非原生协议传 `fast` 返回 400/`ErrJobInvalid`；生成任务查询参数为 `speed`，预估接口请求体为 `speed`，任务视图返回 `midjourneyMode`。
+- 轮询：`GET /v1/midjourney/tasks/<id>?split=1`；状态 `NOT_START` / `SUBMITTED` / `QUEUED` / `IN_PROGRESS` 继续等待，`SUCCESS` 取 `data[].url`（四张无损单图）与 `actions[]`，`FAILURE` 按真实失败原因退款，`REQUIRES_REVIEW` 立即停止轮询、保留 `upstream_task_id`，错误文案带「任务号 <id>」并提示联系管理员核对、不要重复提交；任务视图仅在 failed 且错误含 `REQUIRES_REVIEW` 时返回 `reviewTaskId`（`jobViewColumns` 含 `upstream_task_id`，其它任务不暴露上游 ID）。当前按失败结算退款，不自动重发。
+- 真实 AnyModelX V8.2 按钮（2026-12-22 探测）：U1–U4 为 `MJ::JOB::upsample::N::task_...::amx1_N`（operation `upsample`）；V1–V4 为 `MJ::JOB::variation::1..4::...::amx1_0..`（`variation`）；重抽为 `MJ::JOB::reroll::0::...::amx1_0`（label「重新生成」、`reroll`）。本次 U1 单图只返回重抽，未出现 Creative/Subtle、Pan、Zoom；HD 变体映射（`upsample_v6/v7_2x_subtle|creative`、`upscale_hd`）依据标准 Midjourney 文档，仍待真实响应核对。
+- 四宫格：一次返回多张单图且响应带 `gridImageUrl` 时，额外下载并登记一张 `role=grid` 的产物（排在单图之后，`result_storage_keys` 为 4 张单图 + 1 张四宫格）；前端据此在「分图 / 四宫格」间切换，四宫格转存失败只记日志、不影响分图结果；`result_json.mj.buttons` 与 `mj.taskId` 仍保留，重启补结算读回已落库按钮时不会清空。
+- 动作：`POST /v1/midjourney/tasks/<父任务 ID>/actions`，上游请求体只保留 `{model:"midjourney", action:"<actions[].id>"}`；服务端按当前用户 + 请求体 `taskId` 回源源任务，校验动作 ID 必须属于源任务 `result_json.mj.buttons`，并按按钮的 `operation` 计价（`upsample`→`mj:upsample`，`variation`/`high_variation`/`low_variation`→`mj:variation`，`reroll`→`mj:reroll`，`pan`→`mj:pan`，`zoom`→`mj:zoom`，`upscale_hd`→`mj:upscale_hd`；未知/未开放按钮直接丢弃或拒绝）。**动作继承源任务的 `midjourney_mode`**（源 Fast 则动作也按 Fast 倍率计费并记录 fast；客户端对动作传的 `speed` 不采信；旧源任务 mode 为空按 Relax）。动作新任务号与下一级按钮随 `result_json.mj` 保存，刷新/重试仍可继续。
+- 原生档位：标准生图/垫图（含 V9）→ `mj:imagine`（回退 `1K|medium` → 基础价）；V8.1/V8.2/Niji 8 的 `--hd`/`--sd` → `mj:imagine_hd`（回退 `2K|high`，应配置为标准价 2 倍）；`--ar` / `--q` 不影响原生价格；`--v 9` 只按标准价。操作价未配置时的回退：变体/重抽/平移/外扩走 `mj:imagine` 或 `1K|medium`，U1–U4 走 `1K|low`，高清放大走 `2K|medium`；都没有则回退基础价。**Fast 再在以上 Relax 价上乘以 `user_models.mj_fast_multiplier_bps / 10000`**（向上取整）；BYOK 管理员调试不扣平台点但同样写上游 mode。
+- 旧代理 `/api/ai-proxy` 命中 `/v1/midjourney/` 路径返回 400「Midjourney 原生请求请通过生成任务提交」。
+- 计费/授权边界：生成任务入口校验渠道协议与目标接口匹配（MJ 原生只允许创建/动作，MJ II 只允许 `/mj/submit/*`，Gemini 只允许 Gemini 模型动作，其它协议拒绝 MJ/Gemini 专用接口；动作先回源再校验）；`/api/ai-proxy` 的 BYOK 写请求同样校验 `um`、用户模型与「密钥 + 模型」候选（GET/HEAD 跳过，管理员不选用户模型的调试例外保留）；multipart 重复 `model` 不同值拒绝，JSON 对 `model` 及所有计费字段（`seconds`/`duration`/`durationSeconds`/`size`/`resolution`/`vquality`/`quality`、`parameters.*`、Gemini `generationConfig.imageConfig.imageSize`）做路径级重复校验，不同值直接拒绝；跨路径同义字段（顶层 vs `parameters` 的 size/resolution/vquality、quality；Gemini imageSize vs 其它分辨率字段）取值不一致也拒绝；非法 JSON（语法错误、截断、尾部逗号、尾部多余内容）返回 400/`ErrJobInvalid`，不再回退 1 秒或转发；非计费字段重复保持宽松；原生动作 `operation` 必须与按钮 `customId`/标签可识别的动作一致；`REQUIRES_REVIEW` 任务号写入错误文案并在任务视图返回 `reviewTaskId`。
 
 ### 3. 用户业务数据
 
@@ -231,6 +250,7 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 - `ai_call_logs`
   - PPT/PSD终态调用复用 `kind=other`，以用户和文件历史 ID 确定唯一日志 ID；`request_params.fileKind` 区分 PPTX、PSD、SVG，`response_result` 保存文件任务结果链接，不保存文件正文
   - 管理后台调用日志，保存实际请求参数、返回结果和成功/失败状态
+  - `api_path` 记录这次调用实际打到的上游接口路径（如 `/v1/images/generations`、`/mj/submit/imagine`、`/mj/submit/action`）；旧记录为空时管理端按 `generation_jobs.target_url` 回退推导
   - `duration_seconds` 记录从生成请求开始到最终成功或失败的总耗时，单位为秒
   - `upstream_duration_seconds` 记录从请求发出到拿到上游最终结果的耗时，`local_processing_duration_seconds` 记录结果到达后本地转存、读取元数据和预览准备的耗时，单位均为秒
 - `user_files`
@@ -239,6 +259,7 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
     重启恢复可据此反查该任务的产物（确认不完整则退款并清理），不依赖任务记录里的结果字段
   - 画布图片预览以 `preview:image:...` 派生键缓存，删除原图时同步删除
   - 上传、按 Range 读取与 WebDAV 公开地址由 Go 的 `StorageService` 处理，内容仍存 PostgreSQL bytea；视频拖动进度只取需要的片段，不整段读入内存
+  - 视频上传统一做浏览器兼容归一化：H.264 + AAC 的 MP4 原样保存；HEVC/H.265（`hvc1`/`hev1`，iPhone 默认）、其他编码或非 MP4 视频由 Go 调用镜像内的 ffmpeg 转成 H.264/AAC MP4（`video/mp4`）用于预览/参考，原文件另存在 `original:<原 storageKey>`（只写 `user_files`，不登记 `user_resources`、不同步 WebDAV）。原资源 `metadata_json` 记录 `videoCodec`、`sourceVideoCodec`、`transcoded`、`originalStorageKey`、`originalBytes`、`originalMimeType`；转码失败或旧文件不可播时回退原文件并标记 `videoUnsupported`。画布下载优先取 `originalStorageKey` 原视频；参考图/视频生成仍使用规范化后的兼容文件
   - WebDAV 公开地址规则：`公开访问前缀/<相对根路径的路径>`。`公开访问前缀` 必须对应 WebDAV「根路径」这个目录本身的公开地址（例如根路径 `chatgpt2api/images` 对应 `https://host/images`），不能再把根路径拼进去，否则会得到 `/images/chatgpt2api/images/...` 这类 404 地址
 - `user_resources`
   - 图片、视频、音频和文本的统一资源索引
@@ -514,6 +535,7 @@ CREATE TABLE IF NOT EXISTS user_models (
   credit_cost BIGINT NOT NULL DEFAULT 0,
   sort_order INT NOT NULL DEFAULT 0,
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  mj_fast_multiplier_bps BIGINT NOT NULL DEFAULT 20000,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
