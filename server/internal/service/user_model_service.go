@@ -17,6 +17,9 @@ import (
 // ErrUserModelNotFound 表示用户模型不存在或已被删除。
 var ErrUserModelNotFound = errors.New("用户模型不存在")
 
+// ErrUserModelGroupNotFound 表示模型或批量添加指向的分组不存在（常见于新建分组尚未保存）。
+var ErrUserModelGroupNotFound = errors.New("所属分组不存在，请先保存分组")
+
 type UserModelCandidateView struct {
 	ID             string `json:"id"`
 	ChannelModelID string `json:"channelModelId"`
@@ -363,6 +366,13 @@ func (s *UserModelService) SaveBatch(input UserModelBatchInput) (int, error) {
 	if len(input.Items) == 0 {
 		return 0, errors.New("请选择要添加的渠道模型")
 	}
+	var groupCount int64
+	if err := s.db.Model(&model.UserModelGroup{}).Where("id = ?", strings.TrimSpace(input.GroupID)).Count(&groupCount).Error; err != nil {
+		return 0, err
+	}
+	if groupCount == 0 {
+		return 0, ErrUserModelGroupNotFound
+	}
 	var base int64
 	if err := s.db.Model(&model.UserModel{}).Where("group_id = ?", input.GroupID).Count(&base).Error; err != nil {
 		return 0, err
@@ -405,6 +415,13 @@ func (s *UserModelService) SaveModel(input UserModelInput) (string, error) {
 	}
 	if strings.TrimSpace(input.GroupID) == "" {
 		return "", errors.New("请选择所属分组")
+	}
+	var groupCount int64
+	if err := s.db.Model(&model.UserModelGroup{}).Where("id = ?", strings.TrimSpace(input.GroupID)).Count(&groupCount).Error; err != nil {
+		return "", err
+	}
+	if groupCount == 0 {
+		return "", ErrUserModelGroupNotFound
 	}
 	// 能力由候选渠道模型决定，这里先存空数组，保存候选后再同步。
 	capabilities := []string{}

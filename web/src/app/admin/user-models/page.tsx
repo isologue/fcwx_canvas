@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, InputNumber, Modal, Select, Switch, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ChevronDown, ChevronUp, GripVertical, Download, Plus, Trash2, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, GripVertical, Download, Plus, Trash2, Upload } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS } from "@/app/admin/components/capability-picker";
@@ -11,6 +11,7 @@ import { InlineNumber, InlineText } from "@/app/admin/components/inline-fields";
 import { useConfigTransfer } from "@/hooks/use-config-transfer";
 import { CandidateModal, type ChannelModelOption } from "./components/candidate-modal";
 import { BatchAddModelsModal, type BatchModelItem } from "./components/batch-add-models-modal";
+import { moveListItem, startPointerReorder } from "@/lib/pointer-reorder";
 
 type Candidate = {
     id: string;
@@ -68,6 +69,11 @@ export default function AdminUserModelsPage() {
     const [batchTarget, setBatchTarget] = useState<Group | null>(null);
     const [batchSaving, setBatchSaving] = useState(false);
     const [draggingId, setDraggingId] = useState("");
+    const [draggingGroupId, setDraggingGroupId] = useState("");
+    // 分组默认收缩；只在当前页面会话里记住已展开的分组，刷新/重新进入恢复默认收缩。
+    const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+    const [scrollTargetGroupId, setScrollTargetGroupId] = useState("");
+    const groupSavePromisesRef = useRef<Map<string, Promise<{ id: string; name: string } | null>>>(new Map());
     const [pricingTarget, setPricingTarget] = useState<UserModel | null>(null);
 	const [pricingDraft, setPricingDraft] = useState<Record<string, number | null>>({});
 	const [pricingDefault, setPricingDefault] = useState("");
@@ -112,6 +118,20 @@ export default function AdminUserModelsPage() {
     useEffect(() => {
         void load();
     }, []);
+
+    // 新建分组追加在列表底部：等这一帧渲染后自动滚过去并聚焦分组名输入框。
+    useEffect(() => {
+        if (!scrollTargetGroupId) return;
+        const frame = window.requestAnimationFrame(() => {
+            const card = document.querySelector<HTMLElement>(`[data-user-model-group="${scrollTargetGroupId}"]`);
+            if (card) {
+                card.scrollIntoView({ behavior: "smooth", block: "center" });
+                card.querySelector<HTMLInputElement>("[data-group-name] input")?.focus({ preventScroll: true });
+            }
+            setScrollTargetGroupId("");
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [scrollTargetGroupId, groups.length]);
 
     const transfer = useConfigTransfer({
         title: "用户模型",
@@ -194,6 +214,17 @@ export default function AdminUserModelsPage() {
     const addGroup = () => {
         const draft: Group = { id: `draft-${Date.now().toString(36)}`, name: "", sortOrder: groups.length, enabled: true, models: [] };
         setGroups((prev) => [...prev, draft]);
+        setExpandedGroups((prev) => new Set(prev).add(draft.id));
+        setScrollTargetGroupId(draft.id);
+    };
+
+    const toggleGroup = (id: string) => {
+        setExpandedGroups((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
     };
 
     const moveGroup = (group: Group, direction: -1 | 1) => {
@@ -209,19 +240,67 @@ export default function AdminUserModelsPage() {
             if (!isDraft(item) && previous.get(item.id) !== item.sortOrder) void saveGroup(item, { sortOrder: item.sortOrder });
         }
     };
-    const createGroup = async (group: Group) => {
-        const name = group.name.trim();
+    const groupNameFromDom = (id: string) => document.querySelector<HTMLInputElement>(`[data-group-name="${id}"] input`)?.value.trim() || "";
+
+    /**
+     * 新建分组是本地 draft，真正 POST 成功后换成后端 id。
+     * 输入完名称立刻点「批量加模型」时，onBlur 会先启动保存；这里复用同一个 Promise，
+     * 确保弹窗和批量提交拿到的是已落库的分组 id，而不是 draft-*（否则模型会挂到不存在的分组）。
+     */
+    const ensureGroupSaved = (group: Group, nameOverride?: string): Promise<{ id: string; name: string } | null> => {
+        if (!isDraft(group)) return Promise.resolve({ id: group.id, name: group.name });
+        const pending = groupSavePromisesRef.current.get(group.id);
+        if (pending) return pending;
+        const name = (nameOverride ?? group.name).trim() || groupNameFromDom(group.id);
         if (!name) {
-            message.error("分组名称必填");
+            message.error("请先填写分组名称");
+            return Promise.resolve(null);
+        }
+        const promise = (async () => {
+            try {
+                const payload = (await fetch("/go-api/admin/user-model-groups", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ name, sortOrder: group.sortOrder, enabled: true }),
+                }).then((res) => res.json())) as { code: number; msg?: string; data?: { id?: string } };
+                const savedId = payload.data?.id || "";
+                if (payload.code !== 0 || !savedId) throw new Error(payload.msg || "创建分组失败");
+                setGroups((prev) =>
+                    prev.map((item) =>
+                        item.id === group.id
+                            ? { ...item, id: savedId, name, models: item.models.map((model) => ({ ...model, groupId: savedId })) }
+                            : item,
+                    ),
+                );
+                setExpandedGroups((prev) => {
+                    const next = new Set(prev);
+                    if (next.delete(group.id)) next.add(savedId);
+                    return next;
+                });
+                setBatchTarget((current) => (current && current.id === group.id ? { ...current, id: savedId, name } : current));
+                setScrollTargetGroupId((current) => (current === group.id ? savedId : current));
+                message.success("分组已创建");
+                return { id: savedId, name };
+            } catch (error) {
+                groupSavePromisesRef.current.delete(group.id);
+                message.error(error instanceof Error ? error.message : "创建分组失败");
+                return null;
+            }
+        })();
+        groupSavePromisesRef.current.set(group.id, promise);
+        return promise;
+    };
+
+    const openBatch = async (group: Group) => {
+        if (!isDraft(group)) {
+            setBatchTarget(group);
             return;
         }
-        try {
-            await post("/go-api/admin/user-model-groups", { name, sortOrder: group.sortOrder, enabled: true });
-            message.success("分组已创建");
-            await load({ silent: true });
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "创建失败");
-        }
+        // 点击按钮时 onBlur 可能刚提交了名称：优先复用进行中的保存，其次读输入框里的最新值。
+        const saved = await ensureGroupSaved(group, groupNameFromDom(group.id));
+        if (!saved) return;
+        const latest = groupsRef.current.find((item) => item.id === saved.id);
+        setBatchTarget(latest || { ...group, id: saved.id, name: saved.name });
     };
 
     const removeGroup = async (group: Group) => {
@@ -295,13 +374,21 @@ export default function AdminUserModelsPage() {
         if (!batchTarget || !items.length) return;
         setBatchSaving(true);
         try {
+            let target = batchTarget;
+            if (isDraft(target)) {
+                const saved = await ensureGroupSaved(target, groupNameFromDom(target.id));
+                if (!saved) return;
+                target = groupsRef.current.find((item) => item.id === saved.id) || { ...target, id: saved.id, name: saved.name };
+                setBatchTarget(target);
+            }
             const payload = (await fetch("/go-api/admin/user-models/batch", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ groupId: batchTarget.id, creditCost, billingMode: "per_call", items }),
+                body: JSON.stringify({ groupId: target.id, creditCost, billingMode: "per_call", items }),
             }).then((res) => res.json())) as { code: number; msg?: string; data?: { created?: number } };
             if (payload.code !== 0) throw new Error(payload.msg || "批量创建失败");
             message.success(`已创建 ${payload.data?.created ?? items.length} 个模型`);
+            setExpandedGroups((prev) => new Set(prev).add(target.id));
             setBatchTarget(null);
             await load({ silent: true });
         } catch (error) {
@@ -350,41 +437,42 @@ export default function AdminUserModelsPage() {
     const startReorder = (group: Group, index: number, event: React.PointerEvent) => {
         event.preventDefault();
         setDraggingId(group.models[index]?.id || "");
-        let current = index;
-        const onMove = (moveEvent: PointerEvent) => {
-            const rows = Array.from(document.querySelectorAll<HTMLTableRowElement>(`tr[data-user-model-row="${group.id}"]`));
-            if (!rows.length) return;
-            const hovered = rows.findIndex((row) => {
-                const rect = row.getBoundingClientRect();
-                return moveEvent.clientY < rect.top + rect.height / 2;
-            });
-            const to = hovered < 0 ? rows.length - 1 : hovered;
-            if (to === current) return;
-            const from = current;
-            current = to;
-            setGroups((prev) =>
-                prev.map((item) => {
-                    if (item.id !== group.id) return item;
-                    const models = [...item.models];
-                    const [moved] = models.splice(from, 1);
-                    models.splice(to, 0, moved);
-                    return { ...item, models };
-                }),
-            );
-        };
-        const onUp = async () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-            setDraggingId("");
-            const latest = groupsRef.current.find((item) => item.id === group.id);
-            if (!latest) return;
-            for (const [order, model] of latest.models.entries()) {
-                if (isDraft(model) || model.sortOrder === order) continue;
-                await saveModelOrder(latest, model, order);
-            }
-        };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
+        startPointerReorder({
+            index,
+            selector: `tr[data-user-model-row="${group.id}"]`,
+            onMove: (from, to) =>
+                setGroups((prev) =>
+                    prev.map((item) => (item.id === group.id ? { ...item, models: moveListItem(item.models, from, to) } : item)),
+                ),
+            onEnd: async () => {
+                setDraggingId("");
+                const latest = groupsRef.current.find((item) => item.id === group.id);
+                if (!latest) return;
+                for (const [order, model] of latest.models.entries()) {
+                    if (isDraft(model) || model.sortOrder === order) continue;
+                    await saveModelOrder(latest, model, order);
+                }
+            },
+        });
+    };
+
+    /** 拖动整个分组：标题栏的把手在收缩状态下也可见，按标题栏中点判断交换位置。 */
+    const startGroupReorder = (group: Group, index: number, event: React.PointerEvent) => {
+        event.preventDefault();
+        setDraggingGroupId(group.id);
+        startPointerReorder({
+            index,
+            selector: "[data-group-sort-anchor]",
+            onMove: (from, to) => setGroups((prev) => moveListItem(prev, from, to)),
+            onEnd: async () => {
+                setDraggingGroupId("");
+                const latest = groupsRef.current;
+                for (const [order, item] of latest.entries()) {
+                    if (isDraft(item) || item.sortOrder === order) continue;
+                    await saveGroup(item, { sortOrder: order });
+                }
+            },
+        });
     };
 
     const saveModelOrder = async (group: Group, model: UserModel, sortOrder: number) => {
@@ -589,10 +677,30 @@ export default function AdminUserModelsPage() {
                     {loading ? (
                         <div className="py-16 text-center text-sm text-fg-faint">加载中…</div>
                     ) : groups.length ? (
-                        groups.map((group) => (
-                            <div key={group.id} className="rounded-xl border border-line bg-surface">
-                                <div className="flex items-center gap-3 border-b border-line px-4 py-3">
-                                    <div className="min-w-0 flex-1">
+                        groups.map((group) => {
+                            const expanded = expandedGroups.has(group.id);
+                            return (
+                            <div key={group.id} data-user-model-group={group.id} className={`rounded-xl border border-line bg-surface ${draggingGroupId === group.id ? "opacity-60" : ""}`}>
+                                <div data-group-sort-anchor={group.id} className={`flex items-center gap-2 px-4 py-3 ${expanded ? "border-b border-line" : ""}`}>
+                                    <button
+                                        type="button"
+                                        aria-label={expanded ? "收起分组" : "展开分组"}
+                                        aria-expanded={expanded}
+                                        onClick={() => toggleGroup(group.id)}
+                                        className="shrink-0 rounded p-1 transition hover:bg-surface-hover"
+                                    >
+                                        {expanded ? <ChevronDown className="size-4 text-fg-muted" /> : <ChevronRight className="size-4 text-fg-muted" />}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label="拖动排序分组"
+                                        title="拖动排序分组"
+                                        onPointerDown={(event) => startGroupReorder(group, groups.findIndex((item) => item.id === group.id), event)}
+                                        className="shrink-0 cursor-grab touch-none rounded p-1 transition hover:bg-surface-hover active:cursor-grabbing"
+                                    >
+                                        <GripVertical className="size-4 text-fg-faint" />
+                                    </button>
+                                    <div className="min-w-0 flex-1" data-group-name={group.id}>
                                         <InlineText
                                             value={group.name}
                                             required
@@ -602,13 +710,14 @@ export default function AdminUserModelsPage() {
                                                 if (!next) return;
                                                 if (isDraft(group)) {
                                                     saveGroup(group, { name: next });
-                                                    void createGroup({ ...group, name: next });
+                                                    void ensureGroupSaved({ ...group, name: next });
                                                     return;
                                                 }
                                                 void saveGroup(group, { name: next });
                                             }}
                                         />
                                     </div>
+                                    <span className="shrink-0 text-xs text-fg-faint">{group.models.length} 个模型</span>
                                     <span className="text-xs text-fg-faint">排序</span>
                                     <div className="flex flex-col items-center">
                                         <button
@@ -631,12 +740,12 @@ export default function AdminUserModelsPage() {
                                         </button>
                                     </div>
                                     <Switch size="small" checked={group.enabled} onChange={(next) => void saveGroup(group, { enabled: next })} />
-                                    <Button size="small" onClick={() => setBatchTarget(group)}>
+                                    <Button size="small" onClick={() => void openBatch(group)}>
                                         批量加模型
                                     </Button>
                                     <Button type="text" size="small" danger icon={<Trash2 className="size-3.5" />} onClick={() => void removeGroup(group)} />
                                 </div>
-                                <div className="p-3">
+                                {expanded ? <div className="p-3">
                                     {group.models.length ? (
                                         <Table<UserModel>
                                             rowKey="id"
@@ -650,9 +759,10 @@ export default function AdminUserModelsPage() {
                                     ) : (
                                         <div className="px-2 py-4 text-center text-xs text-fg-faint">这个分组还没有模型</div>
                                     )}
-                                </div>
+                                </div> : null}
                             </div>
-                        ))
+                            );
+                        })
                     ) : (
                         <div className="rounded-xl border border-line bg-surface px-6 py-16 text-center text-sm text-fg-faint">
                             还没有用户模型分组，先点右上角「新建分组」。

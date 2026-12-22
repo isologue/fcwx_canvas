@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { App, Button, Dropdown, Form, Input, InputNumber, Modal, Select, Switch, Tag, Tooltip } from "antd";
-import { KeyRound, Download, Pencil, Plus, RefreshCw, Star, Trash2, Upload } from "lucide-react";
+import { KeyRound, ChevronDown, ChevronRight, Download, GripVertical, Pencil, Plus, RefreshCw, Star, Trash2, Upload } from "lucide-react";
 
 import { AdminRequired } from "@/components/layout/admin-required";
 import { CAPABILITY_OPTIONS, CapabilityPicker } from "@/app/admin/components/capability-picker";
@@ -11,6 +11,7 @@ import { useConfigTransfer } from "@/hooks/use-config-transfer";
 import { FetchModelsModal, type FetchedModelItem } from "./components/fetch-models-modal";
 import { fetchRelayGroups } from "@/services/api/wallet";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { moveListItem, startPointerReorder } from "@/lib/pointer-reorder";
 
 type ChannelModel = {
     id: string;
@@ -106,6 +107,9 @@ export default function AdminChannelsPage() {
     const [saving, setSaving] = useState(false);
     const [fetchingId, setFetchingId] = useState("");
     const [addingModels, setAddingModels] = useState(false);
+    const [draggingChannelId, setDraggingChannelId] = useState("");
+    // 渠道默认收缩；只在当前页面会话里记住已展开的渠道。
+    const [expandedChannels, setExpandedChannels] = useState<Set<string>>(new Set());
 
     const [channelForm] = Form.useForm<ChannelForm>();
     const [credentialForm] = Form.useForm<CredentialForm>();
@@ -123,6 +127,8 @@ export default function AdminChannelsPage() {
     const [relayGroups, setRelayGroups] = useState<string[]>([]);
 
     const config = useConfigStore((state) => state.config);
+    const channelsRef = useRef(channels);
+    channelsRef.current = channels;
 
     const load = async () => {
         setLoading(true);
@@ -139,6 +145,49 @@ export default function AdminChannelsPage() {
         } finally {
             setLoading(false);
         }
+    };
+
+    const toggleChannel = (id: string) => {
+        setExpandedChannels((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    };
+
+    const saveChannelOrder = async (channel: Channel, sortOrder: number) => {
+        setChannels((prev) => prev.map((item) => (item.id === channel.id ? { ...item, sortOrder } : item)));
+        try {
+            const payload = (await fetch("/go-api/admin/channels", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: channel.id, name: channel.name, baseUrl: channel.baseUrl, enabled: channel.enabled, sortOrder }),
+            }).then((res) => res.json())) as { code: number; msg?: string };
+            if (payload.code !== 0) throw new Error(payload.msg || "保存排序失败");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "保存排序失败");
+            await load();
+        }
+    };
+
+    /** 拖动渠道卡片标题栏排序；折叠状态同样可用，按标题栏中点判断目标位置。 */
+    const startChannelReorder = (channel: Channel, index: number, event: ReactPointerEvent) => {
+        event.preventDefault();
+        setDraggingChannelId(channel.id);
+        startPointerReorder({
+            index,
+            selector: "[data-channel-sort-anchor]",
+            onMove: (from, to) => setChannels((prev) => moveListItem(prev, from, to)),
+            onEnd: async () => {
+                setDraggingChannelId("");
+                const latest = channelsRef.current;
+                for (const [order, item] of latest.entries()) {
+                    if (item.sortOrder === order) continue;
+                    await saveChannelOrder(item, order);
+                }
+            },
+        });
     };
 
     const loadDefaults = async () => {
@@ -183,9 +232,10 @@ export default function AdminChannelsPage() {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ ...values, id: editingChannel?.id }),
-            }).then((res) => res.json())) as { code: number; msg?: string };
+            }).then((res) => res.json())) as { code: number; msg?: string; data?: { id?: string } };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             message.success(editingChannel ? "渠道已更新" : "渠道已添加");
+            if (!editingChannel && payload.data?.id) setExpandedChannels((prev) => new Set(prev).add(payload.data!.id!));
             setChannelOpen(false);
             await load();
         } catch (error) {
@@ -258,6 +308,8 @@ export default function AdminChannelsPage() {
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             message.success(editingCredential?.credential ? "密钥已更新" : "密钥已添加");
+            const targetChannelId = editingCredential?.credential?.channelId || editingCredential?.channelId;
+            if (targetChannelId) setExpandedChannels((prev) => new Set(prev).add(targetChannelId));
             setCredentialOpen(false);
             await load();
         } catch (error) {
@@ -494,15 +546,41 @@ export default function AdminChannelsPage() {
                     {loading && !channels.length ? <div className="py-16 text-center text-sm text-fg-muted">加载中…</div> : null}
                     {!loading && !channels.length ? <div className="rounded-xl border border-dashed border-line py-16 text-center text-sm text-fg-faint">还没有渠道，先添加一个</div> : null}
 
-                    {channels.map((channel) => (
-                        <div key={channel.id} className="rounded-xl border border-line bg-surface">
-                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-                                <div className="min-w-0">
+                    {channels.map((channel) => {
+                        const expanded = expandedChannels.has(channel.id);
+                        const modelCount = channel.credentials.reduce((sum, credential) => sum + credential.models.length, 0);
+                        return (
+                        <div key={channel.id} data-channel-card={channel.id} className={`rounded-xl border border-line bg-surface ${draggingChannelId === channel.id ? "opacity-60" : ""}`}>
+                            <div data-channel-sort-anchor={channel.id} className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${expanded ? "border-b border-line" : ""}`}>
+                                <div className="flex min-w-0 items-center gap-2">
+                                    <button
+                                        type="button"
+                                        aria-label={expanded ? "收起渠道" : "展开渠道"}
+                                        aria-expanded={expanded}
+                                        onClick={() => toggleChannel(channel.id)}
+                                        className="shrink-0 rounded p-1 transition hover:bg-surface-hover"
+                                    >
+                                        {expanded ? <ChevronDown className="size-4 text-fg-muted" /> : <ChevronRight className="size-4 text-fg-muted" />}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label="拖动排序渠道"
+                                        title="拖动排序渠道"
+                                        onPointerDown={(event) => startChannelReorder(channel, channels.findIndex((item) => item.id === channel.id), event)}
+                                        className="shrink-0 cursor-grab touch-none rounded p-1 transition hover:bg-surface-hover active:cursor-grabbing"
+                                    >
+                                        <GripVertical className="size-4 text-fg-faint" />
+                                    </button>
+                                    <div className="min-w-0">
                                     <div className="flex items-center gap-2">
                                         <span className="truncate text-sm font-semibold text-fg">{channel.name}</span>
                                         {!channel.enabled ? <Tag color="default">已停用</Tag> : null}
                                     </div>
                                     <div className="mt-0.5 truncate text-xs text-fg-muted">{channel.baseUrl}</div>
+                                    </div>
+                                    <span className="shrink-0 whitespace-nowrap text-xs text-fg-faint">
+                                        {channel.credentials.length} 把密钥 · {modelCount} 个模型
+                                    </span>
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => openCredential(channel.id)}>
@@ -517,7 +595,7 @@ export default function AdminChannelsPage() {
                                 </div>
                             </div>
 
-                            <div className="flex flex-col gap-4 p-4">
+                            {expanded ? <div className="flex flex-col gap-4 p-4">
                                 {channel.credentials.length ? (
                                     channel.credentials.map((credential) => (
                                         <div key={credential.id} className="rounded-lg border border-line bg-background">
@@ -659,9 +737,10 @@ export default function AdminChannelsPage() {
                                 ) : (
                                     <div className="rounded-lg border border-dashed border-line px-3 py-6 text-center text-xs text-fg-faint">还没有密钥，先给这个渠道添加一把</div>
                                 )}
-                            </div>
+                            </div> : null}
                         </div>
-                    ))}
+                        );
+                    })}
                 </div>
 
                 <Modal open={channelOpen} title={editingChannel ? "编辑渠道" : "添加渠道"} onCancel={() => setChannelOpen(false)} onOk={() => void saveChannel()} okText="保存" cancelText="取消" confirmLoading={saving} destroyOnHidden>
