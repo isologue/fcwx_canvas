@@ -58,10 +58,10 @@ func (UserConfig) TableName() string { return "user_configs" }
 
 // AICallLog 对应既有 ai_call_logs 表。
 type AICallLog struct {
-	ID                             string          `gorm:"column:id;primaryKey;type:text" json:"id"`
-	UserID                         string          `gorm:"column:user_id;type:text;not null;index" json:"userId"`
-	Kind                           string          `gorm:"column:kind;type:text;not null" json:"kind"`
-	Model                          string          `gorm:"column:model;type:text;not null;default:''" json:"model"`
+	ID     string `gorm:"column:id;primaryKey;type:text" json:"id"`
+	UserID string `gorm:"column:user_id;type:text;not null;index" json:"userId"`
+	Kind   string `gorm:"column:kind;type:text;not null" json:"kind"`
+	Model  string `gorm:"column:model;type:text;not null;default:''" json:"model"`
 	// APIPath 是这次调用实际打到的上游接口路径（如 /v1/images/generations、/mj/submit/imagine）。
 	APIPath                        string          `gorm:"column:api_path;type:text;not null;default:''" json:"apiPath"`
 	Status                         string          `gorm:"column:status;type:text;not null" json:"status"`
@@ -98,5 +98,7 @@ func NewModels() []any {
 		&RelayKey{},
 		// 后端生成任务：非流式生成由服务端持有执行，浏览器只提交和查询。
 		&GenerationJob{},
+		&GenerationJobIdempotency{},
+		&GenerationJobIdempotencyWatermark{},
 	}
 }

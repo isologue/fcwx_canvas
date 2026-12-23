@@ -105,7 +105,7 @@ function VideoPendingCard({ video }: { video?: QuickVideoResult }) {
     const renderMs = video?.phase === "rendering" && video.resultReceivedAt ? Math.max(0, now - video.resultReceivedAt) : 0;
     const waitingMs = startedAt ? Math.max(0, now - startedAt - renderMs) : 0;
     const progress = typeof video?.progress === "number" && video.progress > 0 ? video.progress : undefined;
-    const label = video?.phase === "rendering" ? "上游已完成，正在转存并渲染视频" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
+    const label = video?.cancelPending ? "取消待确认，正在核对任务…" : video?.phase === "rendering" ? "上游已完成，正在转存并渲染视频" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
     return (
         <DotMatrixLoader label={label} detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} onDark />
     );
@@ -118,7 +118,7 @@ function FilePendingCard({ file }: { file?: QuickFileResult }) {
     const renderMs = file?.phase === "rendering" && file.resultReceivedAt ? Math.max(0, now - file.resultReceivedAt) : 0;
     const waitingMs = file?.taskCreatedAt ? Math.max(0, now - file.taskCreatedAt - renderMs) : 0;
     return (
-        <DotMatrixLoader label={file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟"} detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
+            <DotMatrixLoader label={file?.cancelPending ? "取消待确认，正在核对任务…" : file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟"} detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
 }
 

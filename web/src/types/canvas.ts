@@ -36,7 +36,7 @@ export type CanvasImageGenerationType = "generation" | "edit";
  */
 export type CanvasGenerationTaskMetadata = {
     id: string;
-    kind: "image" | "video";
+    kind: "image" | "video" | "audio";
     provider: string;
     model: string;
     createdAt: number;
@@ -126,6 +126,8 @@ export type CanvasNodeMetadata = {
     generationTask?: CanvasGenerationTaskMetadata;
     generationSubmissionPending?: boolean;
     generationCancellationPending?: boolean;
+    /** 本次提交的幂等键：提交结果不确定时用它核对/恢复，拿到 jobId 后仅作诊断。 */
+    generationSubmitId?: string;
     /** Midjourney II：上游任务号与 U/V 动作按钮，用于继续放大、变体。 */
     mj?: GenerationJobMidjourneyActions;
     /** Midjourney II：本节点结果由哪个动作产生（失败后「重试」按原动作重新提交）。 */

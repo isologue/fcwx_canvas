@@ -27,6 +27,13 @@ test("leaving the page keeps the task waiting, explicit stop or cancel cancels t
     // 还没提交成功就被中断：没有 jobId 可续查，落失败让用户重试。
     expect(planInterruptedImageItem({ explicitStop: false, itemCanceled: false, hasJobId: false })).toEqual({ cancelBackend: false, status: "failed", error: "生成已中断，请重试", notice: undefined });
     expect(planInterruptedImageItem({ explicitStop: true, itemCanceled: false, hasJobId: false })).toEqual({ cancelBackend: false, status: "failed", error: "已取消生成", notice: undefined });
+    // POST 已开始但还没拿到 jobId：中断不能落普通失败，保留 creating + submitId 交给恢复核对。
+    expect(planInterruptedImageItem({ explicitStop: false, itemCanceled: false, hasJobId: false, postStarted: true })).toEqual({
+        cancelBackend: false, status: "creating", error: undefined, notice: "提交结果待确认，回来继续核对…", cancelPending: false,
+    });
+    expect(planInterruptedImageItem({ explicitStop: true, itemCanceled: false, hasJobId: false, postStarted: true })).toEqual({
+        cancelBackend: false, status: "creating", error: undefined, notice: "取消待确认：正在按提交标识核对原任务…", cancelPending: true,
+    });
 });
 
 test("Midjourney II / 原生协议 always use a single task even when the hidden count is 4", () => {

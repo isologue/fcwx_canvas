@@ -158,6 +158,7 @@ func Register(router *gin.Engine, deps Deps) {
 		authorized.POST("/generation/jobs", generationJobHandler.Create)
 		authorized.POST("/generation/estimate", generationJobHandler.Estimate)
 		authorized.GET("/generation/jobs", generationJobHandler.List)
+		authorized.GET("/generation/jobs/by-submit/:submitId", generationJobHandler.GetBySubmit)
 		authorized.GET("/generation/jobs/:id", generationJobHandler.Get)
 		authorized.POST("/generation/jobs/:id/cancel", generationJobHandler.Cancel)
 

@@ -48,6 +48,10 @@ export type ItemRequestMeta = {
 		prompt?: string;
 		/** Midjourney 原生协议本次速度：relax / fast；旧记录没有时按 relax。 */
 		midjourneyMode?: "relax" | "fast";
+		/** 本次提交的幂等键：失败/不确定时重试复用，旧记录没有。 */
+		submitId?: string;
+		/** 文件任务的上游 clientTaskId：同一 submitId 重试必须沿用，否则会被指纹判成不同请求。 */
+		clientTaskId?: string;
 };
 
 /** Midjourney II 动作来源：失败重试按原动作重新提交，不依赖当前会话提示词。 */
@@ -74,8 +78,10 @@ export type ImageGenerationLogItem = {
     renderDurationMs?: number;
     image?: GeneratedImage;
     error?: string;
-    /** 非错误的暂停提示，例如切页后等待恢复。 */
-    notice?: string;
+      /** 非错误的暂停提示，例如切页后等待恢复。 */
+      notice?: string;
+      /** 提交结果待确认期间用户点了取消：保留取消待确认状态，查到 jobId 后立即补取消。 */
+      cancelPending?: boolean;
     /** 转存失败原因：只进调用日志，不打扰用户。 */
     importError?: string;
     requestParams?: unknown;
@@ -98,6 +104,8 @@ export type LogMediaResult = {
     url?: string;
     name?: string;
     error?: string;
+    /** 提交结果待确认期间用户点了取消：查到 jobId 后立即补取消，刷新后继续。 */
+    cancelPending?: boolean;
     meta?: ItemRequestMeta;
     /** 站内存储 key（文件转存成功后填）。 */
     storageKey?: string;

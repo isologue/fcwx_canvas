@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 
 import { requestImageJob, requestImageQuestion, type AiTextMessage } from "@/services/api/image";
 import { requestVideoJob } from "@/services/api/video";
-import { generationJobItemUrl } from "@/services/api/generation-jobs";
+import { generationJobItemUrl, isGenerationUnfinishedError, isSubmissionUncertain } from "@/services/api/generation-jobs";
+import { createSubmitId } from "@/lib/generation-submit";
 import { decodeChannelModel, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
@@ -37,6 +38,8 @@ type PluginHostParams = {
 export function usePluginHost(params: PluginHostParams) {
     const { t } = useTranslation();
     const { effectiveConfig, isAiConfigReady, openConfigDialog, theme, nodesRef, connectionsRef, viewportRef, setNodes, setDialogNodeId, applyAgentOps } = params;
+    // 插件可能自行重试同一份请求：不确定期间复用同一个 submitId，成功/明确拒绝后再换新键。
+    const pluginSubmitIdsRef = useRef(new Map<string, string>());
 
     // Host capabilities available to plugin nodes; methods receive nodeId and are not bound to a specific node.
     const pluginAi = useMemo<CanvasPluginAi>(() => {
@@ -54,8 +57,18 @@ export function usePluginHost(params: PluginHostParams) {
                 const config = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), count: String(options?.count || 1), ...(options?.model ? { model: options.model } : {}), ...(options?.resolution ? { resolution: options.resolution } : {}), ...(options?.size ? { size: options.size } : {}) };
                 ensureReady(config);
                 const references = toReferences(options?.references);
+                const retryKey = JSON.stringify(["image", config.model, config.count, config.resolution, config.size, prompt, options?.references || []]);
+                const submitId = pluginSubmitIdsRef.current.get(retryKey) || createSubmitId();
+                pluginSubmitIdsRef.current.set(retryKey, submitId);
                 // 后端任务已把结果转存到本站存储，直接把站内地址交给插件。
-                const { items } = await requestImageJob(config, prompt, references, undefined, { signal: options?.signal });
+                let items;
+                try {
+                    ({ items } = await requestImageJob(config, prompt, references, undefined, { signal: options?.signal, submitId }));
+                } catch (error) {
+                    if (!isSubmissionUncertain(error) && !isGenerationUnfinishedError(error)) pluginSubmitIdsRef.current.delete(retryKey);
+                    throw error;
+                }
+                pluginSubmitIdsRef.current.delete(retryKey);
                 if (!items.length) throw new Error("图片生成没有返回结果");
                 return { images: items.map((item) => generationJobItemUrl(item)) };
             },
@@ -67,7 +80,17 @@ export function usePluginHost(params: PluginHostParams) {
                     ...(options?.seconds ? { videoSeconds: options.seconds } : {}),
                 };
                 ensureReady(config);
-                const { items } = await requestVideoJob(config, prompt, toReferences(options?.references), [], [], { signal: options?.signal });
+                const retryKey = JSON.stringify(["video", config.model, config.size, config.videoSeconds, prompt, options?.references || []]);
+                const submitId = pluginSubmitIdsRef.current.get(retryKey) || createSubmitId();
+                pluginSubmitIdsRef.current.set(retryKey, submitId);
+                let items;
+                try {
+                    ({ items } = await requestVideoJob(config, prompt, toReferences(options?.references), [], [], { signal: options?.signal, submitId }));
+                } catch (error) {
+                    if (!isSubmissionUncertain(error) && !isGenerationUnfinishedError(error)) pluginSubmitIdsRef.current.delete(retryKey);
+                    throw error;
+                }
+                pluginSubmitIdsRef.current.delete(retryKey);
                 const item = items[0];
                 if (!item) throw new Error("视频生成没有返回结果");
                 return { url: generationJobItemUrl(item), mimeType: item.mimeType || "video/mp4", width: item.width, height: item.height };

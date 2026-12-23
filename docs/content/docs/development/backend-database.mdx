@@ -97,7 +97,7 @@ GORM 在插入时会把 `bool` 的零值 `false` 当作「未设置」而套用 
 
 扣费发生在 Go 代理层（`internal/handler/proxy_handler.go`）：从 `um` 查用户模型单价，转发上游前先扣点，上游返回非 2xx 或请求未能发出时自动退回。普通用户对托管渠道发起写请求必须带有效 `um`，缺失/停用/候选不匹配都会返回 403，不能靠省略 `um` 绕过扣点；multipart 请求会缓存到临时文件解析 `model` 后按同一规则校验（上限 512MB），Gemini 这类把模型放在 URL 路径的协议会从 `/models/<model>` 解析模型。`seconds` 与 `duration` 必须一致，查询参数与请求体冲突时返回 400，时长限制为 1-3600 秒。清晰度从 JSON 的 `resolution`/`vquality`/`size`/`quality`、`parameters` 内同名字段、Gemini 的 `generationConfig.imageConfig.imageSize` 以及 multipart 的同名字段中提取；视频统一成价格档位，图片按前端尺寸预设精确识别 1K/2K/4K 后再生成「清晰度|质量」组合；多个来源不一致时按最高档计费，避免少扣。是否按图片档位计费由服务端解析的目标接口路径决定（`/images/generations`、`/images/edits`），不依赖请求体是否带可选 `quality`；图片没有质量字段时按该清晰度所有质量档位取最高价。Gemini 的 `generationConfig.imageConfig.imageSize` 只在渠道协议确实是 Gemini 时生效；query 里的清晰度参数不参与计价。没有 `um` 只允许管理员切到「渠道」模式调试，且不扣平台点数。
 
-结算退款使用 `credit_transactions.request_id` 定位消费流水：任务终态由服务端 `finish()` 在同一个事务里把状态更新与结算落盘，成功时置 `settled_success=true`，失败/取消/超时只在 `refunded=false AND settled_success=false` 时条件更新并退余额。成功后再报失败不会退款；重复结算、首次退款临时失败后重试、服务重启后补结算都幂等，不依赖进程内状态。
+结算退款使用 `credit_transactions.request_id` 定位消费流水：任务终态由服务端 `finish()` 在同一个事务里把状态更新与结算落盘。成功与用户主动取消（`cancelled`）都置 `settled_success=true`，主动取消不退点（消费保留）；只有 `failed`（含自动超时、上游失败、本地转存失败）才在 `refunded=false AND settled_success=false` 时条件更新并退余额。成功后再报失败不会退款；重复结算、首次退款临时失败后重试、服务重启后补结算都幂等，不依赖进程内状态；取消与成功竞态按最终数据库状态处理（成功先结算则保留结果并扣费，取消先落库则 `cancelled` 不退点并清理未交付中间产物）。
 
 密钥由 `?credential=` 查询参数指定（兼容旧参数 `channel=` 以及 `X-Canvas-Credential` / `X-Canvas-Channel` 头）。Next 的 `/api/ai-proxy` 只负责把请求连同 Cookie 转发到 Go 的 `/api/ai-proxy`，所有鉴权、密钥校验、密钥注入与计费都在 Go 这一层完成；少了密钥参数就无法确定单价，于是既不注入密钥也不计费，直接返回 403。
 
@@ -186,7 +186,9 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
 
 非流式生成（图片 / 视频 / 音频 / PPTX、PSD、SVG）改由服务端持有：浏览器只提交「要发往上游的请求」和计费线索，服务端扣点后落一条排队任务，由进程内 worker 池重放上游请求、轮询异步任务、把结果媒体转存到本站存储、写 `ai_call_logs` 并结算点数。浏览器切页、刷新、关闭都不影响任务，回来按 `id` 查状态即可。文本流式生成不经过这张表，仍走 `/api/ai-proxy` 透传 SSE。
 
-接口：`POST/GET /api/generation/jobs`、`GET /api/generation/jobs/:id`、`POST /api/generation/jobs/:id/cancel`、`POST /api/generation/estimate`；管理端 `GET/PUT /api/admin/generation-jobs/settings`。
+接口：`POST/GET /api/generation/jobs`、`GET /api/generation/jobs/:id`、`GET /api/generation/jobs/by-submit/:submitId`、`POST /api/generation/jobs/:id/cancel`、`POST /api/generation/estimate`；管理端 `GET/PUT /api/admin/generation-jobs/settings`。
+
+生成提交幂等：`POST /api/generation/jobs` 接受 `Idempotency-Key` 请求头（或 `submitId` 查询参数）。键格式为 `<unix 毫秒 base36>-<随机串>`（一次多任务可用 `:index` 后缀），服务端校验签发时间，超过任务保留期（默认 7 天）或签发时间在未来超过 5 分钟的键返回 400/410，即使幂等记录已被清理也不会当新提交；清理时会把已清理记录的最大签发时间写入 `generation_job_idempotency_watermark`，之后管理员调大保留期也不会让旧键复活。请求完成参数规范化后计算 SHA-256 指纹（类型、模型、目标地址、方法、Content-Type、鉴权头、请求体哈希、渠道、用户模型、MJ 速度、最终请求参数）；同键同指纹返回原任务视图、不重复扣点、不重复入队；同键不同指纹返回 409；原任务已清理但幂等记录还在时返回 410。幂等记录与 `generation_jobs` 在同一事务写入：扣点、建任务、幂等占位任一步失败全部回滚，唯一键冲突（`user_id + submit_id`）在事务外回查后按上述规则返回，不会留下孤立扣点或重复任务。
 
 `POST /api/generation/estimate` 用于 Midjourney II / Midjourney 原生文生图费用预估：入参为 `userModelId`、`credentialId`、`modelName`、`prompt`，档位按渠道协议推导（MJ II 用 `--ar` / `--hd` / `--q`；原生协议只按版本 + `--hd`/`--sd`，`--ar`/`--q` 不影响价格），候选校验与用户模型档位价/操作价复用扣点同一套实现（`CreditService.QuoteForGeneration`），只计算不扣点、不建任务；BYOK 命中时返回 `byok=true` 且 `points=0`。调用方必须传入与正式请求完全相同的最终提示词（含系统提示词、画布上游文本/组装提示词），前端估算统一走 `withSystemPrompt` 与 `buildNodeGenerationContext`，再交给该接口；加载中/失败时兜底显示「按实际参数计费」。
 
@@ -201,16 +203,18 @@ BYOK 路由规则（`internal/service/wallet_service.go` 的 `Plan`）：
   - 托管渠道的鉴权由代理层按密钥注入，浏览器带的是占位符
   - `target_url` / `method` / `headers_json` / `body_bytes` 均不下发前端
 - 计费线索：`credential_id`、`user_model_id`、`charge_request_id`、`charge_skipped`、`request_params_json`
-  - 扣点在入队前完成，`charge_request_id` 对应 `credit_transactions.request_id`；成功时标记 `settled_success`，失败/取消/超时按同一 `request_id` 幂等退款，失败后退款不会重复
+  - 扣点在入队前完成，`charge_request_id` 对应 `credit_transactions.request_id`；成功与用户主动取消都标记 `settled_success`（主动停止不退点），只有 `failed`（含自动超时、上游失败）按同一 `request_id` 幂等退款，失败后退款不会重复
+- 取消意图：`cancel_requested`（bool）。用户调用取消接口时先持久化该标记，再中断执行上下文并尝试落 `cancelled`；取消结算事务失败或 queued 被调度器抢跑成 running 时任务保持 `running + cancel_requested=true`，由执行协程/重启恢复继续补 `cancelled` 结算（不退点），不得降级为 `failed` 退款。`cleanup_pending=true` 表示已落终态但产物待清理（主动取消的不退点任务也会清理未交付的中间产物）
 - 上游异步任务：`upstream_task_id`、`upstream_poll_url`、`upstream_poll_path`、`upstream_status`、`poll_count`
   - 已有任务地址时执行阶段只轮询，不再重发创建请求；`poll_count` 用于重启后继续轮询
 - 结果：`result_kind`、`result_json`、`result_storage_keys`
   - `result_storage_keys` 存转存后的产物清单数组，每项含 `storageKey`、`bytes`、`mimeType`、`width`、`height`、`url`；文件任务的每项还带 `role`（`primary` / `zip`）
   - `result_json` 平时只保存与 `result_storage_keys` 对应的产物清单摘要；只有可编辑文件任务保留上游原始响应，供前端沿用既有转存接口做二次处理
 - `error_message`：失败或取消原因
+- `submit_id`：前端本次提交的幂等键（旧任务或未带键的调用为空）；服务端按用户 + submitId 建唯一账本，不把幂等判断放在扣点之后
 - 时间：`created_at`、`started_at`、`finished_at`、`updated_at`
 
-队列参数不新建表，存在 `shared_configs(config_key='generation_jobs')`，管理员在「管理 → 生成任务」调整后即时生效：全站并发 1314、单用户并发 520、单用户未结束任务上限 100、排队等待上限 600 秒、单任务执行上限 10800 秒（3 小时）、上游轮询间隔 3 秒、已结束任务记录保留 7 天。全站与单用户并发的可配上限为 10000，单任务执行上限可配最大 43200 秒（12 小时）。排队超时按失败退点；执行超时/取消会中断任务并退点；上游明确失败退点；成功不退点。
+队列参数不新建表，存在 `shared_configs(config_key='generation_jobs')`，管理员在「管理 → 生成任务」调整后即时生效：全站并发 1314、单用户并发 520、单用户未结束任务上限 100、排队等待上限 600 秒、单任务执行上限 10800 秒（3 小时）、上游轮询间隔 3 秒、已结束任务记录保留 7 天。全站与单用户并发的可配上限为 10000，单任务执行上限可配最大 43200 秒（12 小时）。排队超时、执行超时、上游明确失败按失败退点；用户主动取消不退点；成功不退点。
 
 单任务执行上限对图片 / 视频 / 音频 / 文件四类任务一视同仁，同步请求与异步轮询都受它约束（排队等待是独立的上限，两者不叠加）。上游请求会带上这份超时的 ctx，到点能真正中断已发出的请求，避免同步请求挂住把并发槽占死。
 
@@ -505,10 +509,35 @@ CREATE TABLE IF NOT EXISTS generation_jobs (
   result_json JSONB,
   result_storage_keys JSONB,
   error_message TEXT NOT NULL DEFAULT '',
+  submit_id TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   started_at TIMESTAMPTZ,
   finished_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 幂等账本独立于 generation_jobs：任务记录清理不级联删除，按 expires_at 独立清理。
+-- expires_at 从 submitId 的签发时间起算，与任务记录保留天数相同（默认 7 天）。
+CREATE TABLE IF NOT EXISTS generation_job_idempotency (
+  user_id TEXT NOT NULL,
+  submit_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (user_id, submit_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_generation_job_idempotency_job
+  ON generation_job_idempotency (job_id);
+
+CREATE INDEX IF NOT EXISTS idx_generation_job_idempotency_expires
+  ON generation_job_idempotency (expires_at);
+
+-- 清理水位：记录已清理幂等记录的最大签发时间；调大保留期也不会复活旧键。
+CREATE TABLE IF NOT EXISTS generation_job_idempotency_watermark (
+  id INT PRIMARY KEY,
+  max_cleaned_issued_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_generation_jobs_user

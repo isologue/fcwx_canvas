@@ -69,9 +69,24 @@ export function canPollImageItem(item: ImageGenerationLogItem) {
  * - 用户主动停止（点停止 / 取消单条）：已提交的话取消服务端任务，条目落失败；
  * - 切页面 / 组件卸载导致的中断：任务仍在服务端跑，保留 jobId 标成等待，回来续查。
  */
-export function planInterruptedImageItem(input: { explicitStop: boolean; itemCanceled: boolean; hasJobId: boolean }) {
-    if (input.explicitStop || input.itemCanceled) {
-        return { cancelBackend: input.hasJobId, status: "failed" as const, error: "已取消生成", notice: undefined };
+export function planInterruptedImageItem(input: { explicitStop: boolean; itemCanceled: boolean; hasJobId: boolean; postStarted?: boolean }) {
+    const stopping = input.explicitStop || input.itemCanceled;
+    if (input.hasJobId) {
+        if (stopping) {
+            return { cancelBackend: true, status: "failed" as const, error: "已取消生成", notice: undefined };
+        }
+        return { cancelBackend: false, status: "waiting" as const, error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE };
+    }
+    if (input.postStarted) {
+        // POST 已经发出但还没拿到 jobId：中断不等于未创建，保留 creating + submitId 交给恢复核对；
+        // 主动停止额外记录 cancelPending，查到原任务后立即补取消。
+        if (stopping) {
+            return { cancelBackend: false, status: "creating" as const, error: undefined, notice: "取消待确认：正在按提交标识核对原任务…", cancelPending: true };
+        }
+        return { cancelBackend: false, status: "creating" as const, error: undefined, notice: "提交结果待确认，回来继续核对…", cancelPending: false };
+    }
+    if (stopping) {
+        return { cancelBackend: false, status: "failed" as const, error: "已取消生成", notice: undefined };
     }
     if (input.hasJobId) {
         return { cancelBackend: false, status: "waiting" as const, error: undefined, notice: PAGE_SWITCH_PAUSE_NOTICE };

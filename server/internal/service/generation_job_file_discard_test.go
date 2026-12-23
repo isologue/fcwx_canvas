@@ -196,7 +196,7 @@ func TestFileJobDownloadsEachArtifactOnceOnSuccess(t *testing.T) {
 	}
 }
 
-// ZIP 下载期间取消：退款恰好一次，文件和素材全部清零。
+// ZIP 下载期间取消：主动停止不退点（余额保持、流水标记已结算），文件和素材全部清零。
 func TestFileJobCancelDuringDownloadLeavesNoArtifacts(t *testing.T) {
 	svc, job, fixture, ctx, cancel := wireFileJob(t, "cancel")
 	done := runFileJob(t, svc, job, ctx, cancel)
@@ -215,7 +215,14 @@ func TestFileJobCancelDuringDownloadLeavesNoArtifacts(t *testing.T) {
 		t.Fatal("runJob 未结束")
 	}
 
-	assertRefundedWithoutArtifacts(t, svc.db, job, "cancelled", fixture)
+	status, refunded, settled := jobStatusAndCredit(t, svc.db, job.ID)
+	files, resources := countArtifacts(t, svc.db, job.UserID)
+	balance := readBalance(t, svc.db, job.UserID)
+	refunds := refundRows(t, svc.db, job.UserID)
+	if status != model.JobStatusCancelled || refunded || !settled || refunds != 0 || balance != 800 || files != 0 || resources != 0 {
+		t.Fatalf("主动取消应保留消费且清理产物，实际 status=%s refunded=%v settled=%v refunds=%d balance=%d files=%d resources=%d",
+			status, refunded, settled, refunds, balance, files, resources)
+	}
 }
 
 // ZIP 下载期间执行超时：退款恰好一次，文件和素材全部清零。

@@ -69,6 +69,8 @@ type GenerationJob struct {
 	BYOKGroup string `gorm:"column:byok_group;type:text;not null;default:''" json:"-"`
 	// MidjourneyMode 是原生 MJ 这次任务的速度（relax / fast）；动作任务继承源任务；非原生协议为空。
 	MidjourneyMode string `gorm:"column:midjourney_mode;type:text;not null;default:''" json:"-"`
+	// SubmitID 是前端一次明确提交的幂等键；旧任务或未带幂等键的调用为空。
+	SubmitID string `gorm:"column:submit_id;type:text;not null;default:'';index" json:"-"`
 
 	// 上游异步任务信息：有 task 时执行阶段只轮询，不再重发创建请求。
 	UpstreamTaskID   string `gorm:"column:upstream_task_id;type:text;not null;default:''" json:"-"`
@@ -86,6 +88,9 @@ type GenerationJob struct {
 	// 它与退款在同一个事务里写入：产物删除在事务之外，删失败时任务已是终态，
 	// 主恢复流程不会再扫到它，只能靠这个标记兜底。
 	CleanupPending bool `gorm:"column:cleanup_pending;type:bool;not null;default:false" json:"cleanupPending"`
+	// CancelRequested 持久化用户主动停止意图：取消结算暂时失败时任务保持 running，
+	// 执行协程与重启恢复都据此继续尝试 cancelled 结算（不退款），绝不能降级为 failed 退款。
+	CancelRequested bool `gorm:"column:cancel_requested;type:bool;not null;default:false" json:"cancelRequested"`
 
 	ErrorMessage string `gorm:"column:error_message;type:text;not null;default:''" json:"errorMessage"`
 
@@ -96,3 +101,27 @@ type GenerationJob struct {
 }
 
 func (GenerationJob) TableName() string { return "generation_jobs" }
+
+// GenerationJobIdempotency 是生成任务的幂等账本：同一个用户的一次提交标识只对应一个任务。
+// 它独立于 generation_jobs 保存，任务被清理后仍能识别旧 submitId，避免旧请求被当成新提交。
+type GenerationJobIdempotency struct {
+	UserID      string    `gorm:"column:user_id;primaryKey;type:text"`
+	SubmitID    string    `gorm:"column:submit_id;primaryKey;type:text"`
+	Fingerprint string    `gorm:"column:fingerprint;type:text;not null"`
+	JobID       string    `gorm:"column:job_id;type:text;not null;index"`
+	CreatedAt   time.Time `gorm:"column:created_at;not null"`
+	ExpiresAt   time.Time `gorm:"column:expires_at;not null;index"`
+}
+
+func (GenerationJobIdempotency) TableName() string { return "generation_job_idempotency" }
+
+// GenerationJobIdempotencyWatermark 记录已被清理的幂等记录中最大的签发时间。
+// 管理员调大任务保留期时，已经清理的旧 submitId 也不能被当成新提交；水位只保留一个时间戳，不含请求内容。
+type GenerationJobIdempotencyWatermark struct {
+	ID                 int       `gorm:"column:id;primaryKey"`
+	MaxCleanedIssuedAt time.Time `gorm:"column:max_cleaned_issued_at;not null"`
+}
+
+func (GenerationJobIdempotencyWatermark) TableName() string {
+	return "generation_job_idempotency_watermark"
+}

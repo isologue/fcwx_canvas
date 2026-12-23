@@ -48,7 +48,7 @@ function buildAudioRequest(config: AiConfig, prompt: string) {
 export async function requestAudioJob(
     config: AiConfig,
     prompt: string,
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
 ): Promise<GenerationJobOutcome> {
     const { requestConfig, model, url, body, logParams } = buildAudioRequest(config, prompt);
     return runGenerationJob({
@@ -62,10 +62,12 @@ export async function requestAudioJob(
         credentialId: proxyChannelId(requestConfig),
         userModelId: proxyUserModelId(config),
         // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
-        requestParams: logParams,
+          requestParams: logParams,
+          submitId: options?.submitId,
         signal: options?.signal,
         onProgress: options?.onProgress,
         onSubmitted: options?.onSubmitted,
+        onPostStarted: options?.onPostStarted,
     });
 }
 

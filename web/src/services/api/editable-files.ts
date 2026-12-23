@@ -34,7 +34,7 @@ export async function requestFileJob(
     config: AiConfig,
     model: string,
     input: { kind: EditableFileKind; prompt: string; clientTaskId: string; images: string[] },
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
 ): Promise<{ job: GenerationJobView; result: unknown }> {
     const requestConfig = resolveFileRequestConfig(config, model);
     if (input.kind === "psd" && !input.images.length) throw new Error("PSD 生成至少需要一张参考图");
@@ -49,10 +49,12 @@ export async function requestFileJob(
         credentialId: proxyChannelId(requestConfig),
         userModelId: proxyUserModelId(config),
         // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
-        requestParams: { kind: input.kind, model: requestConfig.model, promptLength: input.prompt.length, imageCount: input.images.length },
+          requestParams: { kind: input.kind, model: requestConfig.model, promptLength: input.prompt.length, imageCount: input.images.length },
+          submitId: options?.submitId,
         signal: options?.signal,
         onProgress: options?.onProgress,
         onSubmitted: options?.onSubmitted,
+        onPostStarted: options?.onPostStarted,
     });
     return { job, result: job.result };
 }
@@ -104,4 +106,3 @@ export async function downloadEditableFile(config: AiConfig, model: string, file
         throw new Error(reason);
     }
 }
-

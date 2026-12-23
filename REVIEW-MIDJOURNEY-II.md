@@ -1,6 +1,7 @@
 # Midjourney II / 原生协议与配套改动 · 代码审查清单
 
 > **当前状态：第八轮复核的 P1（JSON 重复计费字段）已修复并补回归；用户已确认并落地其剩余边界——跨路径计费字段冲突与非法 JSON 均按严格方案拒绝，非计费重复 key 保持宽松；第七轮的 4 个 P1、2 个 P2 已修复。用户新增的「MJ Fast 用户可切换 + 用户模型倍率」已实现（原生 AnyModelX、默认 2.00、全部 Relax 费用乘倍率、渠道密钥不再配置 MJ 速度），并用临时账号完成 1 次真实 V8.2 Fast 生图（2.5 倍、扣 95 点、上游 mode=fast）。另修复画布上传 16MB 视频卡在「服务器处理中」（Next 10MB 代理上限 + Go 15MB 读取上限；已用同一份 16.1MB 视频经 Next 完整上传核对哈希，见 findings 第十八节），以及 iOS HEVC 视频预览黑屏（上传自动转 H.264、保留原文件、旧节点明确提示；16.9MB HEVC 实测 4.22s 完成并可在 Chrome 播放，见第十九节）。此前真实 V8.2 探测（2 生图、2 U1、1 V1）验证 U1–U4/V1–V4/重抽格式；Creative/Subtle、Pan、Zoom 仍未出现，待真实响应核对。** 详情见 findings 第十四、十五、十六、十七、十八、十九节。本文件是相对 v0.21.9 的审查清单。
+> **本轮追加（工作区相对 `c1469a8f`，未 commit / 未 push / 未推镜像）：生成提交体验优化 P0→P2 已实现并自测，审查清单见第十节、自测记录见 findings 第二十节。第十节覆盖本轮新增的 submitId 幂等、不确定态核对、快速创作反馈与画布节点锁；第一至九节是此前 Midjourney / Fast / 视频上传 / 折叠拖拽等工作的审查记录，已随 `c1469a8f` 提交，其中的旧文件数、旧测试数和“工作区未提交”描述仅代表当时快照。**
 > 上一批「后端生成任务改造」的审查记录在 `REVIEW-BACKEND-JOBS.md` / `REVIEW-BACKEND-JOBS-FINDINGS.md`，本文件不重复其内容，也不改动那两份文件。
 >
 > 供外部 AI 审查使用。请按「审查优先级」逐块看，不要只看 diff 行数。
@@ -646,3 +647,233 @@ BYOK 专项回归入口：
 - `docker-compose.local.yml`、`docker-compose.yml`：`GOPROXY` 构建参数
 - `REVIEW-MIDJOURNEY-II.md`（本文件，已更新原生协议与当前清单）
 - `REVIEW-MIDJOURNEY-II-FINDINGS.md`（已补第十三节原生协议自测记录）
+
+---
+
+## 十、本轮追加：生成提交体验优化 P0→P2（工作区未提交）
+
+> **基线**：`c1469a8f`（上一批 Midjourney Fast / 视频上传与转码 / 后台折叠拖拽已提交）。以下仅列本轮相对该基线的改动；第一至九节保留上一批审查记录，旧文件数、旧测试数不再代表当前工作区。
+
+### 10.1 这波改动要解决什么
+
+1. 快创作的生成按钮点击后没有明确反馈；旧的「同参数 1.5 秒内静默忽略」无法区分处理中、成功还是网络卡住，连点/长按 Enter 也没有可靠的同步锁。
+2. 提交发出后遇到断网、超时、5xx、网关错误或 2xx 但没有 `jobId` 时，浏览器无法判断任务是否已在服务端创建；如果直接重试或换候选，可能重复建任务、重复扣点。
+3. 快速创作的候选循环会在「已发 POST 但未确认」时换下一个渠道；刷新/切页后也可能丢失 submitId，无法核对原提交。
+4. 画布同一节点的普通生成、失败重试、MJ 动作在候选解析/参考图准备阶段没有共享的同步节点锁；整页重载后 `generationSubmissionPending` 只能报「无法确认」，不能按提交标识找回原任务。
+
+### 10.2 改动功能清单
+
+**后端（Go）**
+
+| 文件 | 内容 |
+|---|---|
+| `server/internal/model/generation_job.go`（新增长度字段） | `generation_jobs.submit_id`；新增独立 `generation_job_idempotency` 模型（user_id + submit_id 联合主键、fingerprint、job_id、created_at、expires_at） |
+| `server/internal/model/core.go` | `NewModels()` 注册幂等账本 |
+| `server/internal/service/generation_job_idempotency.go`（新） | submitId 格式/时间戳校验、未来时间拒绝、SHA-256 请求指纹、幂等回查、唯一冲突回查、按 submitId 查询、独立清理、`ON CONFLICT DO NOTHING` 占位 |
+| `server/internal/service/generation_job_service.go` | `CreateGenerationJobInput/View` 增加 SubmitID；幂等检查前移到 pending 上限/BYOK/扣点之前；幂等占位 + 扣点 + 建任务同一事务；唯一冲突回滚后回查；清理循环独立清幂等记录；视图返回 submitId |
+| `server/internal/handler/generation_job_handler.go` | `POST /api/generation/jobs` 读取 `Idempotency-Key`（回退 query `submitId`）；新增 `GetBySubmit`；409/410/404 错误映射 |
+| `server/internal/router/router.go` | 注册 `GET /api/generation/jobs/by-submit/:submitId`（在 `/:id` 之前，已加不冲突路由测试） |
+| `server/internal/service/generation_job_idempotency_test.go`（新） | 同键重放只建一次/只扣一次、不同指纹 409、过期 410、任务清理后仍拒绝、失败回滚账本、并发同键、清理、畸形/未来键校验 |
+| `server/internal/router/generation_submit_routes_test.go`（新） | 静态段 `by-submit` 与 `/:id` 不冲突 |
+
+**前端（Next.js / React）**
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/lib/generation-submit.ts`（新） | `createSubmitId`（毫秒 base36 + 随机串）、`childSubmitId`、800ms/3s/15s/30s 反馈时间点、`submissionFeedback` |
+| `web/src/lib/generation-pending-store.ts`（新） | localforage 持久化未确认提交快照（提交前写入 IndexedDB，成功/明确拒绝清除，不确定保留） |
+| `web/src/services/api/generation-jobs.ts` | SubmitID 输入/视图；`Idempotency-Key` 与 query；`GenerationSubmissionError` 分类（rejected/uncertain/conflict/expired/not_found/in_progress）；`getGenerationJobBySubmitId`；提交前持久化 |
+| `web/src/services/api/image.ts` | 请求带 submitId；`requestError` 原样透传 `GenerationSubmissionError`（否则 5xx/断网分类会被包成普通 Error，导致错误地判失败/换候选） |
+| `web/src/services/api/video.ts`、`audio.ts`、`editable-files.ts` | 请求选项支持 submitId 并传给 `runGenerationJob` |
+| `web/src/views/create/index.tsx` | 提交状态机与按钮状态条；同步单飞锁；慢网文案；离线提示；不确定态 30s 只读核对；刷新恢复；记录内重试复用 submitId；视频/音频/文件开始带 submitId 与不确定提示；MJ 动作带 submitId |
+| `web/src/views/canvas/project.tsx` | 普通生成与普通重试接入同一 `mjActionLocksRef` 节点锁；提交中按钮显示「准备中…」；节点级 `generationSubmitId`；`runCanvasMediaJob` 按候选分配 submitId 并在 POST 前持久化；提交不确定时只读核对并接回/明确失败；整页重载按 submitId 恢复 |
+| `web/src/types/image-generation.ts`、`web/src/types/canvas.ts` | `requestMeta.submitId`、`CanvasNodeMetadata.generationSubmitId` |
+| `web/src/components/canvas/canvas-node-prompt-panel.tsx`、`canvas-config-node-panel.tsx` | 运行中且尚无 generationTask 时显示「准备中…」；`aria-busy` |
+| `web/tests/midjourney-action-flow.test.ts` | 新增快速创作单飞、画布节点锁、提交不确定核对、待确认重试复用 submitId 等流程测试；补齐执行新函数所需沙箱依赖 |
+| `web/tests/generation-submit.test.ts`（新） | submitId 格式、反馈阈值、Idempotency-Key/query、错误分类、按 submitId 查询的 404/410/5xx 语义 |
+
+**文档**
+
+- `CHANGELOG.md`、`docs/content/docs/progress/pending-test.mdx`、`docs/content/docs/development/backend-database.mdx`、`AGENTS.md` 已同步。
+- 本轮审查文档：本文件第十节、`REVIEW-MIDJOURNEY-II-FINDINGS.md` 第二十节。
+
+### 10.3 审查优先级
+
+#### P0 — 资损 / 幂等 / 并发
+
+1. **幂等占位与扣点、建任务是否真正同事务**：`Create` 在 `s.db.Transaction` 内先 `insertIdempotencyRecord`，再 `ChargeForGenerationInTx`，再 `tx.Create(&job)`；任一步失败整个事务回滚。回归 `TestCreateIdempotentRollsBackRecordWhenJobInsertFails` 断言无幂等记录、无 job、无消费流水、余额不变，之后同键可重新创建。
+2. **唯一冲突不能当普通 500**：`ON CONFLICT DO NOTHING` 的 `RowsAffected=0` 返回内部 sentinel 让事务回滚，事务外 `resolveIdempotentConflict` 回查。指纹相同返回原任务，不同 409，原 job 缺失/记录过期 410，连续查不到返回「提交正在处理中」409。请重点看 PostgreSQL 并发事务等待/回滚后的边界。
+3. **幂等检查顺序**：检查放在所有规范化完成之后、pending 上限/BYOK/扣点之前。同键重放即使当前余额不足、队列满或 BYOK 绑定变化，也应返回原任务，不能再扣一次；不同键仍走原有校验。指纹覆盖 kind/model/最终 URL/method/Content-Type/鉴权头/body SHA-256/credential/userModel/MJ mode/最终 requestParams（不含由服务端状态推导的 BYOK 路由）。
+4. **过期与清理水位**：submitId 带签发毫秒(base36)，超过保留天数（默认 7 天，取任务设置）直接 410；即使幂等记录已清理也拒绝。未来时间超过 5 分钟按 400 拒绝。`expires_at` 从签发时间起算，与任务保留天数相同；任务清理不级联删幂等账本，账本独立清理。清理时把本批最大签发时间写入单行 `generation_job_idempotency_watermark`，因此管理员之后调大保留期也不会复活已清理的旧键（回归 `TestCleanupWatermarkPreventsResurrectingOldKeysWhenRetentionGrows`）。
+5. **不确定态禁止换候选/自动重发**：`runSlot` catch 先判断 `isSubmissionUncertain`，记 `lastSlotUncertainRef` 并保留 `submitId`；候选循环看到该标记立即停；只读 `getGenerationJobBySubmitId`，30 秒查不到才允许用户手动重试，手动重试复用原 submitId。任何计时只改文案。请特别核对 `requestError` 是否保留了 `GenerationSubmissionError` 的分类（本轮已修）。
+
+#### P1 — 功能正确性与恢复
+
+1. **快速创作提交锁**：`submit()`/`generate()` 在第一个 `await` 前设置 `submitLockRef`；拿到 jobId（`markAccepted`）或明确未创建才释放，不能用 React state 作为唯一锁。输入法组合期间不触发，长按/连按 Enter 因同步锁只提交一次。
+2. **旧任务不被新点击覆盖**：拿到 jobId 后释放锁，允许「再生成一组」；每个条目的轮询仍用各自 controller/jobId。`requestMeta.submitId` 随条目保存；刷新后按它找回原任务。
+3. **画布节点锁**：`handleGenerateNode`、`handleRetryNode`（非动作重试）、`handleMjAction` 共用 `mjActionLocksRef`；锁在第一个 await 前占，finally 释放；不同节点互不影响。`runCanvasMediaJob` 在每次候选/动作前分配 submitId，并写入节点 `generationSubmitId`；整页重载的恢复 effect 会按 `by-submit` 找回 job 或明确错误。
+4. **画布提交不确定**：`runCanvasMediaJob` 的 catch 对不确定错误保留 loading+pending，按同一 submitId 轮询 30 秒；查到后复用 `bindSubmittedJob` 绑定 owner/任务并接管；过期/查不到才落错误。请重点看与 handoff/取消确认/删除节点旧逻辑的交互。
+5. **媒体路径**：视频/音频/文件请求带 submitId；未拿到 jobId 的不确定错误提示「提交结果待确认，请重试」，保留 `meta.submitId` 供手动重试；自动只读核对目前以图片/画布任务为主，媒体路径未做同等自动轮询。
+
+#### P2 — 可访问性、文案与可维护性
+
+- 提交按钮 `aria-busy`/`aria-label`；状态条 `role=status`/`aria-live=polite`；spinner `motion-safe:animate-spin`；按钮/状态条 `data-submission-phase` 供排查。未接第三方埋点系统。
+- 状态文案按确认阈值：800ms 网络较慢、3s 请勿重复点击、15s 提交结果核对中、30s 提交结果待确认。
+- 离线只提示并禁用新提交，不作为成功/失败判据；恢复在线不自动重发已发出的请求。
+
+### 10.4 已知取舍与限制
+
+- **媒体自动核对**：快速创作图片与画布图片/视频/MJ 有自动只读核对；视频/音频/文件目前带 submitId、单飞与手动重试复用，但没有像图片那样自动轮询 `by-submit`。
+- **请求快照与重试**：`createGenerationJob` 会在 POST 前持久化请求快照到 IndexedDB；刷新恢复用 submitId 只读查询。待确认后的手动重试仍按当前配置重建请求，若用户改过模型/提示词/参考图，服务端会按指纹返回 409，需要重新发起。
+- **submitId 时钟**：未来时间超过 5 分钟拒绝；依赖客户端时钟大致正确。
+- **清理水位**：`generation_job_idempotency_watermark` 只存已清理幂等记录的最大签发时间，不含请求内容；它会让已清理旧键在之后调大保留期时仍返回 410，这是有意的保守行为。
+- **画布节点锁生命周期**：沿用现有 `runCanvasMediaJob`/handler 生命周期（通常到本次等待结束）；拿到 jobId 后不额外释放节点锁，与画布已有 loading 语义一致。快速创作的「再生成一组」是独立行为。
+- **第三方埋点**：只有可观测 DOM 状态属性，没有新增 analytics 后端。
+
+### 10.5 验证状态
+
+- `cd web && tsc --noEmit`：通过；`bun test` **177 pass / 0 fail / 22 files**。
+- `cd server && go build ./... && go vet ./... && go test ./... -count=1`：全通过（含新增幂等 service 测试与 router 路由测试）。
+- `docker compose -f docker-compose.local.yml up -d --build`：成功，`fcwx-server` healthy、`fcwx-app-1` running；`generation_job_idempotency` 表、索引及 `generation_jobs.submit_id` 列已在本地库确认。
+- 真实 HTTP（临时账号，已清理）：过期 submitId + `Idempotency-Key` 提交返回 410；`GET /by-submit/<旧键>` 返回 410；未知 submitId 返回 404。
+- Playwright（本地 Chrome，路由拦截，不写真实生成）：
+  1. 慢网连点两次：只发出 **1 次 POST**；约 1.2s 显示「网络较慢，仍在提交…」，约 3.3s 显示「请勿重复点击，正在确认…」，拿到 fake job 后按钮变为「再生成一组」。
+  2. POST 返回 502：按钮转核对，调用 `/by-submit/` 1 次，成功接回 fake job 后变为「再生成一组」。
+  3. 离线：按钮显示「离线」并禁用；恢复在线后变回「生成」。
+- 本轮为自测，**尚未进行新一轮外部 AI 复核**；`REVIEW-MIDJOURNEY-II-FINDINGS.md` 第二十节记录详细自测与边界。
+
+### 10.6 给审查者的建议提问
+
+1. `insertIdempotencyRecord` + 唯一冲突回查在 PostgreSQL 下是否能覆盖「第一个事务尚未提交」「第一个事务回滚」「提交后记录刚被清理」三种窗口？
+2. 幂等检查前移到 pending/BYOK 之前，是否会影响正常新提交的授权/限额语义？是否存在重放返回旧任务但旧任务已不应被看到的场景（用户/记录已清理）？
+3. 请求指纹是否覆盖了所有会改变实际请求或计费的字段？有没有漏掉某个影响上游执行的 header/参数导致同键不同请求被误当同一请求？
+4. 快速创作不确定态 30 秒循环、画布不确定态 30 秒循环是否存在重复 `refreshImageItem`/重复 schedulePoll、或与用户停止/取消/删除节点的竞争？
+5. 媒体路径的手动重试复用 submitId 是否足够？是否需要在提交前记录最终请求快照并用它重放，避免当前配置变化导致 409？
+
+### 10.7 外部复核记录（P1-1～P2-7 已修复）
+
+外部复核结论：**需要修改，暂不建议合并；无 P0，3 项 P1、4 项 P2**。已完成修复并补测试，详细记录见 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 第二十一节：
+
+- **P1-1 multipart 指纹**：multipart 按 part 字段/文件名/part Content-Type/内容 SHA 规范化排序后做指纹，Content-Type 指纹去掉 boundary，headers 指纹去掉 Content-Type；图片 409 先按 submitId 查原任务再决定（不换候选），媒体候选循环遇 conflict/expired 直接停，不再换新键重复建任务。
+- **P1-2 画布音频**：音频生成与重试都改走 `runCanvasMediaJob`，`CanvasGenerationTaskMetadata.kind` 增加 audio；持久化 submitId/generationTask，支持按 submitId 恢复、owner 取消与结果写回。
+- **P1-3 404 立即失败**：新增共享 `pollGenerationBySubmitId`（404/409/网络异常持续核对到 30 秒），快速创作与画布恢复 effect 都改用它；只有 410 才判过期。
+- **P2-4**：快速创作初始化扫描 pending 快照；媒体 pending 且有 submitId 的刷新后不再直接判失败，按 submitId 查回后接回媒体轮询；无对应日志的孤儿快照仍无法挂回 UI。
+- **P2-5**：`runSlot` 使用每次 generate/retry 的局部 `slotState`；图片 `activeImageRunsRef` 计数，旧任务结束不再把新任务的 `running`/`abortRef` 清掉。
+- **P2-6**：Header 与 query 的 submitId 不一致返回 400。
+- **P2-7**：插件图片/视频生成加入 pending submitId map，同内容在不确定期间复用，成功/明确拒绝后清除。
+
+修复后验证：后端 `go build`/`go vet`/`go test ./...` 全通过；前端 `tsc --noEmit` 通过、`bun test` **180 pass / 0 fail / 22 files**；Docker 重建成功。最新改动尚未再次做真实浏览器 502/慢网验收，也尚未经新一轮外部复核。
+
+### 10.8 第二轮外部复核记录（1 个 P1、1 个 P2，已修复）
+
+- **P1 文件生成不确定提交后重试丢失原任务**：`ItemRequestMeta` 增加并持久化 `clientTaskId`；文件首次生成与同一失败条目重试沿用同一个 `clientTaskId`，请求体指纹不再因 `nanoid()` 变化。文件提交不确定时不再直接落 `failed`，改用同一 submitId 核对 30 秒：查到写回 jobId 并接回媒体恢复；410 才过期；窗口结束保持 `pending`，刷新后继续核对。文件同键 409 先按原键查询接管原任务，不换新键。
+- **P2 multipart 指纹忽略同名字段/文件顺序**：`generationBodyFingerprint` 移除排序、保留 part 原始顺序，只忽略 boundary；同序不同 boundary 仍一致，同名 `image[]`/普通字段换序现在指纹不同（409）。新增 `TestGenerationBodyFingerprintPreservesMultipartOrder`。
+- 修复后验证：后端 `go test ./...` 全通过；前端 `tsc --noEmit` 通过、`bun test` 180 pass；Docker 重建成功。详见 findings 第二十二节。
+
+### 10.9 第三轮外部复核记录（1 个 P2，已修复）
+
+- **P2 视频/音频不确定提交仍落失败**：`generateVideo` / `generateAudio` 复用文件任务的核对逻辑——不确定时按同一 submitId 核对 30 秒，查到接管、410 过期、超时保持 `pending + submitId`；同键 409 先按原键查询接管原任务。媒体恢复超时也保持 pending，不再落 failed。
+- **pending 快照 found 静默忽略**：没有对应日志/媒体条目的 pending 快照查到后台任务时，明确提示 jobId + submitId，并保留快照；不再静默跳过。
+- 修复后验证：前端 `tsc --noEmit` 通过、`bun test` 180 pass；Docker 重建成功；后端本轮未改。详见 findings 第二十三节。视频/音频无专门 harness，仍未有真实断网 POST 的浏览器验收。
+
+### 10.10 第四轮外部复核记录（1 个 P1，已修复）
+
+- **P1 取消待确认竞态**：`pollGenerationBySubmitId` 收到取消信号后不立即停止，在取消待确认窗口（默认 120 秒）内继续按 submitId 查找；查到 jobId 后由调用方立即 `cancelRecoveredMediaJob` 补取消，并按服务端终态更新（succeeded 保留 jobId 由媒体恢复显示结果、cancelled/failed 落失败、running/异常保留 cancelPending）。核对超时保持 `pending + cancelPending + submitId`，媒体恢复/全局停止/单条取消都会继续核对；媒体 pending 卡片显示「取消待确认…」。视频/文件/音频核对调用均已传 controller.signal。
+- 修复后验证：前端 `tsc` 通过、`bun test` **181 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十四节。
+
+### 10.11 第五轮外部复核记录（1 个 P2，已修复）
+
+- **P2 刷新恢复取消待确认只用 30 秒窗口**：媒体恢复 effect 对 `cancelPending` 条目改用取消待确认窗口（`signal: AbortSignal.abort()` + `cancelTimeoutMs: 120_000`），不再在 30 秒后再次停住；普通恢复保持 30 秒。
+- 测试：取消 helper 用例改为正常窗口 5ms、轮询间隔 20ms、取消窗口 1000ms，预先 aborted；仅取消窗口生效时第二次查询才会发生，断言返回 found 且调用两次。
+- 修复后验证：前端 `tsc` 通过、`bun test` **181 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十五节。
+
+### 10.12 第六轮外部复核记录（1 个 P1，已修复）
+
+- **P1 取消 running/异常后不自动重试**：`cancelRecoveredMediaJob` 改为 5 次带退避自动重试（1/2/4/8 秒等待），期间保持 `pending + cancelPending`，只有服务端明确 `cancelled/failed` 才落终态；`succeeded` 保留 jobId 进入媒体恢复。`cancelMediaItem` 对任何已有 jobId 的取消统一走该流程，不再立即落 failed。用 `mediaCancelInFlightRef` 去重，并给刷新恢复 cancelPending 的媒体按 jobId 限一次自动重试。
+- 修复后验证：前端 `tsc` 通过、`bun test` 181 pass；Docker 重建成功；后端本轮未改。详见 findings 第二十六节。
+
+### 10.13 第七轮外部复核记录（7 个 P1、3 个 P2，已修复）
+
+- **P1-1 全局停止**：视频/文件/音频 `stop()` 全部改走 `cancelRecoveredMediaJob`，取消确认前不落失败；外层 aborted+jobId 也走统一取消。
+- **P1-2 画布 queued/running 恢复**：按 recovered.status 分流，未完成任务只绑定并 `scheduleCanvasTaskPoll`，不再误判失败。
+- **P1-3 画布 30 秒超时**：保留 `generationSubmissionPending + generationSubmitId` 和 loading，不再清恢复标记；只有 410 过期才失败。
+- **P1-4 图片提交前停止**：`stop()` 为所有 creating 无 jobId 图片写条目级取消标记；提交核对拿到迟到 jobId 时立即补取消，不接回普通结果。
+- **P1-5 媒体查询超时**：已拿 jobId 后 `isGenerationUnfinishedError` 保持 pending + jobId，不写失败。
+- **P1-6 2xx 损坏响应**：带 submitId 按 uncertain 核对，不删 pending、不当确定失败；新增测试。
+- **P1-7 画布音频候选**：创建/重试均先 `resolveGenerationModels` 解析用户模型候选。
+- **P2-8 插件查询失败**：对 `isGenerationUnfinishedError` 保留原 submitId。
+- **P2-9 explicitStopRef 污染**：媒体恢复错误文案改用条目级 `itemCanceledRef`。
+- 验证：前端 `tsc` 通过、`bun test` **182 pass**；后端 `go test ./...` 全通过；Docker 重建健康。详见 findings 第二十七节；新增分支的专门 harness/真实浏览器验收仍待补。
+
+### 10.14 第八轮外部复核记录（2 个 P1、1 个 P2，已修复）
+
+- **P1 画布提交后停止并刷新**：恢复查到 job 时保留 `generationCancellationPending`，立即 `bindCanvasTask(..., true)` 并 `settleCanceledCanvasTask` 补发取消；超时不再清取消标记，只有 410 才清（曾取消回 idle）。
+- **P1 媒体取消返回 succeeded 卡 pending**：清除 `resumedMediaRef` 对应键并主动触发对应 `resume*Task`，成功结果正常落地。
+- **P2 重复取消请求**：删除视频/文件/音频 finally 中直接 `cancelGenerationJob`，统一只走 `cancelRecoveredMediaJob`。
+- 验证：前端 `tsc` 通过、`bun test` **182 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十八节。
+
+### 10.15 第九轮外部复核记录（2 个 P1、1 个 P2，已修复）
+
+- **P1 画布提交不确定+当页停止**：核对不再跟随原 signal 终止；取消模式持续按 submitId 查找（页面未卸载且操作未变），查到任务立即补取消；期间保留 `generationSubmissionPending + generationCancellationPending`，只有 410 才清。
+- **P1 图片提交不确定超时永久失败**：超时保持 `creating + notice` 与 submitId，不写普通 failed；刷新恢复超时同样保持可恢复状态，恢复正则兼容旧失败文案。
+- **P2 画布取消 running/异常后最终 cancelled 显示普通失败**：取消未确认期间保留 cancellationPending，未完成任务轮询不清除；最终 cancelled 走 idle 取消分支，成功仍落结果。
+- 验证：前端 `tsc` 通过、`bun test` **182 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十九节。
+
+### 10.16 第十轮外部复核记录（1 个 P1、1 个 P2，已修复）
+
+- **P1 未确认提交时主按钮可开新任务**：新增 `hasUnresolvedSubmission`（图片 creating+submitId 无 jobId，兼顾视频/文件/音频 pending+submitId 无 jobId），主按钮禁用+显示「核对中」，`submit()`/`generate()` 入口守卫阻止创建新 submitId。
+- **P2 同页不自动核对**：图片恢复 effect 增加最多 3 轮有限退避核对（每轮 30 秒，轮间 15s/30s），查到即接回；仍超时保持 `creating + submitId` 可恢复状态；卸载清理定时器。
+- 新增测试通过，前端 `bun test` **183 pass**；`tsc` 通过；Docker 重建健康；后端本轮未改。详见 findings 第三十节。
+
+### 10.17 第十一轮外部复核记录（3 个 P1，已修复）
+
+- **P1 图片提交中断遗留任务**：POST 已开始但无 jobId 时，停止/切页不再落普通失败，保留 `creating + submitId`；主动停止/取消带 `cancelPending`；`onPostStarted` 精确标记 POST 已发出；恢复查到任务后取消待确认走补取消，切页走正常接回。
+- **P1 多产物部分转存失败仍成功**：普通多产物任一 storeRemote 失败即清理已保存部分并整体失败退款；ZIP/四宫格可选语义不变；新增端到端后端测试。
+- **P1 结算失败后误删产物**：timeout/cancel/success 统一按 `settleArtifactsByFinalStatus` 复核终态，只有 failed/cancelled 才删；补失败结算失败保留产物；新增持续失败与补偿成功两组测试。
+- 验证：`go vet ./...`、`go test ./... -count=1` 全通过；前端 `tsc` 通过、`bun test` **183 pass**；Docker 重建健康。详见 findings 第三十一节。
+
+### 10.18 第十二轮外部复核记录（1 个 P1、1 个 P2，已修复）
+
+- **P1 图片提交中停止后提交锁不释放**：`stop()` 对 in-flight creating 图片立即释放 `submitLockRef`、提交状态改 rejected「取消待确认…」，写 `cancelPending` 并通过 `imageRecoveryTick` 显式触发核对 effect；新增延迟 POST + 停止的真实流程测试。
+- **P2 图片取消失败不重试**：`cancelSubmittedImageJob` 增加 1/2/4/8 秒退避重试（最多 5 次），异常/running 保持 `waiting + cancelPending`，仅服务端明确 cancelled/failed 才落终态，succeeded 正常展示；中断分支不再 await 取消 Promise 阻塞动作；新增取消重试测试。
+- 验证：前端 `tsc` 通过、`bun test` **185 pass**；Docker 重建健康；后端本轮未改。详见 findings 第三十二节。
+
+### 10.19 第十三轮外部复核记录（2 个 P1、1 个 P2，已修复）
+
+- **P1 主动停止仍退款**：`finish()` 改为 `cancelled` 不退点并标记 `settled_success=true`，仅 `failed` 退款；`Cancel()` 消息改「点数不予退回」；更新取消相关旧测试并新增排队取消不退款测试。`go test ./...` 全通过。
+- **P1 画布取消失败不重试**：`settleCanceledCanvasTask` 增加 1/2/4/8 秒退避重试；期间保留 `generationCancellationPending` 并继续轮询，仅明确终态才结束；新增异常后重试至 cancelled 的流程测试。
+- **P2 取消/退款/产物语义**：明确策略——主动取消不退点；成功竞态成功优先保留结果；取消先胜则清理未完成结算的中间产物；所有规则已写入 AGENTS/findings。
+- 验证：后端 `go vet`/全量测试通过；前端 `tsc` 通过、`bun test` **186 pass**；Docker 重建健康。详见 findings 第三十三节。
+
+### 10.20 第十四轮外部复核记录（2 个 P1、1 个 P2，已修复）
+
+- **P1 排队抢跑/取消竞态退款**：新增 `generation_jobs.cancel_requested` 持久化意图；`Cancel` 先记意图再中断，queued 未命中后识别 running 并补 cancelled 结算；取消结算失败保持 running+意图，不降级 failed。
+- **P1 取消结算失败执行协程兜底退款**：`runJob` 执行前、execErr、成功结算前均检查取消意图，只补 cancelled（不退点）；`recoverInterrupted` 优先补做取消结算；新增取消失败后恢复补 cancelled 测试。
+- **P2 画布刷新不重试取消**：已有 `generationTask` 且 `generationCancellationPending=true` 时，整页恢复直接调用 `settleCanceledCanvasTask`。
+- 旧文案「任务已取消，点数已退回」已移除；后端 `go test ./...`、前端 `bun test` **186 pass**、Docker 重建健康。详见 findings 第三十四节。
+
+### 10.21 第十五轮外部复核记录（2 个 P2、1 个测试稳定性问题，已修复）
+
+- **P2 panic 收尾**：`recover()` 改走 `settlePanickedJob`，`cancel_requested=true` 时落 cancelled 不退点，否则 failed 退款；新增 panicked+cancelled、panicked+failed 两个回归。
+- **P2 旧文案**：后台生成任务说明、`backend-database.mdx`、`pending-test.mdx` 历史条目、`Cancel` 注释与 AGENTS 统一为「主动取消不退点，failed/超时才退款」。
+- **测试稳定**：`dispatchOnce` 增加测试专用 `startJob` 执行器替换点，dispatch 三个用例注入 no-op，连续 `-count=50` 稳定通过。
+- 验证：后端 `go vet`/全量测试通过；前端 `tsc` + `bun test` **186 pass**；Docker 重建健康。详见 findings 第三十五节。
+
+### 10.22 第十六轮外部复核记录（2 个 P1、1 个 P2，已修复）
+
+- **P1 画布提前标记 requestStarted**：删除调用 request 前的赋值，仅在 runGenerationJob 真正 POST 前的 `onPostStarted` 回调置 true；video/audio/file 请求补齐回调透传。
+- **P1 未确认提交仅检查当前记录/模式**：新增全局 `hasUnresolvedSubmissions` 扫描全部日志与所有媒体类型，主按钮/`submit`/`generate` 全局拦截；图片恢复 effect 扫描全部日志；新增全局门禁单测。
+- **P2 局部修改旧失败标志污染**：蒙版局部修改开始及每个候选前重置 submitted/nonRetryable/uncertain/error 标记。
+- 验证：前端 `tsc` 通过、`bun test` **187 pass**；Docker 重建健康；后端本轮未改。详见 findings 第三十六节。
+
+### 10.23 第十七轮外部复核记录（1 个 P1、1 个 P2，已修复）
+
+- **P1 onPostStarted 早于真正 POST**：回调移入 `createGenerationJob`，在 `savePendingGeneration` 完成后复查 `signal.aborted`，仅即将 fetch 前触发；`runGenerationJob` 拆分控制选项与纯请求字段；新增「保存快照期间停止：回调 0 次、POST 0 次」测试。
+- **P2 局部修改仍用全局候选状态**：彻底移除四个 `lastSlot*Ref` 及全部写入；`runSlot` 只读写传入局部 `slotState`；蒙版局部修改改用独立 `maskSlotState`。
+- 验证：前端 `tsc` 通过、`bun test` **188 pass**；Docker 重建成功，server healthy；后端本轮未改。详见 findings 第三十七节。
+
+### 10.24 第十八轮外部复核记录（1 个 P1、1 个 P2，已修复）
+
+- **P1 蒙版局部修改无 submitId**：`confirmMaskEdit` 生成 `maskSubmitId` 写入 `requestMeta.submitId`，首候选传入 `runSlot`，换候选生成新键；不确定时按条目原 submitId 只读找回并继续刷新，不重新提交；新增真实蒙版流程 harness 回归测试。
+- **P2 取消后遗留 pending 快照**：`createGenerationJob` 保存快照后复查 signal，若已停止先 `removePendingGeneration(submitId)` 再抛取消；测试断言清理原 submitId。
+- 验证：前端 `tsc` + `bun test` **189 pass**；Docker 重建成功；后端本轮未改。详见 findings 第三十八节。

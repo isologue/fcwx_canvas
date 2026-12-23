@@ -30,6 +30,10 @@ func dispatchSettings(settings GenerationJobSettings) *GenerationJobSettingsServ
 	return &GenerationJobSettingsService{cache: &settings}
 }
 
+// noopStartJob 代替真实 runJob：本组测试只验证调度认领（queued -> running），
+// 不能让执行协程因上游请求快速失败/结算把 running 状态改走。
+func noopStartJob(context.Context, context.CancelFunc, string, string, GenerationJobSettings) {}
+
 func dispatchDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := openMemoryDB(t)
@@ -98,6 +102,7 @@ func TestDispatchSkipsSaturatedUserAtSQLLevel(t *testing.T) {
 		perUser:  map[string]int{userBusy: 1},
 		cancels:  make(map[string]context.CancelFunc),
 		running:  1,
+		startJob: noopStartJob,
 	}
 	svc.dispatchOnce()
 
@@ -129,6 +134,7 @@ func TestDispatchClaimsInCreatedOrder(t *testing.T) {
 	svc := &GenerationJobService{
 		db: db, settings: settingsSvc,
 		perUser: map[string]int{}, cancels: make(map[string]context.CancelFunc),
+		startJob: noopStartJob,
 	}
 	svc.dispatchOnce()
 	defer svc.Stop()
@@ -156,7 +162,8 @@ func TestDispatchDoesNothingWhenFull(t *testing.T) {
 	svc := &GenerationJobService{
 		db: db, settings: settingsSvc,
 		perUser: map[string]int{}, cancels: make(map[string]context.CancelFunc),
-		running: 1,
+		running:  1,
+		startJob: noopStartJob,
 	}
 	svc.dispatchOnce()
 	defer svc.Stop()

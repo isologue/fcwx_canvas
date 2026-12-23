@@ -6,8 +6,9 @@ import ts from "typescript";
 
 import { buildImageGenerationLog, canPollImageItem, compactImageLogTraces, effectiveImageCount, finalizeImageLog, generatedImageFromJobItem, imageJobExtraItems, PAGE_SWITCH_PAUSE_NOTICE, planInterruptedImageItem } from "../src/lib/image-generation-log";
 import { withSystemPrompt } from "../src/lib/generation-prompt";
+import { childSubmitId, createSubmitId } from "../src/lib/generation-submit";
 import { midjourneyActionRetry, midjourneyResultMetaParts } from "../src/lib/midjourney-actions";
-import { generationJobItems, generationJobMidjourney, isGenerationUnfinishedError, isJobFinished, type GenerationJobItem, type GenerationJobView } from "../src/services/api/generation-jobs";
+import { GenerationSubmissionError, generationJobItems, generationJobMidjourney, isGenerationUnfinishedError, isJobFinished, isSubmissionUncertain, type GenerationJobItem, type GenerationJobView } from "../src/services/api/generation-jobs";
 import { resolveCanvasImagePlan } from "../src/lib/canvas/canvas-generation-plan";
 import { resetInterruptedGeneration } from "../src/lib/canvas/canvas-generation-helpers";
 import { imageMetadata, videoMetadata } from "../src/lib/canvas/canvas-node-factory";
@@ -64,6 +65,8 @@ function createHarness() {
         // 从取消请求去重/统一取消入口开始截取，连同 runSlot / refreshImageItem / retryImageItem / executeMjAction / runMjAction 一起跑真实实现。
         sliceBetween(page, "    // 取消请求去重：同一个 job 同时只允许一个取消请求；结果统一按服务端终态落地。", "    const generate = async (overrideText?: string) => {"),
         sliceBetween(page, "    const generate = async (overrideText?: string) => {", "    const submit = () => {"),
+        sliceBetween(page, "    const stop = () => {", "\n    /*\n     * Agent 入口"),
+        sliceBetween(page, "    const confirmMaskEdit = async (payload: CanvasImageMaskEditPayload) => {", "    /** 视频模式：提交后端任务 → 等待结果；扣点、轮询、转存与结算都由服务端完成。 */"),
     ].join("\n");
 
     let seq = 0;
@@ -80,7 +83,7 @@ function createHarness() {
     let cancelResult: GenerationJobView | null = null;
     let cancelError: Error | null = null;
     const actionCalls: Array<{ taskId: string; customId: string; model: string }> = [];
-    const imageCalls: Array<{ model: string; text: string; mjSpeed?: string }> = [];
+    const imageCalls: Array<{ model: string; text: string; mjSpeed?: string; submitId?: string }> = [];
     const messages: string[] = [];
     const cancelCalls: string[] = [];
     const logsRef = { current: [] as Array<{ id: string; prompt: string; items: ImageGenerationLogItem[] } & Record<string, unknown>> };
@@ -90,6 +93,10 @@ function createHarness() {
     const unmountingRef = { current: false };
     const mjActionBusyRef = { current: new Set<string>() };
     const abortRef = { current: null as AbortController | null };
+    const submitLockRef = { current: false };
+    const requestedSubmitIdRef = { current: null as string | null };
+    const lastSlotUncertainRef = { current: false };
+    const activeImageRunsRef = { current: 0 };
     const lastSlotSubmittedRef = { current: false };
     const lastSlotErrorRef = { current: "" };
     const lastSlotNonRetryableRef = { current: false };
@@ -110,8 +117,8 @@ function createHarness() {
     };
     const cancelItems = (keys: string[]) => keys.forEach((key) => itemAbortsRef.current.get(key)?.abort());
 
-    const requestImageJob = async (config: { model?: string; mjSpeed?: string }, text: string, _refs: unknown, _mask: unknown, options?: { onSubmitted?: (job: GenerationJobView) => void }) => {
-        imageCalls.push({ model: String(config.model), text, mjSpeed: config.mjSpeed });
+    const requestImageJob = async (config: { model?: string; mjSpeed?: string }, text: string, _refs: unknown, _mask: unknown, options?: { onSubmitted?: (job: GenerationJobView) => void; submitId?: string }) => {
+        imageCalls.push({ model: String(config.model), text, mjSpeed: config.mjSpeed, submitId: options?.submitId });
         const job = makeJob(`img-${++jobSeq}`, { midjourneyMode: jobMode });
         options?.onSubmitted?.(job);
         return { job, items: job.storageKeys ?? [] };
@@ -169,16 +176,29 @@ function createHarness() {
         count: 4,
         model: "um:mj",
         activeLogId: null as string | null,
+        maskItem: null as unknown,
+        setMaskItem: () => undefined,
+        openConfigDialog: () => undefined,
         logsRef,
         itemAbortsRef,
         itemCanceledRef,
         explicitStopRef,
         unmountingRef,
+        videosRef: { current: [] as unknown[] },
+        filesRef: { current: [] as unknown[] },
+        audiosRef: { current: [] as unknown[] },
         abortRef,
+        submitLockRef,
+        requestedSubmitIdRef,
+        lastSlotUncertainRef,
+        activeImageRunsRef,
         mjActionBusyRef,
         lastSlotSubmittedRef,
         lastSlotErrorRef,
         lastSlotNonRetryableRef,
+        // 生成切片中的未确认提交门禁：默认无未确认条目，具体门禁行为由真实页面状态测试/类型检查覆盖。
+        hasUnresolvedSubmission: false,
+        IMAGE_CANCEL_RETRY_DELAYS_MS: [1_000, 2_000, 4_000, 8_000],
         patchLog,
         patchItem,
         persistLog: () => undefined,
@@ -202,10 +222,27 @@ function createHarness() {
         },
         setActiveLogId: () => undefined,
         setRunning: () => undefined,
+        imageRecoveryTick: 0,
+        setImageRecoveryTick: (updater: number | ((value: number) => number)) => {
+            const current = Number(env.imageRecoveryTick || 0);
+            env.imageRecoveryTick = typeof updater === "function" ? updater(current) : updater;
+        },
+        patchVideoById: () => undefined,
+        patchFileById: () => undefined,
+        patchAudioById: () => undefined,
+        cancelRecoveredMediaJob: async () => undefined,
+        setSubmissionState: (next: unknown) => {
+            env.submissionState = next;
+        },
         message: { warning: (text: string) => messages.push(text), error: (text: string) => messages.push(text) },
         nanoid: () => `n${++seq}`,
         requestImageJob,
         requestMidjourneyActionJob,
+        createSubmitId,
+        childSubmitId,
+        isSubmissionUncertain,
+        GenerationSubmissionError,
+        getGenerationJobBySubmitId: async () => null,
         waitGenerationJob: async () => {
             if (!refreshJob) throw new Error("refreshJob not set");
             return refreshJob;
@@ -229,8 +266,10 @@ function createHarness() {
         retryImageItem: (logId: string, itemId: string) => Promise<void>;
         refreshImageItem: (logId: string, itemId: string) => Promise<void>;
         cancelImageItem: (logId: string, itemId: string) => void;
+        confirmMaskEdit: (payload: { prompt: string; maskDataUrl: string }) => Promise<void>;
         generate: (text?: string) => Promise<void>;
-    }>(code, env, "{ runMjAction, retryImageItem, refreshImageItem, cancelImageItem, generate }");
+        stop: () => void;
+    }>(code, env, "{ runMjAction, retryImageItem, refreshImageItem, cancelImageItem, confirmMaskEdit, generate, stop }");
 
     const setLog = (items: ImageGenerationLogItem[], prompt = "a cat --hd") => {
         logsRef.current = [{ id: "log", prompt, items }];
@@ -1205,6 +1244,7 @@ type CanvasNode = {
         generationTask?: { id: string; kind?: string; phase?: string; createdAt?: number };
         generationOperationId?: string;
         generationSubmissionPending?: boolean;
+        generationSubmitId?: string;
         generationCancellationPending?: boolean;
         errorDetails?: string;
     };
@@ -1273,6 +1313,7 @@ function canvasHarness() {
         isAiConfigReady: () => true,
         openConfigDialog: () => undefined,
         mjActionLocksRef: locksRef,
+        createSubmitId,
         nodesRef,
         AbortSignal,
         resolveGenerationModels: async () => ["cand::mj"],
@@ -1298,6 +1339,8 @@ function canvasHarness() {
             actionCalls.push({ taskId, customId, model: String(config.model) });
             return handler(options);
         },
+        getGenerationJobBySubmitId: async () => null,
+        isSubmissionUncertain,
         awaitedCanvasJobIdsRef: awaited,
         runningCanvasJobIdsRef: running,
         generationRequestsRef: requests,
@@ -1439,4 +1482,228 @@ test("刷新恢复时从任务视图补齐 midjourneyMode", async () => {
     h.setRefreshJob(makeJob("job-refresh", { midjourneyMode: "fast" }));
     await h.api.refreshImageItem("log", "waiting");
     expect(h.logsRef.current[0].items[0].requestMeta).toMatchObject({ midjourneyMode: "fast" });
+});
+
+test("快速创作同步单飞：第一次提交未返回前，第二次点击/Enter 不创建第二个任务", async () => {
+    const h = createHarness();
+    h.setLog([]);
+    h.setCandidateFormat("midjourney_ii");
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const original = h.env.requestImageJob as (...args: unknown[]) => unknown;
+    h.env.requestImageJob = async (...args: unknown[]) => {
+        calls += 1;
+        await gate.promise;
+        return original(...args);
+    };
+    const first = h.api.generate("a cat --hd");
+    const second = h.api.generate("a cat --hd");
+    await waitFor(() => calls === 1);
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    expect(h.imageCalls).toHaveLength(1);
+    expect(h.logsRef.current[0].items).toHaveLength(1);
+    expect(h.env.submissionState).toMatchObject({ phase: "accepted" });
+});
+
+test("画布同一节点同步节点锁：普通生成进行中再次点击不会提交第二个任务", async () => {
+    const h = canvasHarness();
+    h.nodesRef.current = [{ id: "node", type: CanvasNodeType.Image, metadata: { status: "idle" } }];
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    h.setHandler(async (options) => {
+        calls += 1;
+        await gate.promise;
+        const job = makeJob("locked-job");
+        options?.onSubmitted?.(job);
+        return { job, items: job.storageKeys || [] };
+    });
+    const first = h.api.handleGenerateNode("node", "image", "a cat");
+    const second = h.api.handleGenerateNode("node", "image", "a cat");
+    await waitFor(() => calls === 1);
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    expect(h.imageCalls).toHaveLength(1);
+    expect(h.warnings.some((text) => text.includes("任务在进行中"))).toBe(true);
+    expect(h.locks.current.size).toBe(0);
+});
+
+test("提交结果不确定：不换候选，用同一 submitId 核对并接回原任务", async () => {
+    const h = createHarness();
+    h.setLog([]);
+    h.setCandidateFormat("midjourney_ii");
+    let submitId = "";
+    h.env.requestImageJob = async (...args: unknown[]) => {
+        const options = args[4] as { submitId?: string } | undefined;
+        submitId = options?.submitId || "";
+        throw new GenerationSubmissionError("uncertain", "network lost");
+    };
+    const recovered = makeJob("recovered");
+    h.env.getGenerationJobBySubmitId = async (key: string) => (key.startsWith(submitId) ? recovered : null);
+    h.setRefreshJob(recovered);
+    await h.api.generate("a cat --hd");
+    await waitFor(() => h.logsRef.current[0]?.items[0]?.jobId === "recovered");
+    expect(submitId).not.toBe("");
+    expect(h.logsRef.current[0].items[0].requestMeta?.submitId).toBe(submitId);
+    expect(h.env.submissionState).toMatchObject({ phase: "accepted" });
+    expect(h.messages.some((text) => text.includes("失败"))).toBe(false);
+});
+
+test("提交结果待确认后的手动重试复用原 submitId，不生成新键", async () => {
+    const h = createHarness();
+    h.setCandidateFormat("midjourney_ii");
+    h.setLog([{ id: "item", status: "failed", error: "提交结果待确认，请重试（不会重复扣点）", requestMeta: { userModelId: "mj", submitId: "old-submit-key" } }]);
+    h.env.requestImageJob = async (...args: unknown[]) => {
+        const options = args[4] as { submitId?: string; onSubmitted?: (job: GenerationJobView) => void } | undefined;
+        h.imageCalls.push({ model: "cand1::mj", text: "a cat --hd", submitId: options?.submitId });
+        const job = makeJob("retry-job");
+        options?.onSubmitted?.(job);
+        return { job, items: job.storageKeys || [] };
+    };
+    await h.api.retryImageItem("log", "item");
+    expect(h.imageCalls[0].submitId).toBe("old-submit-key");
+});
+
+test("蒙版局部修改 POST 后断网：保留原 submitId 并只读找回，不重复提交", async () => {
+    const h = createHarness();
+    h.setLog([]);
+    h.env.activeLogId = "log";
+    h.env.maskItem = {
+        id: "mask-source",
+        status: "success",
+        image: { id: "source-image", dataUrl: "data:image/png;base64,AAA", storageKey: "source-key" },
+    };
+    h.setCandidateFormat("midjourney_ii");
+    let calls = 0;
+    let submitId = "";
+    h.env.requestImageJob = async (...args: unknown[]) => {
+        calls++;
+        const options = args[4] as { submitId?: string } | undefined;
+        submitId = options?.submitId || "";
+        throw new GenerationSubmissionError("uncertain", "HTTP 502");
+    };
+    const recovered = makeJob("mask-recovered");
+    h.env.getGenerationJobBySubmitId = async (key: string) => (submitId && key === submitId ? recovered : null);
+    h.setRefreshJob(recovered);
+
+    await h.api.confirmMaskEdit({ prompt: "把背景换成蓝色", maskDataUrl: "data:image/png;base64,BBB" });
+    await waitFor(() => h.logsRef.current[0]?.items[0]?.jobId === "mask-recovered");
+
+    expect(submitId).not.toBe("");
+    expect(calls).toBe(1);
+    expect(h.logsRef.current[0].items[0].requestMeta?.submitId).toBe(submitId);
+    expect(h.logsRef.current[0].items[0].jobId).toBe("mask-recovered");
+});
+
+test("同 submitId 409：先按原键核对并接回原任务，不换候选也不新建", async () => {
+    const h = createHarness();
+    h.setCandidateFormat("midjourney_ii");
+    h.setLog([{ id: "item", status: "failed", error: "提交结果待确认，请重试（不会重复扣点）", requestMeta: { userModelId: "mj", submitId: "old-submit-key" } }]);
+    h.env.requestImageJob = async (...args: unknown[]) => {
+        const options = args[4] as { submitId?: string } | undefined;
+        h.imageCalls.push({ model: "cand1::mj", text: "a cat --hd", submitId: options?.submitId });
+        throw new GenerationSubmissionError("conflict", "提交标识已被用于其他请求");
+    };
+    h.env.getGenerationJobBySubmitId = async (key: string) => (key === "old-submit-key" ? makeJob("old-job") : null);
+    h.setRefreshJob(makeJob("old-job"));
+    await h.api.retryImageItem("log", "item");
+    await waitFor(() => h.logsRef.current[0]?.items[0]?.jobId === "old-job");
+    expect(h.imageCalls).toHaveLength(1);
+    expect(h.imageCalls[0].submitId).toBe("old-submit-key");
+});
+
+test("存在未确认提交时主生成入口不创建新 submitId，避免旧任务晚到后双扣", async () => {
+    const h = createHarness();
+    h.setLog([]);
+    h.env.hasUnresolvedSubmission = true;
+    await h.api.generate("a cat --hd");
+    expect(h.imageCalls).toHaveLength(0);
+    expect(h.messages.some((text) => text.includes("仍待确认"))).toBe(true);
+    expect((h.env.requestedSubmitIdRef as { current: string | null }).current).toBeNull();
+});
+
+test("图片 POST 延迟期间点击停止：立即释放提交锁、进入取消待确认并显式触发核对", async () => {
+    const h = createHarness();
+    h.setLog([]);
+    h.setCandidateFormat("midjourney_ii");
+    let submitId = "";
+    let requestStarted = false;
+    h.env.requestImageJob = async (...args: unknown[]) => {
+        const options = args[4] as { submitId?: string; signal?: AbortSignal; onPostStarted?: () => void } | undefined;
+        submitId = options?.submitId || "";
+        options?.onPostStarted?.();
+        requestStarted = true;
+        await new Promise<never>((_resolve, reject) => {
+            options?.signal?.addEventListener("abort", () => reject(new Error("生成已取消")), { once: true });
+        });
+    };
+    const running = h.api.generate("a cat --hd");
+    await waitFor(() => requestStarted);
+    h.api.stop();
+    await running;
+    const item = h.logsRef.current[0]?.items[0];
+    expect(item.status).toBe("creating");
+    expect(item.jobId).toBeUndefined();
+    expect(item.cancelPending).toBe(true);
+    expect(item.requestMeta?.submitId).toBe(submitId);
+    expect((h.env.submitLockRef as { current: boolean }).current).toBe(false);
+    expect((h.env.submissionState as { phase?: string }).phase).toBe("rejected");
+    expect(String((h.env.submissionState as { error?: string }).error)).toContain("取消待确认");
+    expect(Number(h.env.imageRecoveryTick || 0)).toBeGreaterThan(0);
+});
+
+test("图片取消请求异常后自动退避重试：服务端确认 cancelled 才落终态", async () => {
+    const h = createHarness();
+    h.setLog([h.source()]);
+    h.setPendingAction(true);
+    h.env.IMAGE_CANCEL_RETRY_DELAYS_MS = [10, 10];
+    let calls = 0;
+    h.env.cancelGenerationJob = async (jobId: string) => {
+        calls += 1;
+        if (calls === 1) throw new Error("offline");
+        return { ...makeJob(`canceled-${jobId}`, { storageKeys: [] }), status: "cancelled", result: null };
+    };
+    const running = h.api.runMjAction("log", h.source(), h.button);
+    await waitFor(() => h.logsRef.current[0].items.length === 2 && Boolean(h.logsRef.current[0].items[1].jobId));
+    const itemId = h.logsRef.current[0].items[1].id;
+    h.api.cancelImageItem("log", itemId);
+    await running;
+    expect(calls).toBe(1);
+    expect(h.logsRef.current[0].items[1].cancelPending).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(calls).toBe(2);
+    expect(h.logsRef.current[0].items[1].status).toBe("failed");
+    expect(h.logsRef.current[0].items[1].error).toBe("已取消生成");
+    expect(h.logsRef.current[0].items[1].cancelPending).toBe(false);
+});
+
+test("画布取消请求异常后自动退避重试：服务端确认 cancelled 才回 idle", async () => {
+    const h = canvasHarness();
+    h.nodesRef.current = [{ id: "node", metadata: { status: "success", mj: { taskId: "A", buttons: [] }, content: "old.png" } }];
+    const jobA = makeJob("job-a");
+    h.setHandler(
+        (options) =>
+            new Promise((_resolve, reject) => {
+                options?.onSubmitted?.(jobA);
+                options?.signal?.addEventListener("abort", () => reject(new Error("已取消生成")), { once: true });
+            }),
+    );
+    let calls = 0;
+    h.env.cancelGenerationJob = async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("offline");
+        return { ...jobA, status: "cancelled", result: null };
+    };
+    const runningA = h.api.handleMjAction(h.nodesRef.current[0], h.button);
+    await waitFor(() => h.nodesRef.current[0]?.metadata.generationTask?.id === "job-a");
+    h.api.stopGenerationByRunningId("node");
+    await runningA;
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(calls).toBe(2);
+    const md = h.nodesRef.current[0].metadata;
+    expect(md.status).toBe("idle");
+    expect(md.generationTask).toBeUndefined();
+    expect(md.generationCancellationPending).toBe(false);
 });

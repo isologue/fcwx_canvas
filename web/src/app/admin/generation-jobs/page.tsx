@@ -178,7 +178,7 @@ export default function AdminGenerationJobsPage() {
                             </section>
                             <section className="mt-4 rounded-xl border border-line bg-surface p-5">
                                 <h2 className="text-sm font-semibold text-fg">排队、执行与轮询</h2>
-                                <p className="mb-4 mt-1 text-xs text-fg-muted">排队超时与执行超时都会让任务失败并退回已扣点数，主动取消同样退点；只有成功完成才不退点。</p>
+                                <p className="mb-4 mt-1 text-xs text-fg-muted">排队超时、执行超时或上游失败会让任务失败并退回已扣点数；用户主动取消不退点（消费保留）；成功完成也不退点。</p>
                                 <SettingsFields fields={TIMEOUT_FIELDS} />
                             </section>
                             <section className="mt-4 rounded-xl border border-line bg-surface p-5">

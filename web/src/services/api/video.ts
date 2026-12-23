@@ -82,7 +82,7 @@ export async function requestVideoJob(
     references: ReferenceImage[] = [],
     videoReferences: ReferenceVideo[] = [],
     audioReferences: ReferenceAudio[] = [],
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; deferChargeSettlement?: boolean },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; deferChargeSettlement?: boolean; submitId?: string },
 ): Promise<GenerationJobOutcome> {
     const selectedModel = (config.model || config.videoModel).trim();
     assertModelAvailable(config, selectedModel);
@@ -108,10 +108,12 @@ export async function requestVideoJob(
         credentialId: proxyChannelId(requestConfig),
         userModelId: proxyUserModelId(config),
         // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
-        requestParams: request.logParams,
+          requestParams: request.logParams,
+          submitId: options?.submitId,
         signal: options?.signal,
         onProgress: options?.onProgress,
         onSubmitted: options?.onSubmitted,
+        onPostStarted: options?.onPostStarted,
     });
 }
 
@@ -593,4 +595,3 @@ async function buildGeminiVideoRequest(config: AiConfig, model: string, prompt: 
     const body = { instances: [instance], parameters: { aspectRatio: videoAspectRatio(config.size), durationSeconds: Number(normalizeVideoSeconds(config.videoSeconds)), resolution: normalizeVideoResolution(config.vquality), generateAudio: boolConfig(config.videoGenerateAudio, true), addWatermark: boolConfig(config.videoWatermark, false) } };
     return { url: geminiVideoRawUrl(config, model, "predictLongRunning"), body, logParams: prepareAiLogValue(body) };
 }
-

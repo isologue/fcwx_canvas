@@ -16,7 +16,7 @@ import (
 
 func TestTimeoutSettlementOnlyForDeadline(t *testing.T) {
 	// 自动执行超时不会经过取消接口，必须由执行协程补一次失败结算退点；
-	// 用户取消已由 Cancel 先落终态并退点，不能再结算（否则会重复动点数）。
+	// 用户取消已由 Cancel 先落终态并保留消费（不退款），不能再走失败结算退款。
 	if !needsTimeoutSettlement(context.DeadlineExceeded) {
 		t.Fatal("DeadlineExceeded 必须补结算，否则任务永久停在 running、点数不退")
 	}

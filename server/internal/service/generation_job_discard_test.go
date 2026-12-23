@@ -92,8 +92,8 @@ func TestDiscardItemsIgnoresEmptyKeys(t *testing.T) {
 	}
 }
 
-// 取消在保存完成后发生：终态 cancelled、退款恰好一次、产物清理干净。
-func TestCancelAfterSaveRemovesArtifactsAndRefundsOnce(t *testing.T) {
+// 取消在保存完成后发生：主动停止不退点，消费标记已结算，未交付的部分产物清理干净。
+func TestCancelAfterSaveRemovesArtifactsAndKeepsCharge(t *testing.T) {
 	db := newSettlementDB(t)
 	migrateArtifactTables(t, db)
 	svc, job := seedChargedJob(t, db, model.JobStatusRunning, false)
@@ -101,8 +101,8 @@ func TestCancelAfterSaveRemovesArtifactsAndRefundsOnce(t *testing.T) {
 
 	item := seedSavedItem(t, db, job.UserID, "image:race-cancel")
 
-	// 取消胜出：落 cancelled 终态并退点。
-	if err := svc.finish(job, model.JobStatusCancelled, "已取消，点数已退回", nil, model.JobStatusRunning); err != nil {
+	// 取消胜出：落 cancelled 终态并保留消费（不退款）。
+	if err := svc.finish(job, model.JobStatusCancelled, "已取消，点数不予退回", nil, model.JobStatusRunning); err != nil {
 		t.Fatalf("取消结算失败: %v", err)
 	}
 	// runJob 在取消分支调用的就是这个清理动作。
@@ -112,11 +112,11 @@ func TestCancelAfterSaveRemovesArtifactsAndRefundsOnce(t *testing.T) {
 	if finalStatus != model.JobStatusCancelled {
 		t.Fatalf("终态应为 cancelled，实际 %s", finalStatus)
 	}
-	if !refunded || settledSuccess {
-		t.Fatalf("应已退款且未按成功结算，实际 refunded=%v settledSuccess=%v", refunded, settledSuccess)
+	if refunded || !settledSuccess {
+		t.Fatalf("主动取消应保留消费并标记已结算，实际 refunded=%v settledSuccess=%v", refunded, settledSuccess)
 	}
-	if balance := readBalance(t, db, job.UserID); balance != 900 {
-		t.Fatalf("退点后余额应为 900，实际 %d", balance)
+	if balance := readBalance(t, db, job.UserID); balance != 800 {
+		t.Fatalf("主动取消不退款，余额应保持 800，实际 %d", balance)
 	}
 	var refunds int64
 	if err := db.Model(&model.CreditTransaction{}).
@@ -124,8 +124,8 @@ func TestCancelAfterSaveRemovesArtifactsAndRefundsOnce(t *testing.T) {
 		Count(&refunds).Error; err != nil {
 		t.Fatalf("统计退款失败: %v", err)
 	}
-	if refunds != 1 {
-		t.Fatalf("退款应恰好 1 条，实际 %d", refunds)
+	if refunds != 0 {
+		t.Fatalf("主动取消不应产生退款流水，实际 %d", refunds)
 	}
 	assertNoArtifacts(t, db, job.UserID)
 }
@@ -176,8 +176,8 @@ func TestCancelWinsBeforeSuccessSettlementRemovesArtifacts(t *testing.T) {
 
 	item := seedSavedItem(t, db, job.UserID, "image:race-priority")
 
-	// 取消先落库。
-	if err := svc.finish(job, model.JobStatusCancelled, "已取消，点数已退回", nil, model.JobStatusRunning); err != nil {
+	// 取消先落库：保留消费、不退款。
+	if err := svc.finish(job, model.JobStatusCancelled, "已取消，点数不予退回", nil, model.JobStatusRunning); err != nil {
 		t.Fatalf("取消结算失败: %v", err)
 	}
 	// 随后执行协程按成功结算：条件更新落败，不该改状态、也不该再退点。
@@ -186,9 +186,15 @@ func TestCancelWinsBeforeSuccessSettlementRemovesArtifacts(t *testing.T) {
 		t.Fatalf("成功结算应静默落败而不是报错: %v", err)
 	}
 
-	finalStatus, _, _ := jobStatusAndCredit(t, db, job.ID)
+	finalStatus, refunded, settledSuccess := jobStatusAndCredit(t, db, job.ID)
 	if finalStatus != model.JobStatusCancelled {
 		t.Fatalf("取消应胜出，终态应为 cancelled，实际 %s", finalStatus)
+	}
+	if refunded || !settledSuccess {
+		t.Fatalf("主动取消应保留消费并标记已结算，实际 refunded=%v settledSuccess=%v", refunded, settledSuccess)
+	}
+	if balance := readBalance(t, db, job.UserID); balance != 800 {
+		t.Fatalf("主动取消不退款，余额应保持 800，实际 %d", balance)
 	}
 	// 成功结算落败后，runJob 会用最终状态复核并清理产物。
 	svc.discardItems(job, res.Items)
@@ -200,7 +206,7 @@ func TestCancelWinsBeforeSuccessSettlementRemovesArtifacts(t *testing.T) {
 		Count(&refunds).Error; err != nil {
 		t.Fatalf("统计退款失败: %v", err)
 	}
-	if refunds != 1 {
-		t.Fatalf("退款应恰好 1 条（取消退的），实际 %d", refunds)
+	if refunds != 0 {
+		t.Fatalf("主动取消不应产生退款流水，实际 %d", refunds)
 	}
 }

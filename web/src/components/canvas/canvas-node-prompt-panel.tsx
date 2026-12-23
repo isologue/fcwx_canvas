@@ -233,14 +233,15 @@ export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, onP
                     danger={isRunning}
                     disabled={!isRunning && !prompt.trim() && !canGenerateWithConnectedInput}
                     onClick={() => (isRunning ? onStop(node.id) : submit())}
+                    aria-busy={isRunning}
                     aria-label={t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
                 >
                     <span className="flex items-center gap-1.5">
                         {isRunning ? (
                             <>
                                 <LoaderCircle className="size-4 animate-spin" />
-                                <Square className="size-3.5 fill-current" />
-                                <span className="text-xs font-medium">{t("canvas.promptPanel.stop")}</span>
+                                {node.metadata?.generationTask ? <Square className="size-3.5 fill-current" /> : null}
+                                <span className="text-xs font-medium">{node.metadata?.generationTask ? t("canvas.promptPanel.stop") : "准备中…"}</span>
                             </>
                         ) : (
                             <ArrowUp className="size-4" />

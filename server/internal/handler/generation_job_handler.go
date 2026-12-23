@@ -55,6 +55,11 @@ func (h *GenerationJobHandler) Create(c *gin.Context) {
 		response.Abort(c, 413, 413, "请求体过大，无法提交生成任务")
 		return
 	}
+	submitID, consistent := resolveSubmitID(c.GetHeader("Idempotency-Key"), c.Query("submitId"))
+	if !consistent {
+		response.Abort(c, 400, 400, "Idempotency-Key 与 submitId 不一致")
+		return
+	}
 	job, err := h.service.Create(service.CreateGenerationJobInput{
 		UserID:         session.ID,
 		UserRole:       session.Role,
@@ -69,7 +74,23 @@ func (h *GenerationJobHandler) Create(c *gin.Context) {
 		UserModelID:    c.Query("um"),
 		RequestParams:  strings.TrimSpace(c.Query("requestParams")),
 		MidjourneyMode: strings.TrimSpace(c.Query("speed")),
+		SubmitID:       submitID,
 	})
+	if err != nil {
+		abortJobError(c, err)
+		return
+	}
+	response.OK(c, job)
+}
+
+// GetBySubmit 按客户端提交标识只读核对任务是否已创建，用于网络不确定时恢复。
+func (h *GenerationJobHandler) GetBySubmit(c *gin.Context) {
+	session, ok := middleware.CurrentSession(c)
+	if !ok {
+		response.Abort(c, 401, 401, "请先登录")
+		return
+	}
+	job, err := h.service.GetBySubmitID(session.ID, c.Param("submitId"))
 	if err != nil {
 		abortJobError(c, err)
 		return
@@ -218,9 +239,34 @@ func abortJobError(c *gin.Context, err error) {
 		response.Abort(c, 429, 429, err.Error())
 	case errors.Is(err, service.ErrJobNotFound):
 		response.Abort(c, 404, 404, err.Error())
+	case errors.Is(err, service.ErrIdempotencyNotFound):
+		response.Abort(c, 404, 404, err.Error())
+	case errors.Is(err, service.ErrIdempotencyConflict), errors.Is(err, service.ErrIdempotencyInProgress):
+		response.Abort(c, 409, 409, err.Error())
+	case errors.Is(err, service.ErrIdempotencyExpired):
+		response.Abort(c, 410, 410, err.Error())
 	case errors.Is(err, service.ErrJobNotOwner):
 		response.Abort(c, 403, 403, err.Error())
 	default:
 		response.Fail(c, 500, err.Error())
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// resolveSubmitID 同时接受请求头与查询参数；两者都出现时必须一致，避免客户端以为用了 B、服务端却静默按 A 幂等。
+func resolveSubmitID(header, query string) (submitID string, consistent bool) {
+	header = strings.TrimSpace(header)
+	query = strings.TrimSpace(query)
+	if header != "" && query != "" && header != query {
+		return "", false
+	}
+	return firstNonEmpty(header, query), true
 }

@@ -1,4 +1,6 @@
 import axios from "axios";
+import { removePendingGeneration, savePendingGeneration } from "@/lib/generation-pending-store";
+import { useUserStore } from "@/stores/use-user-store";
 
 /**
  * 后端生成任务客户端。
@@ -40,6 +42,8 @@ export type GenerationJobView = {
 	byok: boolean;
 	/** 仅 Midjourney 原生任务返回：relax / fast；动作任务继承源任务。 */
 	midjourneyMode?: "relax" | "fast";
+	/** 本次提交的幂等键；旧任务没有。 */
+	submitId?: string;
 	createdAt: string;
     finishedAt: string | null;
 };
@@ -87,7 +91,40 @@ export type CreateGenerationJobInput = {
 	requestParams?: unknown;
 	/** 仅 Midjourney 原生任务：Relax / Fast；不传按 relax，其它协议传 fast 会被拒绝。 */
 	speed?: "relax" | "fast";
+	/** 一次明确点击的幂等键：同键同请求返回原任务，不重复扣点。 */
+	submitId?: string;
 };
+
+type CreateGenerationJobOptions = {
+    signal?: AbortSignal;
+    /** 仅在保存完待提交快照、复查 signal 后、真正 fetch POST 前触发。 */
+    onPostStarted?: () => void;
+    /** 测试注入慢速快照保存；生产使用真实 IndexedDB 持久化。 */
+    savePending?: typeof savePendingGeneration;
+    removePending?: typeof removePendingGeneration;
+};
+
+export type GenerationSubmissionErrorKind = "rejected" | "uncertain" | "conflict" | "expired" | "not_found" | "in_progress";
+
+/**
+ * 提交阶段的错误分类：只有 rejected 能确定未创建、可直接重试/换候选；
+ * uncertain / in_progress 表示服务端可能已建任务，必须保留 submitId 去核对，不能自动重发。
+ */
+export class GenerationSubmissionError extends Error {
+    readonly kind: GenerationSubmissionErrorKind;
+    readonly status?: number;
+
+    constructor(kind: GenerationSubmissionErrorKind, message: string, status?: number) {
+        super(message);
+        this.name = "GenerationSubmissionError";
+        this.kind = kind;
+        this.status = status;
+    }
+}
+
+export function isSubmissionUncertain(error: unknown) {
+    return error instanceof GenerationSubmissionError && (error.kind === "uncertain" || error.kind === "in_progress");
+}
 
 const JOB_POLL_INTERVAL_MS = 1_500;
 /**
@@ -152,7 +189,8 @@ function encodeBody(body: unknown): { payload?: BodyInit; contentType: string } 
     return { payload: JSON.stringify(body), contentType: "application/json" };
 }
 
-export async function createGenerationJob(input: CreateGenerationJobInput): Promise<GenerationJobView> {
+export async function createGenerationJob(input: CreateGenerationJobInput, options?: CreateGenerationJobOptions): Promise<GenerationJobView> {
+    if (options?.signal?.aborted) throw new Error("生成已取消");
     const { payload, contentType } = encodeBody(input.body);
     const query = new URLSearchParams({
         kind: input.kind,
@@ -162,8 +200,20 @@ export async function createGenerationJob(input: CreateGenerationJobInput): Prom
 		...(input.credentialId ? { credential: input.credentialId } : {}),
 		...(input.userModelId ? { um: input.userModelId } : {}),
 		...(input.speed ? { speed: input.speed } : {}),
+        ...(input.submitId ? { submitId: input.submitId } : {}),
         ...(input.requestParams ? { requestParams: JSON.stringify(input.requestParams).slice(0, JOB_REQUEST_PARAMS_LIMIT) } : {}),
     });
+    if (input.submitId) {
+        // 必须在第一次网络请求前持久化：刷新/断网恢复后仍用同一个 submitId 与同一份请求。
+        await (options?.savePending || savePendingGeneration)(input, useUserStore.getState().user?.id);
+    }
+    // 快照保存是异步的：保存期间用户可能已点停止，必须在真正 fetch POST 前复查并放弃创建；
+    // 此时快照已写入 IndexedDB，必须同步清掉对应 submitId，避免留下永远不提交的孤儿记录。
+    if (options?.signal?.aborted) {
+        if (input.submitId) await (options?.removePending || removePendingGeneration)(input.submitId);
+        throw new Error("生成已取消");
+    }
+    options?.onPostStarted?.();
     let response;
     try {
         response = await fetch(`/go-api/generation/jobs?${query.toString()}`, {
@@ -171,15 +221,107 @@ export async function createGenerationJob(input: CreateGenerationJobInput): Prom
             headers: {
                 ...(contentType ? { "content-type": contentType } : {}),
                 ...(input.headers || {}),
+                ...(input.submitId ? { "Idempotency-Key": input.submitId } : {}),
             },
             body: payload,
         });
     } catch (error) {
-        throw new Error(error instanceof Error ? `提交生成任务失败：${error.message}` : "提交生成任务失败");
+        throw new GenerationSubmissionError("uncertain", error instanceof Error ? `提交生成任务失败：${error.message}` : "提交生成任务失败");
     }
     const result = (await response.json().catch(() => null)) as Envelope<GenerationJobView> | null;
-    if (!response.ok || result?.code !== 0 || !result.data) throw new Error(result?.msg || `提交生成任务失败（HTTP ${response.status}）`);
-    return result.data;
+      if (response.ok && result?.code === 0 && result.data) {
+          if (input.submitId) void removePendingGeneration(input.submitId);
+          return result.data;
+      }
+      if (response.ok) {
+          // 2xx 但响应体损坏 / 缺任务视图：服务端可能已经建任务扣点，带 submitId 时必须待确认，不能换候选或删快照。
+          if (input.submitId) {
+              throw new GenerationSubmissionError("uncertain", result?.msg || "提交响应异常，正在核对结果", response.status);
+          }
+          throw new GenerationSubmissionError("rejected", result?.msg || `提交生成任务失败（HTTP ${response.status}）`, response.status);
+      }
+    const message = result?.msg || `提交生成任务失败（HTTP ${response.status}）`;
+    const status = response.status;
+    if (status === 409) {
+        if (/其他请求|冲突/.test(message)) {
+            if (input.submitId) void removePendingGeneration(input.submitId);
+            throw new GenerationSubmissionError("conflict", message, status);
+        }
+        throw new GenerationSubmissionError("in_progress", message, status);
+    }
+    if (status === 410) {
+        if (input.submitId) void removePendingGeneration(input.submitId);
+        throw new GenerationSubmissionError("expired", message, status);
+    }
+    if (status === 404) {
+        if (input.submitId) void removePendingGeneration(input.submitId);
+        throw new GenerationSubmissionError("not_found", message, status);
+    }
+    if (status >= 500 || status === 408) {
+        // 网关/服务端错误可能发生在服务端已建任务之后，不能当成确定失败重试。
+        throw new GenerationSubmissionError("uncertain", message, status);
+    }
+    if (input.submitId) void removePendingGeneration(input.submitId);
+    throw new GenerationSubmissionError("rejected", message, status);
+}
+
+/**
+ * 用 submitId 只读核对：返回原任务 / null（未找到）/ 抛错（过期、网络不确定）。
+ * 注意 404 只代表"此刻查不到"；重试仍必须复用同一个 submitId，避免并发时重复创建。
+ */
+export async function getGenerationJobBySubmitId(submitId: string): Promise<GenerationJobView | null> {
+    let response: Response;
+    try {
+        response = await fetch(`/go-api/generation/jobs/by-submit/${encodeURIComponent(submitId)}`, { cache: "no-store" });
+    } catch (error) {
+        throw new GenerationSubmissionError("uncertain", error instanceof Error ? `核对提交结果失败：${error.message}` : "核对提交结果失败");
+    }
+    const result = (await response.json().catch(() => null)) as Envelope<GenerationJobView> | null;
+    if (response.ok && result?.code === 0 && result.data) return result.data;
+    const message = result?.msg || `核对提交结果失败（HTTP ${response.status}）`;
+    if (response.status === 404) return null;
+    if (response.status === 410) throw new GenerationSubmissionError("expired", message, response.status);
+    if (response.status === 409) throw new GenerationSubmissionError("in_progress", message, response.status);
+    throw new GenerationSubmissionError("uncertain", message, response.status);
+}
+
+export type GenerationSubmitCheckResult =
+    | { status: "found"; job: GenerationJobView }
+    | { status: "expired" }
+    | { status: "timeout"; canceled?: boolean }
+    | { status: "aborted" };
+
+/**
+ * 按 submitId 只读核对，404/409/网络异常都视为“此刻还不能确认”，持续轮询直到查到、明确过期或超时。
+ * 绝不在这里发 POST；调用方只能用它恢复任务，不能把它当成重新提交的依据。
+ */
+export async function pollGenerationBySubmitId(
+    submitId: string,
+    options: { timeoutMs?: number; intervalMs?: number; signal?: AbortSignal; cancelTimeoutMs?: number } = {},
+): Promise<GenerationSubmitCheckResult> {
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    const intervalMs = options.intervalMs ?? 1_500;
+    let deadline = Date.now() + timeoutMs;
+    let cancelDeadline = 0;
+    for (;;) {
+        const canceled = Boolean(options.signal?.aborted);
+        if (canceled) {
+            // 用户已明确取消：不能因核对超时直接结束，否则任务稍后创建就没人取消。
+            // 在取消待确认窗口内继续用 submitId 查，查到 jobId 后由调用方立即取消。
+            if (cancelDeadline === 0) cancelDeadline = Date.now() + (options.cancelTimeoutMs ?? 120_000);
+            deadline = Math.max(deadline, cancelDeadline);
+        }
+        try {
+            const job = await getGenerationJobBySubmitId(submitId);
+            if (job) return { status: "found", job };
+        } catch (error) {
+            if (error instanceof GenerationSubmissionError && error.kind === "expired") return { status: "expired" };
+            // 404、409「正在处理」、查询网络异常都不是确定未创建；继续核对到窗口结束。
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { status: "timeout", canceled };
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(intervalMs, remaining)));
+    }
 }
 
 export async function readGenerationJob(id: string): Promise<GenerationJobView> {
@@ -273,13 +415,17 @@ export async function runGenerationJob(
         signal?: AbortSignal;
         onProgress?: (job: GenerationJobView) => void;
         onSubmitted?: (job: GenerationJobView) => void;
+        onPostStarted?: () => void;
     },
+    options?: { savePending?: typeof savePendingGeneration; removePending?: typeof removePendingGeneration },
 ): Promise<{ job: GenerationJobView; items: GenerationJobItem[] }> {
     // 构造请求体可能异步读取参考图。发出 POST 前再查一次；发出后仍要接收 jobId 以便补取消。
-    if (input.signal?.aborted) throw new Error("生成已取消");
-    const created = await createGenerationJob(input);
-    input.onSubmitted?.(created);
-    const job = await waitGenerationJob(created.id, { signal: input.signal, onProgress: input.onProgress });
+    const { signal, onProgress, onSubmitted, onPostStarted, ...requestInput } = input;
+    if (signal?.aborted) throw new Error("生成已取消");
+    // 快照只保存纯请求字段，不能把 signal/回调一起写入；POST 前标记与取消复查在 createGenerationJob 内部完成。
+    const created = await createGenerationJob(requestInput, { signal, onPostStarted, savePending: options?.savePending, removePending: options?.removePending });
+    onSubmitted?.(created);
+    const job = await waitGenerationJob(created.id, { signal, onProgress });
     if (job.status !== "succeeded") throw new Error(generationJobFailure(job));
     return { job, items: generationJobItems(job) };
 }

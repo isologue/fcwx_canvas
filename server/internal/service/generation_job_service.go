@@ -59,6 +59,8 @@ type GenerationJobService struct {
 	perUser  map[string]int
 	cancels  map[string]context.CancelFunc
 	stopping bool
+	// startJob 仅用于调度测试替换真实执行协程，避免 runJob 快速结算破坏“认领结果”断言；生产为 nil。
+	startJob func(ctx context.Context, cancel context.CancelFunc, jobID, userID string, settings GenerationJobSettings)
 }
 
 func NewGenerationJobService(db *gorm.DB, settings *GenerationJobSettingsService, credits *CreditService, proxy *ProxyService, imports *ImportService, storage *StorageService, logs *AiCallLogService, wallet *WalletService) *GenerationJobService {
@@ -96,6 +98,8 @@ type CreateGenerationJobInput struct {
 	RequestParams string
 	// MidjourneyMode 仅原生 Midjourney 使用：relax / fast；空按 relax，其它协议不能传 fast。
 	MidjourneyMode string
+	// SubmitID 是前端一次提交的幂等键（为空表示旧客户端，不启用幂等）。
+	SubmitID string
 }
 
 // GenerationJobView 是返回给前端的任务视图，不含上游地址与密钥线索。
@@ -115,9 +119,11 @@ type GenerationJobView struct {
 	// BYOK 标记这次生成走的是用户自己的 MOAI 额度，不扣平台点数。
 	BYOK bool `json:"byok"`
 	// MidjourneyMode 仅原生 MJ 任务返回：relax / fast；动作任务继承源任务。
-	MidjourneyMode string     `json:"midjourneyMode,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	FinishedAt     *time.Time `json:"finishedAt"`
+	MidjourneyMode string `json:"midjourneyMode,omitempty"`
+	// SubmitID 是本次提交的幂等键；旧任务为空。
+	SubmitID   string     `json:"submitId,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	FinishedAt *time.Time `json:"finishedAt"`
 }
 
 // GenerationJobItem 是转存到本站存储后的一条产物。
@@ -158,18 +164,28 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 	if modeErr != nil {
 		return nil, modeErr
 	}
-
-	// 未结束任务上限：只限制「往队列里塞」，防止单用户把表撑大、把别人任务饿死。
-	// 放在扣点之前，避免为注定被拒的请求先扣再退。
 	settings := s.settings.Read()
-	var pending int64
-	if err := s.db.Model(&model.GenerationJob{}).
-		Where("user_id = ? AND status IN ?", input.UserID, []string{model.JobStatusQueued, model.JobStatusRunning}).
-		Count(&pending).Error; err != nil {
+	submitID := strings.TrimSpace(input.SubmitID)
+	now := time.Now()
+	if err := validateSubmitID(submitID, now, settings.RetentionDays); err != nil {
 		return nil, err
 	}
-	if settings.MaxPendingPerUser > 0 && pending >= int64(settings.MaxPendingPerUser) {
-		return nil, fmt.Errorf("%w: 你还有 %d 个任务未结束，超过上限 %d，请等它们完成后再提交", ErrJobTooManyPending, pending, settings.MaxPendingPerUser)
+	submitExpiresAt := now.Add(time.Duration(settings.RetentionDays) * 24 * time.Hour)
+	submitIssuedAt := now
+	if submitID != "" {
+		if issuedAt, ok := submitIDIssuedAt(submitID); ok {
+			// 幂等记录从 submitId 签发时开始计算保留期，不能因为延迟首次提交而变相延长。
+			submitExpiresAt = issuedAt.Add(time.Duration(settings.RetentionDays) * 24 * time.Hour)
+			submitIssuedAt = issuedAt
+			// 清理水位防止管理员调大保留期后，已经清理掉的旧 submitId 被当成新提交。
+			cleaned, err := s.submitIDWasCleaned(issuedAt)
+			if err != nil {
+				return nil, err
+			}
+			if cleaned {
+				return nil, ErrIdempotencyExpired
+			}
+		}
 	}
 
 	// 扣点在入队前完成：余额不足直接返回 402，不占用队列。
@@ -320,6 +336,61 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 			billing.Qualities = MidjourneyBillingCandidates(mjActionPrompt)
 		}
 	}
+	headers := sanitizeRequestHeader(input.Header)
+	headersRaw, _ := json.Marshal(headers)
+	// RequestParams 是前端给的调用日志参数（JSON 文本），解析失败就当没有。
+	var paramsRaw []byte
+	if text := strings.TrimSpace(input.RequestParams); text != "" && json.Valid([]byte(text)) {
+		paramsRaw = []byte(text)
+	}
+	// MJ 档位由真实请求体里的 prompt 决定：记录服务端解析出的 prompt，
+	// 供后续动作任务按源任务档位计价。动作任务的 prompt 只认源任务。
+	if IsMidjourneyIIFormat(apiFormat) || IsMidjourneyNativeFormat(apiFormat) {
+		prompt := midjourneyPromptFromBody(input.Body)
+		if isMidjourneyActionURL(input.TargetURL) || nativeMidjourneyAction {
+			prompt = mjActionPrompt
+		}
+		if prompt != "" {
+			paramsRaw = withMidjourneyPrompt(paramsRaw, prompt)
+		}
+	}
+	// 请求指纹不直接用原始 multipart bytes / boundary：FormData 每次序列化 boundary 都不同，
+	// 重试若照原始字节算指纹会被误判为“同键不同请求”。multipart 解析为字段与文件内容 SHA 后再算。
+	fingerprintHeaders := headers.Clone()
+	fingerprintHeaders.Del("Content-Type")
+	fingerprintHeadersRaw, _ := json.Marshal(fingerprintHeaders)
+	fingerprintBodyDigest, fingerprintContentType := generationBodyFingerprint(input.Body, input.ContentType)
+	fingerprint := generationRequestFingerprint(generationRequestFingerprintInput{
+		Kind:           kind,
+		Model:          billing.Model,
+		TargetURL:      strings.TrimSpace(input.TargetURL),
+		Method:         method,
+		ContentType:    fingerprintContentType,
+		Headers:        fingerprintHeadersRaw,
+		BodySHA256:     fingerprintBodyDigest,
+		CredentialID:   input.CredentialID,
+		UserModelID:    input.UserModelID,
+		MidjourneyMode: midjourneyMode,
+		RequestParams:  string(paramsRaw),
+	})
+	// 幂等检查放在所有请求规范化之后、未结束任务上限和扣点之前：
+	// 同一提交重放即使当前余额/排队/绑定状态变化，也应直接返回原任务，而不是拒绝或再扣一次。
+	if existing, err := s.findIdempotentJob(input.UserID, submitID, fingerprint, now); err != nil {
+		return nil, err
+	} else if existing != nil {
+		return existing, nil
+	}
+	// 未结束任务上限：只限制「往队列里塞」，防止单用户把表撑大、把别人任务饿死。
+	// 放在幂等检查之后：同键重放返回原任务，不占新名额。
+	var pending int64
+	if err := s.db.Model(&model.GenerationJob{}).
+		Where("user_id = ? AND status IN ?", input.UserID, []string{model.JobStatusQueued, model.JobStatusRunning}).
+		Count(&pending).Error; err != nil {
+		return nil, err
+	}
+	if settings.MaxPendingPerUser > 0 && pending >= int64(settings.MaxPendingPerUser) {
+		return nil, fmt.Errorf("%w: 你还有 %d 个任务未结束，超过上限 %d，请等它们完成后再提交", ErrJobTooManyPending, pending, settings.MaxPendingPerUser)
+	}
 	// BYOK：用户绑定了自己的 MOAI 账号且渠道属于同一条中转时，用他自己的额度，
 	// 不扣平台点数。路由在提交时就定下来并随任务落库，执行阶段不再变。
 	var byokBindingID string
@@ -351,25 +422,6 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		SkipCharge:    byokBindingID != "",
 	}
 
-	headers := sanitizeRequestHeader(input.Header)
-	headersRaw, _ := json.Marshal(headers)
-	// RequestParams 是前端给的调用日志参数（JSON 文本），解析失败就当没有。
-	var paramsRaw []byte
-	if text := strings.TrimSpace(input.RequestParams); text != "" && json.Valid([]byte(text)) {
-		paramsRaw = []byte(text)
-	}
-	// MJ 档位由真实请求体里的 prompt 决定：记录服务端解析出的 prompt，
-	// 供后续动作任务按源任务档位计价。动作任务的 prompt 只认源任务。
-	if IsMidjourneyIIFormat(apiFormat) || IsMidjourneyNativeFormat(apiFormat) {
-		prompt := midjourneyPromptFromBody(input.Body)
-		if isMidjourneyActionURL(input.TargetURL) || nativeMidjourneyAction {
-			prompt = mjActionPrompt
-		}
-		if prompt != "" {
-			paramsRaw = withMidjourneyPrompt(paramsRaw, prompt)
-		}
-	}
-
 	job := model.GenerationJob{
 		ID:              newID(),
 		UserID:          input.UserID,
@@ -389,6 +441,7 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		RequestParams:   paramsRaw,
 		BYOKBindingID:   byokBindingID,
 		MidjourneyMode:  midjourneyMode,
+		SubmitID:        submitID,
 	}
 	// byok_groups 是 jsonb 列，必须按 JSON 写入，不能当 Postgres 数组。
 	if len(byokGroups) > 0 {
@@ -396,10 +449,27 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 			job.BYOKGroups = raw
 		}
 	}
-	// 扣点流水、余额更新与任务入队放在同一个事务里。
+	// 扣点流水、余额更新、任务入队与幂等占位放在同一个事务里。
 	// 分开写时，进程若在「已扣点、未入队」之间退出，重启后没有任务可恢复，
 	// 用户却已经少了点数，而且这笔消费没有关联任务可供补偿。
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if submitID != "" {
+			record := model.GenerationJobIdempotency{
+				UserID:      input.UserID,
+				SubmitID:    submitID,
+				Fingerprint: fingerprint,
+				JobID:       job.ID,
+				CreatedAt:   submitIssuedAt,
+				ExpiresAt:   submitExpiresAt,
+			}
+			inserted, err := insertIdempotencyRecord(tx, &record)
+			if err != nil {
+				return err
+			}
+			if !inserted {
+				return errIdempotencyAlreadyExists
+			}
+		}
 		charge, err := s.credits.ChargeForGenerationInTx(tx, charger)
 		if err != nil {
 			return err
@@ -407,6 +477,9 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		job.ChargeSkipped = charge.Skipped
 		return tx.Create(&job).Error
 	}); err != nil {
+		if errors.Is(err, errIdempotencyAlreadyExists) {
+			return s.resolveIdempotentConflict(input.UserID, submitID, fingerprint, time.Now())
+		}
 		return nil, err
 	}
 	s.kick()
@@ -480,9 +553,9 @@ func (s *GenerationJobService) List(userID string, limit int) ([]GenerationJobVi
 	return views, nil
 }
 
-// Cancel 取消排队中的任务；已在执行的任务会被中断，并按失败退款。
+// Cancel 取消排队或执行中的任务：用户主动停止不退点，消费保留并标记已结算（只有 failed/自动超时才退款）。
 // 这里必须用 load 读完整行：finish 结算依赖 charge_request_id / charge_skipped，
-// 用列裁剪的 loadView 会读到空串，导致取消后不退点。取消是低频操作，可接受。
+// 用列裁剪的 loadView 会读到空串，导致取消后无法正确标记消费已结算。取消是低频操作，可接受。
 func (s *GenerationJobService) Cancel(userID, jobID string) (*GenerationJobView, error) {
 	job, err := s.load(jobID)
 	if err != nil {
@@ -496,29 +569,40 @@ func (s *GenerationJobService) Cancel(userID, jobID string) (*GenerationJobView,
 		view := jobView(job)
 		return &view, nil
 	}
+	cancelMessage := "已取消，点数不予退回"
+	// 先持久化取消意图，再中断执行上下文：取消结算事务失败或调度器刚把 queued 认领成 running 时，
+	// 执行协程与重启恢复仍能识别这是用户主动停止，继续尝试 cancelled 结算（不退点），不能降级为 failed 退款。
+	if err := s.db.Model(&model.GenerationJob{}).
+		Where("id = ? AND status IN ?", jobID, []string{model.JobStatusQueued, model.JobStatusRunning}).
+		Update("cancel_requested", true).Error; err != nil {
+		return nil, err
+	}
 	if job.Status == model.JobStatusQueued {
-		// 排队取消必须用「status 仍是 queued」做条件更新：调度器可能刚好把它认领成
-		// running 并开始请求上游，此时若直接按 queued 结算，就会出现
-		// 「点数已退回、产物却照常生成并可访问」。条件更新没命中说明已被认领，
-		// 必须回落到取消运行上下文，让执行协程停下来。
-		if err := s.finish(job, model.JobStatusCancelled, "已取消", nil, model.JobStatusQueued); err != nil {
+		// 排队取消先尝试「status 仍是 queued」的条件更新；没命中说明调度器已认领，
+		// 必须中断执行并在 running 上补 cancelled 结算，不能留给 execErr 当 failed 退款。
+		if err := s.finish(job, model.JobStatusCancelled, cancelMessage, nil, model.JobStatusQueued); err != nil {
+			s.cancelRunning(jobID)
 			return nil, err
 		}
-		// finish 在条件更新没命中时返回 nil，因此要复核最终状态。
-		if current, loadErr := s.loadView(jobID); loadErr == nil && current.Status != model.JobStatusCancelled {
-			s.cancelRunning(job.ID)
+		current, loadErr := s.loadView(jobID)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if current.Status == model.JobStatusRunning {
+			s.cancelRunning(jobID)
+			if err := s.finish(job, model.JobStatusCancelled, cancelMessage, nil, model.JobStatusRunning); err != nil {
+				return nil, err
+			}
+		} else if current.Status != model.JobStatusCancelled {
+			// 已被其它路径结算成 succeeded/failed：尊重真实终态，不再动点数。
+			view := jobView(current)
+			return &view, nil
 		}
 	} else {
-		// 执行中取消：先中断上下文（让请求/下载立即退出），再把数据库里的
-		// running 裁决成 cancelled 并退点。状态裁决同样用条件更新，
-		// 与 runJob 的成功结算（expectStatus=running）互斥：谁先命中谁生效，
-		// 不会出现「已退款又按成功扣费」。执行协程随后退出时只会看到终态，
-		// finish 的 RowsAffected==0 让它不再动点数。
-		//
-		// 同时 ctx 也是结算路径的权威信号：执行协程可能已经跑完 execute、
-		// 正在保存产物，这时即使状态还没落库，ctx.Err() 也能让它放弃成功结算。
-		s.cancelRunning(job.ID)
-		if err := s.finish(job, model.JobStatusCancelled, "已取消，点数已退回", nil, model.JobStatusRunning); err != nil {
+		// 执行中取消：先中断上下文，再把数据库里的 running 裁决成 cancelled；取消不退点。
+		// 条件更新与成功结算互斥，谁先命中谁生效；结算失败时 cancel_requested 保留意图，由执行协程/重启恢复重试。
+		s.cancelRunning(jobID)
+		if err := s.finish(job, model.JobStatusCancelled, cancelMessage, nil, model.JobStatusRunning); err != nil {
 			return nil, err
 		}
 	}
@@ -564,7 +648,7 @@ func (s *GenerationJobService) cancelRunning(jobID string) {
 var jobViewColumns = []string{
 	"id", "user_id", "kind", "model", "status", "stage",
 	"result_kind", "result_json", "result_storage_keys", "error_message",
-	"byok_binding_id", "upstream_task_id", "midjourney_mode", "created_at", "finished_at",
+	"byok_binding_id", "upstream_task_id", "midjourney_mode", "submit_id", "created_at", "finished_at",
 }
 
 // jobDispatchColumns 是调度认领时需要的列，不含 body_bytes。
@@ -609,6 +693,7 @@ func jobView(job *model.GenerationJob) GenerationJobView {
 		ReviewTaskID:   reviewTaskID(job),
 		BYOK:           job.BYOKBindingID != "",
 		MidjourneyMode: job.MidjourneyMode,
+		SubmitID:       job.SubmitID,
 		CreatedAt:      job.CreatedAt,
 		FinishedAt:     job.FinishedAt,
 	}
@@ -684,6 +769,21 @@ func (s *GenerationJobService) recoverInterrupted() {
 	resumable := make([]model.GenerationJob, 0, len(jobs))
 	broken := make([]model.GenerationJob, 0, len(jobs))
 	for index := range jobs {
+		// 已持久化取消意图的任务必须优先补 cancelled 结算（不退点），不能补成功或降级失败退款。
+		if jobs[index].CancelRequested {
+			job := &jobs[index]
+			if err := s.finish(job, model.JobStatusCancelled, "已取消，点数不予退回", nil, model.JobStatusQueued, model.JobStatusRunning); err != nil {
+				log.Printf("恢复取消任务结算失败 id=%s: %v，保持取消意图待下次启动重试", job.ID, err)
+				continue
+			}
+			if artifacts, lookupErr := s.jobArtifactItems(job); lookupErr == nil && len(artifacts) > 0 {
+				if final, loadErr := s.loadView(job.ID); loadErr == nil && (final.Status == model.JobStatusCancelled || final.Status == model.JobStatusFailed) {
+					s.discardItems(job, artifacts)
+				}
+			}
+			continue
+		}
+
 		// 产物已保存且有持久记录：优先补成功结算。
 		// 这里不能按失败退款——那会变成「点数退了，结果还在」，与扣费不一致。
 		// 也不能重新轮询下载：同一份结果会被再存一遍。
@@ -945,7 +1045,11 @@ func (s *GenerationJobService) dispatchOnce() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(settings.RunTimeoutSeconds)*time.Second)
 		s.cancels[job.ID] = cancel
 		s.mu.Unlock()
-		go s.runJob(ctx, cancel, job.ID, job.UserID, settings)
+		start := s.startJob
+		if start == nil {
+			start = s.runJob
+		}
+		go start(ctx, cancel, job.ID, job.UserID, settings)
 	}
 }
 
@@ -990,6 +1094,11 @@ func (s *GenerationJobService) cleanupLoop() {
 			[]string{model.JobStatusSucceeded, model.JobStatusFailed, model.JobStatusCancelled}, deadline).
 			Delete(&model.GenerationJob{}).Error; err != nil {
 			log.Printf("清理过期生成任务失败: %v", err)
+		}
+		// 幂等记录与任务记录使用同一个保留天数，但独立按 expires_at 清理：
+		// 任务清理不能级联删掉幂等记录；旧 submitId 超过保留期后由时间戳校验拒绝。
+		if err := s.cleanupExpiredIdempotency(time.Now()); err != nil {
+			log.Printf("清理过期生成幂等记录失败: %v", err)
 		}
 	}
 }
@@ -1067,6 +1176,25 @@ func (s *GenerationJobService) retryPendingCleanup() {
 	log.Printf("已重试 %d 个任务的产物清理", len(jobs))
 }
 
+// settlePanickedJob 是 runJob panic 的收尾：取消意图优先（主动停止退 cancelled、不退点），
+// 否则才按执行异常失败结算退款。结算失败时保留取消意图，后续由恢复流程补 cancelled。
+func (s *GenerationJobService) settlePanickedJob(jobID string, recovered any) {
+	log.Printf("生成任务执行 panic id=%s: %v", jobID, recovered)
+	job, err := s.load(jobID)
+	if err != nil {
+		return
+	}
+	if job.CancelRequested {
+		if err := s.finish(job, model.JobStatusCancelled, "已取消，点数不予退回", nil); err != nil {
+			log.Printf("生成任务 panic 后取消结算出错 id=%s: %v，保留取消意图待恢复", jobID, err)
+		}
+		return
+	}
+	if err := s.finish(job, model.JobStatusFailed, "生成任务执行异常，点数已退回", nil); err != nil {
+		log.Printf("生成任务 panic 后失败结算出错 id=%s: %v", jobID, err)
+	}
+}
+
 func (s *GenerationJobService) runJob(ctx context.Context, cancel context.CancelFunc, jobID, userID string, settings GenerationJobSettings) {
 	defer func() {
 		cancel()
@@ -1081,10 +1209,7 @@ func (s *GenerationJobService) runJob(ctx context.Context, cancel context.Cancel
 		delete(s.cancels, jobID)
 		s.mu.Unlock()
 		if recovered := recover(); recovered != nil {
-			log.Printf("生成任务执行 panic id=%s: %v", jobID, recovered)
-			if job, err := s.load(jobID); err == nil {
-				_ = s.finish(job, model.JobStatusFailed, "生成任务执行异常，点数已退回", nil)
-			}
+			s.settlePanickedJob(jobID, recovered)
 		}
 		s.kick()
 	}()
@@ -1093,8 +1218,14 @@ func (s *GenerationJobService) runJob(ctx context.Context, cancel context.Cancel
 	if err != nil {
 		return
 	}
-	// 用户在执行前取消了任务。
+	// 用户在执行前取消了任务，或取消结算尚未完成但已持久化取消意图。
 	if job.Status == model.JobStatusCancelled {
+		return
+	}
+	if job.CancelRequested {
+		if err := s.finish(job, model.JobStatusCancelled, "已取消，点数不予退回", nil, model.JobStatusQueued, model.JobStatusRunning); err != nil {
+			log.Printf("生成任务取消结算出错 id=%s: %v，保留任务与取消意图待恢复", jobID, err)
+		}
 		return
 	}
 
@@ -1105,7 +1236,13 @@ func (s *GenerationJobService) runJob(ctx context.Context, cancel context.Cancel
 			reason = "生成超时，点数已退回"
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
-			reason = "任务已取消，点数已退回"
+			if current, loadErr := s.load(jobID); loadErr == nil && current.CancelRequested {
+				if err := s.finish(current, model.JobStatusCancelled, "已取消，点数不予退回", nil, model.JobStatusQueued, model.JobStatusRunning); err != nil {
+					log.Printf("生成任务取消结算出错 id=%s: %v，保持任务与取消意图待恢复", jobID, err)
+				}
+				return
+			}
+			reason = "任务已中断，点数已退回"
 		}
 		if err := s.finish(job, model.JobStatusFailed, reason, nil); err != nil {
 			log.Printf("生成任务失败结算出错 id=%s: %v", jobID, err)
@@ -1133,17 +1270,35 @@ func (s *GenerationJobService) runJob(ctx context.Context, cancel context.Cancel
 				log.Printf("生成任务在保存产物后执行超时 id=%s，按失败结算退点", job.ID)
 				if err := s.finish(job, model.JobStatusFailed, "生成超时，点数已退回", nil, model.JobStatusRunning); err != nil {
 					log.Printf("生成任务超时结算出错 id=%s: %v", jobID, err)
+					// 失败结算事务没有确认落库：不能删产物，交给统一补偿流程退点，确认终态后才清理。
+					s.settleFailedAfterSettlementError(job, result)
+					return
 				}
-				// 超时已按失败退款，产物不能留给用户。放在 finish 之后：
-				// 只有确认这次裁决生效才删；若被取消抢先结算（RowsAffected==0），
-				// 产物同样该删，因此失败与取消两条路径都清理。
-				s.discardItems(job, result.Items)
 			}
+			s.settleArtifactsByFinalStatus(job, result)
 			return
 		}
 		log.Printf("生成任务在保存产物后已被取消 id=%s: %v", job.ID, ctxErr)
-		// 取消已由 Cancel 接口落终态并退点，产物必须一并清掉。
-		s.discardItems(job, result.Items)
+		current, loadErr := s.load(job.ID)
+		if loadErr == nil && current.CancelRequested {
+			if err := s.finish(current, model.JobStatusCancelled, "已取消，点数不予退回", nil, model.JobStatusRunning); err != nil {
+				log.Printf("生成任务取消结算失败 id=%s: %v，保留产物与取消意图待恢复", job.ID, err)
+				return
+			}
+			s.settleArtifactsByFinalStatus(current, result)
+			return
+		}
+		// 非用户主动取消（如服务停止）才按失败补偿退点。
+		s.settleArtifactsByFinalStatus(job, result)
+		return
+	}
+	// 取消意图已持久化但在成功结算前到达：取消优先，不能结算成功。
+	if current, loadErr := s.load(jobID); loadErr == nil && current.CancelRequested {
+		if err := s.finish(current, model.JobStatusCancelled, "已取消，点数不予退回", nil, model.JobStatusRunning); err != nil {
+			log.Printf("生成任务取消结算失败 id=%s: %v，保留产物与取消意图待恢复", job.ID, err)
+			return
+		}
+		s.settleArtifactsByFinalStatus(current, result)
 		return
 	}
 	if current, loadErr := s.loadView(job.ID); loadErr == nil && current.Status != model.JobStatusRunning {
@@ -1163,23 +1318,32 @@ func (s *GenerationJobService) runJob(ctx context.Context, cancel context.Cancel
 	//
 	// 这里必须区分三种情况，不能笼统地「非 succeeded 就删产物」：
 	//   - succeeded：正常交付，保留；
-	//   - failed / cancelled：已被其它路径（取消、超时、重启恢复）落成终态并退点，产物必须清；
+	//   - failed / cancelled：已被其它路径（取消、超时、重启恢复）落成终态（failed 退款；cancelled 不退点），产物必须清；
 	//   - running：成功结算的事务失败或没生效，任务既没结算成功也没退点。
 	//     此时若删产物，用户会「既拿不到结果又损失点数」，所以要先补失败结算把点数退回，
 	//     确认真的落到终态之后才清理（见 settleFailedAfterSettlementError）。
+	s.settleArtifactsByFinalStatus(job, result)
+}
+
+// settleArtifactsByFinalStatus 只在复核确认数据库终态为 failed/cancelled 后清理产物；
+// 查不到状态或仍 running（结算事务未生效/结果未知）时保留产物并走统一失败结算补偿。
+func (s *GenerationJobService) settleArtifactsByFinalStatus(job *model.GenerationJob, result *jobResult) {
+	if result == nil {
+		return
+	}
 	final, loadErr := s.loadView(job.ID)
 	if loadErr != nil {
-		log.Printf("生成任务结算后复核状态失败 id=%s: %v，保留产物", job.ID, loadErr)
+		log.Printf("生成任务复核最终状态失败 id=%s: %v，保留产物", job.ID, loadErr)
 		return
 	}
 	switch final.Status {
 	case model.JobStatusSucceeded:
 		// 成功结算已提交，产物归用户。
 	case model.JobStatusRunning:
-		log.Printf("生成任务成功结算未生效 id=%s 仍是 running，补失败结算并退点", job.ID)
+		log.Printf("生成任务结算未确认生效 id=%s 仍是 running，补失败结算并退点", job.ID)
 		s.settleFailedAfterSettlementError(job, result)
 	default:
-		log.Printf("生成任务在结算前已被裁决为 %s id=%s，清理产物", final.Status, job.ID)
+		log.Printf("生成任务已确认终态 %s id=%s，清理产物", final.Status, job.ID)
 		s.discardItems(job, result.Items)
 	}
 }
@@ -1201,23 +1365,35 @@ func (s *GenerationJobService) settleFailedAfterSettlementError(job *model.Gener
 		current, loadErr := s.load(job.ID)
 		if loadErr != nil {
 			log.Printf("生成任务补结算前重读失败 id=%s attempt=%d: %v", job.ID, attempt, loadErr)
-		} else {
+		} else if current.Status != model.JobStatusRunning {
 			// 别的路径可能已经结算（取消抢先、重启恢复）：按实际终态处理，不再重复结算。
-			if current.Status != model.JobStatusRunning {
-				if current.Status != model.JobStatusSucceeded {
-					log.Printf("生成任务已由其它路径结算为 %s id=%s，清理产物", current.Status, job.ID)
-					s.discardItems(job, result.Items)
-				}
-				return
-			}
-			settleErr := s.finish(current, model.JobStatusFailed, "生成结果结算失败，点数已退回", nil, model.JobStatusRunning)
-			if settleErr == nil {
-				// 失败结算已提交（或已被他人抢先做终态结算）：点数已退，产物应清。
-				log.Printf("生成任务补失败结算完成 id=%s attempt=%d，清理产物", job.ID, attempt)
+			if current.Status != model.JobStatusSucceeded {
+				log.Printf("生成任务已由其它路径结算为 %s id=%s，清理产物", current.Status, job.ID)
 				s.discardItems(job, result.Items)
-				return
 			}
-			log.Printf("生成任务补失败结算出错 id=%s attempt=%d: %v", job.ID, attempt, settleErr)
+			return
+		} else {
+			settleErr := s.finish(current, model.JobStatusFailed, "生成结果结算失败，点数已退回", nil, model.JobStatusRunning)
+			if settleErr != nil {
+				log.Printf("生成任务补失败结算出错 id=%s attempt=%d: %v", job.ID, attempt, settleErr)
+			} else {
+				// finish 返回 nil 也可能是 RowsAffected==0（其它路径已裁决）：必须复核终态，
+				// 只有 failed/cancelled 才清理；succeeded 保留结果；仍 running 继续重试。
+				after, afterErr := s.loadView(job.ID)
+				if afterErr != nil {
+					log.Printf("生成任务补结算后复核失败 id=%s attempt=%d: %v，保留产物", job.ID, attempt, afterErr)
+					return
+				}
+				if after.Status == model.JobStatusSucceeded {
+					return
+				}
+				if after.Status != model.JobStatusRunning {
+					log.Printf("生成任务补失败结算完成终态 %s id=%s attempt=%d，清理产物", after.Status, job.ID, attempt)
+					s.discardItems(job, result.Items)
+					return
+				}
+				log.Printf("生成任务补失败结算未生效 id=%s attempt=%d 仍是 running", job.ID, attempt)
+			}
 		}
 		if attempt < settlementRetryAttempts {
 			time.Sleep(settlementRetryBackoff * time.Duration(attempt))
@@ -1228,7 +1404,7 @@ func (s *GenerationJobService) settleFailedAfterSettlementError(job *model.Gener
 
 // needsTimeoutSettlement 判断这次执行上下文结束是否属于「自动超时」。
 //
-// 区别对待的原因：用户取消会由 Cancel 接口先把任务落成 cancelled 并退点，
+// 区别对待的原因：用户取消会由 Cancel 接口先把任务落成 cancelled 并保留消费（不退点），
 // 执行协程不该再结算；而自动执行超时不会经过任何接口，若不在这里补结算，
 // 任务会永久停在 running、点数也不退。因此只有 DeadlineExceeded 需要结算。
 func needsTimeoutSettlement(err error) bool {
@@ -1396,7 +1572,7 @@ func (s *GenerationJobService) finish(job *model.GenerationJob, status, message 
 	for key, value := range resultUpdates(job, result) {
 		updates[key] = value
 	}
-	// 失败/取消会退点并清理产物，持久化的产物键必须一并清掉：
+	// 失败会退点并清理产物，用户取消不退点但同样清理未交付产物，持久化的产物键必须一并清掉：
 	// 否则重启恢复会读到「已退款但仍有产物」的过期记录，还会据此补成功结算。
 	if status != model.JobStatusSucceeded {
 		updates["result_storage_keys"] = nil
@@ -1411,7 +1587,9 @@ func (s *GenerationJobService) finish(job *model.GenerationJob, status, message 
 		allowed = expectStatus
 	}
 
-	settled := status == model.JobStatusSucceeded
+	// 成功与用户主动停止都保留消费并标记已结算（主动停止不退点）；
+	// 只有 failed（含自动超时/上游失败）才退款。
+	keepCharge := status == model.JobStatusSucceeded || status == model.JobStatusCancelled
 	// 状态更新与点数结算放在同一个事务里：否则两者之间崩溃会留下
 	// 「任务已是 failed 但 refunded 仍为 false」的永久漏退，且后续 finish
 	// 会因 RowsAffected==0 直接返回，没有任何路径会补做。
@@ -1428,14 +1606,14 @@ func (s *GenerationJobService) finish(job *model.GenerationJob, status, message 
 			return nil
 		}
 		settledNow = true
-		if settled {
+		if keepCharge {
 			if _, err := markChargeSettledSuccess(tx, job.UserID, job.ChargeRequestID); err != nil {
 				return err
 			}
 			return nil
 		}
 		if !job.ChargeSkipped {
-			// 失败 / 取消才退点；成功后退点会把用户的消费变成白送。
+			// 只有失败/自动超时才退点；成功与用户主动取消都不能退款。
 			if _, _, err := refundByRequestIDInTx(tx, job.UserID, job.ChargeRequestID, "生成任务失败，退回点数"); err != nil {
 				return err
 			}
@@ -1841,7 +2019,6 @@ func (s *GenerationJobService) collectResult(ctx context.Context, job *model.Gen
 	}
 
 	items := make([]GenerationJobItem, 0, len(urls))
-	var lastErr error
 	for index, source := range urls {
 		if err := ctx.Err(); err != nil {
 			// 转存期间被取消/超时：已经存下的部分产物必须清掉，
@@ -1859,15 +2036,14 @@ func (s *GenerationJobService) collectResult(ctx context.Context, job *model.Gen
 				s.discardItems(job, items)
 				return nil, ctxErr
 			}
-			lastErr = err
-			continue
+			// 普通多产物任务的每个结果都是必需产物：任一本地转存失败都不能按成功结算，
+			// 否则用户被完整扣费却只拿到部分资源。先清理已保存的部分，再把整体错误交给 runJob 失败退款。
+			s.discardItems(job, items)
+			return nil, err
 		}
 		items = append(items, *item)
 	}
 	if len(items) == 0 {
-		if lastErr != nil {
-			return nil, lastErr
-		}
 		return nil, errors.New("生成结果转存失败")
 	}
 	// Midjourney 原生协议一次出四张单图时，上游还给出四宫格（gridImageUrl）。

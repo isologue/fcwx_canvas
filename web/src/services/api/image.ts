@@ -11,7 +11,7 @@ import { buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDur
 import { formDataToCurl } from "@/lib/formdata-curl";
 import { withSystemPrompt as withPromptSystem } from "@/lib/generation-prompt";
 import type { ReferenceImage } from "@/types/image";
-import { runGenerationJob, jobAuthHeaders, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
+import { GenerationSubmissionError, runGenerationJob, jobAuthHeaders, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
 
 /** 后端任务返回的产物与任务信息。 */
 export type GenerationJobOutcome = { job: GenerationJobView; items: GenerationJobItem[] };
@@ -253,7 +253,9 @@ function readAxiosError(error: unknown, fallback: string) {
 }
 
 function requestError(error: unknown, fallback: string) {
-    return new Error(readAxiosError(error, fallback), { cause: error });
+  // 提交阶段的错误分类必须原样透传：5xx/断网是否「可能已建任务」决定了要不要核对而不是重发。
+  if (error instanceof GenerationSubmissionError) return error;
+  return new Error(readAxiosError(error, fallback), { cause: error });
 }
 
 function readStatusError(status: number | undefined, fallback: string) {
@@ -658,7 +660,7 @@ export async function requestImageJob(
     prompt: string,
     references: ReferenceImage[] = [],
     mask?: ReferenceImage,
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
 ): Promise<GenerationJobOutcome> {
     const model = config.model || config.imageModel;
     assertModelAvailable(config, model);
@@ -676,10 +678,12 @@ export async function requestImageJob(
             credentialId: proxyChannelId(requestConfig),
             userModelId: proxyUserModelId(requestConfig),
             requestParams: request.requestParams,
-            speed,
-            signal: options?.signal,
-            onProgress: options?.onProgress,
-            onSubmitted: options?.onSubmitted,
+                speed,
+                submitId: options?.submitId,
+                signal: options?.signal,
+                onProgress: options?.onProgress,
+                onSubmitted: options?.onSubmitted,
+                onPostStarted: options?.onPostStarted,
         });
         return outcome;
     } catch (error) {
@@ -703,7 +707,7 @@ export async function requestMidjourneyActionJob(
     config: AiConfig,
     taskId: string,
     customId: string,
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
 ): Promise<GenerationJobOutcome> {
     const model = config.model || config.imageModel;
     assertModelAvailable(config, model);
@@ -723,9 +727,11 @@ export async function requestMidjourneyActionJob(
             credentialId: proxyChannelId(requestConfig),
             userModelId: proxyUserModelId(requestConfig),
             requestParams: body,
-            signal: options?.signal,
-            onProgress: options?.onProgress,
-            onSubmitted: options?.onSubmitted,
+            submitId: options?.submitId,
+              signal: options?.signal,
+              onProgress: options?.onProgress,
+              onSubmitted: options?.onSubmitted,
+              onPostStarted: options?.onPostStarted,
         });
         return outcome;
     } catch (error) {

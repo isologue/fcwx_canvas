@@ -9,7 +9,7 @@ import { requestImageJob, requestImageQuestion, requestMidjourneyActionJob } fro
 import { fetchCanvasProject, flushCanvasProjectSaves, queueCanvasProjectSave } from "@/services/api/canvas-projects";
 import { requestAudioJob } from "@/services/api/audio";
 import { requestVideoJob } from "@/services/api/video";
-import { cancelGenerationJob, generationJobFailure, generationJobItemUrl, generationJobItems, generationJobMidjourney, isGenerationUnfinishedError, isJobFinished, readGenerationJob, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
+import { cancelGenerationJob, generationJobFailure, generationJobItemUrl, generationJobItems, generationJobMidjourney, getGenerationJobBySubmitId, isGenerationUnfinishedError, isJobFinished, isSubmissionUncertain, pollGenerationBySubmitId, readGenerationJob, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
 import { defaultConfig, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { createVideoThumbnail, resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
@@ -20,6 +20,7 @@ import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { referenceImageFileError, referenceImagesError } from "@/lib/reference-image-limits";
 import { isNonRetryableGenerationError } from "@/lib/generation-retry";
+import { createSubmitId } from "@/lib/generation-submit";
 import { midjourneyActionRetry } from "@/lib/midjourney-actions";
 import { resolveCanvasImagePlan } from "@/lib/canvas/canvas-generation-plan";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -114,6 +115,7 @@ registerBuiltinNodes();
 type BackgroundCanvasTaskOutcome =
     | { kind: "video"; video: UploadedFile }
     | { kind: "image"; image: UploadedImage }
+    | { kind: "audio"; audio: UploadedFile }
     | { kind: "error"; error: string }
     | { kind: "cancelled" }
     | { kind: "paused" };
@@ -192,9 +194,10 @@ const IMAGE_PROMPT_REVERSE_PRESET = `请根据参考图片反推一段适合用�
 3. 尽量写成可直接用于生图模型的完整提示词。`;
 
 // 后端生成任务的结果已经是本站资源：按任务产物直接组装节点需要的媒体信息。
-function mediaFromJobItem(kind: "image" | "video", item: GenerationJobItem, fallback: { width: number; height: number }): UploadedImage | UploadedFile {
+function mediaFromJobItem(kind: "image" | "video" | "audio", item: GenerationJobItem, fallback: { width: number; height: number }): UploadedImage | UploadedFile {
     const url = generationJobItemUrl(item);
     if (kind === "image") return { url, storageKey: item.storageKey, width: item.width || fallback.width, height: item.height || fallback.height, bytes: item.bytes, mimeType: item.mimeType || "image/png" };
+    if (kind === "audio") return { url, storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "audio/mpeg" };
     return { url, storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "video/mp4", width: item.width, height: item.height };
 }
 
@@ -466,6 +469,9 @@ function InfiniteCanvasPage() {
                     const position = { x: node.position.x + (node.width - size.width) / 2, y: node.position.y + (node.height - size.height) / 2 };
                     return { ...node, ...size, position, metadata: { ...metadata, ...videoMetadata(video) } };
                 }
+                if (outcome.kind === "audio") {
+                    return { ...node, metadata: { ...metadata, ...audioMetadata(outcome.audio) } };
+                }
                 const image = outcome.image;
                 const center = batchCover || Boolean(batchRootId) || node.metadata?.primaryImageId === nodeId;
                 const bounds = center ? NODE_DEFAULT_SIZE[CanvasNodeType.Image] : node;
@@ -533,8 +539,9 @@ function InfiniteCanvasPage() {
         const item = generationJobItems(job)[0];
         if (job.id !== owner.task.id || job.status !== "succeeded" || !item) throw new Error(generationJobFailure(job));
         const node = nodesRef.current.find((entry) => entry.id === owner.nodeId);
-        const fallback = node || NODE_DEFAULT_SIZE[owner.task.kind === "image" ? CanvasNodeType.Image : CanvasNodeType.Video];
+        const fallback = node || NODE_DEFAULT_SIZE[owner.task.kind === "image" ? CanvasNodeType.Image : owner.task.kind === "video" ? CanvasNodeType.Video : CanvasNodeType.Audio];
         const media = mediaFromJobItem(owner.task.kind, item, fallback);
+        if (owner.task.kind === "audio") return finishCanvasTask(owner, { kind: "audio", audio: media as UploadedFile });
         finishCanvasTask(owner, owner.task.kind === "image"
             ? { kind: "image", image: { ...media as UploadedImage, mj: generationJobMidjourney(job) ?? undefined } }
             : { kind: "video", video: media as UploadedFile });
@@ -549,9 +556,15 @@ function InfiniteCanvasPage() {
         const key = backgroundCanvasTaskKey(projectId, owner);
         backgroundCanvasTaskKeys.add(key);
         const stillCurrent = () => canvasOperationHandoffs.get(operationKey) === handoff;
-        const resumeTask = () => {
+        const stillCancelling = () => {
+            const node = nodesRef.current.find((item) => item.id === nodeId);
+            return Boolean(node?.metadata?.generationCancellationPending && node.metadata.generationOperationId === owner.operationId);
+        };
+        const keepCancellingAndPoll = () => {
             if (!stillCurrent()) return;
-            handoff.cancellationPending = false;
+            // 取消接口还没确认终态（running/异常）：保留取消意图，后续轮询到 cancelled 仍统一回 idle；
+            // 若任务最终 succeeded，则仍按成功结果落地，不能把取消意图当普通失败。
+            handoff.cancellationPending = true;
             if (canvasUnmountedRef.current) {
                 backgroundCanvasTaskKeys.delete(key);
                 return notifyCanvasHandoff(projectId, nodeId, owner.operationId);
@@ -562,25 +575,63 @@ function InfiniteCanvasPage() {
                 canvasOperationHandoffs.delete(operationKey);
                 return;
             }
-            setNodes((prev) => prev.map((item) => bindCanvasTask(item, owner, false)));
+            setNodes((prev) => prev.map((item) => {
+                const bound = bindCanvasTask(item, owner, false);
+                return { ...bound, metadata: { ...bound.metadata, generationCancellationPending: true } };
+            }));
             scheduleCanvasTaskPoll(nodeId, owner);
         };
-        void cancelGenerationJob(task.id).then((job) => {
-            if (!stillCurrent()) return;
-            if (job.id !== task.id) return resumeTask();
-            if (job.status === "succeeded") return applyCanvasJobMedia(owner, job);
-            if (job.status === "cancelled") return finishCanvasTask(owner, { kind: "cancelled" });
+        const retryDelays = [1_000, 2_000, 4_000, 8_000];
+        const applyCancelResult = (job: GenerationJobView) => {
+            if (job.id !== task.id) return false;
+            if (job.status === "succeeded") {
+                applyCanvasJobMedia(owner, job);
+                return true;
+            }
+            if (job.status === "cancelled") {
+                finishCanvasTask(owner, { kind: "cancelled" });
+                return true;
+            }
             if (job.status === "failed") {
                 const error = generationJobFailure(job);
                 finishCanvasTask(owner, { kind: "error", error });
                 message.error(error);
+                return true;
+            }
+            return false;
+        };
+        const scheduleRetry = (delayIndex: number) => {
+            const delay = retryDelays[delayIndex];
+            if (delay === undefined) {
+                message.warning("取消请求多次失败，已继续查询任务状态；若任务仍在运行请刷新后重试停止");
                 return;
             }
-            resumeTask();
+            window.setTimeout(() => {
+                if (!stillCurrent() || !stillCancelling()) return;
+                void cancelGenerationJob(task.id).then((job) => {
+                    if (!stillCurrent()) return;
+                    if (applyCancelResult(job)) return;
+                    // queued/running：保留取消待确认，继续轮询并退避重试取消。
+                    keepCancellingAndPoll();
+                    scheduleRetry(delayIndex + 1);
+                }).catch(() => {
+                    if (!stillCurrent()) return;
+                    keepCancellingAndPoll();
+                    scheduleRetry(delayIndex + 1);
+                });
+            }, delay);
+        };
+        void cancelGenerationJob(task.id).then((job) => {
+            if (!stillCurrent()) return;
+            if (applyCancelResult(job)) return;
+            // queued/running：保留取消意图并继续轮询，同时按 1/2/4/8 秒退避重试取消。
+            keepCancellingAndPoll();
+            scheduleRetry(0);
         }).catch(() => {
             if (!stillCurrent()) return;
-            resumeTask();
-            message.warning("取消请求失败，任务可能仍在执行，已继续查询");
+            keepCancellingAndPoll();
+            message.warning("取消请求失败，任务可能仍在执行，正在重试取消");
+            scheduleRetry(0);
         });
     }, [applyCanvasJobMedia, finishCanvasTask, message, projectId, scheduleCanvasTaskPoll]);
 
@@ -605,7 +656,10 @@ function InfiniteCanvasPage() {
             if (job.id !== task.id) throw new Error("返回的任务 ID 不匹配");
             canvasPollErrorsRef.current.delete(key);
             if (!isJobFinished(job)) {
-                if (metadata.generationCancellationPending) setNodes((prev) => prev.map((item) => bindCanvasTask(item, owner, false)));
+                if (metadata.generationCancellationPending) setNodes((prev) => prev.map((item) => {
+                    const bound = bindCanvasTask(item, owner, false);
+                    return { ...bound, metadata: { ...bound.metadata, generationCancellationPending: true } };
+                }));
                 updateCanvasJobProgress(owner, job);
             }
             // 当前实例仍在等待时，手动刷新只同步进度，不接管终态或另开轮询。
@@ -642,10 +696,18 @@ function InfiniteCanvasPage() {
     const runCanvasMediaJob = useCallback(async (
         nodeId: string, operationId: string, parentSignal: AbortSignal, models: string[],
         details: Pick<CanvasGenerationTaskMetadata, "kind" | "referenceImageCount" | "hasMask">,
-        request: (model: string, options: { signal: AbortSignal; onSubmitted: (job: GenerationJobView) => void; onProgress: (job: GenerationJobView) => void }) => Promise<{ job: GenerationJobView }>,
+        request: (model: string, options: { signal: AbortSignal; submitId?: string; onSubmitted: (job: GenerationJobView) => void; onProgress: (job: GenerationJobView) => void; onPostStarted?: () => void }) => Promise<{ job: GenerationJobView }>,
     ) => {
         if (parentSignal.aborted || canvasUnmountedRef.current) throw new Error("生成已取消");
         if (!models.length) throw new Error("这个模型暂时没有可用渠道，请联系管理员");
+        // 每次提交意图在第一次 POST 前分配 submitId，并随节点意图一起保存：
+        // 整页重载后没有回调，仍能按这个键只读核对服务端是否已建任务。
+        const currentNode = nodesRef.current.find((node) => node.id === nodeId);
+        const existingSubmitId = currentNode?.metadata?.generationOperationId === operationId ? currentNode.metadata.generationSubmitId : undefined;
+        const baseSubmitId = existingSubmitId || createSubmitId();
+        if (!existingSubmitId) {
+            setNodes((prev) => prev.map((node) => node.id === nodeId ? { ...node, metadata: { ...node.metadata, generationSubmitId: baseSubmitId } } : node));
+        }
         const operationKey = canvasOperationKey(projectId, nodeId, operationId);
         // 批量生成共用父信号；删除单个目标只中断它自己的提交（包括异步准备参考图）。
         const submission = new AbortController();
@@ -663,28 +725,41 @@ function InfiniteCanvasPage() {
             throw error;
         }
         const createdAt = Date.now();
+        const bindSubmittedJob = (created: GenerationJobView, submitted: { owner?: CanvasTaskOwner }, model: string) => {
+            const task: CanvasGenerationTaskMetadata = { ...details, id: created.id, provider: "job", model: created.model || model, createdAt, phase: "waiting" };
+            const owner = { nodeId, task, operationId };
+            submitted.owner = owner;
+            handoff.owner = owner;
+            handoff.submission = undefined;
+            awaitedCanvasJobIdsRef.current.add(task.id);
+            // React 提交节点更新之前也能停止，不能用上一次渲染的 jobId 取消本次请求。
+            const active = generationRequestsRef.current.get(nodeId);
+            if (active?.controller.signal === parentSignal) active.owner = owner;
+            backgroundCanvasTaskKeys.add(backgroundCanvasTaskKey(projectId, owner));
+            const cancelling = signal.aborted || handoff.cancellationPending;
+            if (cancelling) settleCanceledCanvasTask(owner);
+            if (canvasUnmountedRef.current) notifyCanvasHandoff(projectId, nodeId, operationId);
+            else setNodes((prev) => prev.map((node) => bindCanvasTask(node, owner, cancelling)));
+        };
         for (const [index, model] of models.entries()) {
             const submitted: { owner?: CanvasTaskOwner } = {};
+            const attemptSubmitId = index === 0 ? baseSubmitId : createSubmitId();
             try {
                 if (signal.aborted) throw new Error("生成已取消");
-                handoff.requestStarted = true;
+                if (index > 0) {
+                    setNodes((prev) => prev.map((node) => node.id === nodeId ? { ...node, metadata: { ...node.metadata, generationSubmitId: attemptSubmitId } } : node));
+                    await flushCanvasProjectSaves(projectId);
+                    if (signal.aborted) throw new Error("生成已取消");
+                }
                 const { job } = await request(model, {
                     signal,
+                    submitId: attemptSubmitId,
+                    // 只有真正执行 fetch POST 前才标记 requestStarted；异步准备参考图/请求体期间停止仍视为未发出。
+                    onPostStarted: () => {
+                        handoff.requestStarted = true;
+                    },
                     onSubmitted: (created) => {
-                        const task: CanvasGenerationTaskMetadata = { ...details, id: created.id, provider: "job", model: created.model || model, createdAt, phase: "waiting" };
-                        const owner = { nodeId, task, operationId };
-                        submitted.owner = owner;
-                        handoff.owner = owner;
-                        handoff.submission = undefined;
-                        awaitedCanvasJobIdsRef.current.add(task.id);
-                        // React 提交节点更新之前也能停止，不能用上一次渲染的 jobId 取消本次请求。
-                        const active = generationRequestsRef.current.get(nodeId);
-                        if (active?.controller.signal === parentSignal) active.owner = owner;
-                        backgroundCanvasTaskKeys.add(backgroundCanvasTaskKey(projectId, owner));
-                        const cancelling = signal.aborted || handoff.cancellationPending;
-                        if (cancelling) settleCanceledCanvasTask(owner);
-                        if (canvasUnmountedRef.current) notifyCanvasHandoff(projectId, nodeId, operationId);
-                        else setNodes((prev) => prev.map((node) => bindCanvasTask(node, owner, cancelling)));
+                        bindSubmittedJob(created, submitted, model);
                     },
                     onProgress: (progress) => {
                         if (!signal.aborted && submitted.owner) updateCanvasJobProgress(submitted.owner, progress);
@@ -697,16 +772,88 @@ function InfiniteCanvasPage() {
             } catch (error) {
                 const owner = submitted.owner;
                 if (!owner) {
-                    if (!signal.aborted && index + 1 < models.length && !isNonRetryableGenerationError(error)) continue;
+                    let finalError: unknown = error;
+                    const cancelMode = signal.aborted || handoff.cancellationPending;
+                    if (isSubmissionUncertain(error) || (cancelMode && handoff.requestStarted)) {
+                        // 已发出 POST 但没拿到回执，或 POST 后立即停止：禁止换候选/自动重发。
+                        // 停止时不能跟随原 signal 终止核对；取消待确认应保留 submitId 持续查找，查到 jobId 立即补取消。
+                        setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask
+                            ? { ...node, metadata: { ...node.metadata, status: cancelMode ? NODE_STATUS_IDLE : NODE_STATUS_LOADING, generationSubmissionPending: true, generationCancellationPending: cancelMode, errorDetails: undefined } } : node));
+                        handoff.rejected = undefined;
+                        const deadline = Date.now() + 30_000;
+                        let recovered: GenerationJobView | null = null;
+                        let expired = false;
+                        while (true) {
+                            if (cancelMode) {
+                                if (canvasUnmountedRef.current) {
+                                    handoff.rejected = undefined;
+                                    notifyCanvasHandoff(projectId, nodeId, operationId);
+                                    return;
+                                }
+                                const currentMeta = nodesRef.current.find((node) => node.id === nodeId)?.metadata;
+                                if (currentMeta?.generationOperationId !== operationId) return;
+                            } else if (Date.now() >= deadline) {
+                                break;
+                            }
+                            try {
+                                recovered = await getGenerationJobBySubmitId(attemptSubmitId);
+                                if (recovered) break;
+                            } catch (verifyError) {
+                                if (verifyError instanceof Error && /过期/.test(verifyError.message)) {
+                                    expired = true;
+                                    break;
+                                }
+                            }
+                            await new Promise((resolve) => setTimeout(resolve, 1500));
+                        }
+                        if (recovered) {
+                            // 取消态时 bindSubmittedJob 会识别 signal.aborted/cancellationPending 并调用 settleCanceledCanvasTask 补取消。
+                            bindSubmittedJob(recovered, submitted, model);
+                            if (submitted.owner && !cancelMode) {
+                                if (recovered.status === "succeeded") applyCanvasJobMedia(submitted.owner, recovered);
+                                else if (recovered.status === "cancelled") finishCanvasTask(submitted.owner, { kind: "cancelled" });
+                                else if (recovered.status === "failed") finishCanvasTask(submitted.owner, { kind: "error", error: generationJobFailure(recovered) });
+                                else if (!canvasUnmountedRef.current) scheduleCanvasTaskPoll(nodeId, submitted.owner, 100);
+                            }
+                            return;
+                        }
+                        if (cancelMode) {
+                            // 取消待确认只能由明确过期或服务端确认失败结束；否则保留 pending + cancellationPending，刷新后继续补取消。
+                            if (expired) {
+                                canvasOperationHandoffs.delete(operationKey);
+                                setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask
+                                    ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: undefined } } : node));
+                            } else if (!canvasUnmountedRef.current) {
+                                setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask
+                                    ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: true, generationCancellationPending: true, errorDetails: "提交结果待确认，稍后刷新继续核对" } } : node));
+                            }
+                            return;
+                        }
+                        if (!expired) {
+                            // 30 秒只是前端暂停等待，不能清除恢复信息：旧任务可能稍后才创建。
+                            // 保留 generationSubmissionPending / generationSubmitId，刷新后继续按 submitId 核对；只有 410 才进入可重试失败态。
+                            if (canvasUnmountedRef.current) {
+                                handoff.rejected = undefined;
+                                notifyCanvasHandoff(projectId, nodeId, operationId);
+                            } else {
+                                setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask
+                                    ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, generationSubmissionPending: true, generationCancellationPending: false, errorDetails: "提交结果待确认，稍后刷新继续核对" } } : node));
+                            }
+                            return;
+                        }
+                        finalError = new Error("原提交已过期，请重新发起");
+                    } else if (!signal.aborted && index + 1 < models.length && !isNonRetryableGenerationError(error)) {
+                        continue;
+                    }
                     if (canvasUnmountedRef.current) {
-                        handoff.rejected = error instanceof Error ? error.message : "任务提交失败";
+                        handoff.rejected = finalError instanceof Error ? finalError.message : "任务提交失败";
                         notifyCanvasHandoff(projectId, nodeId, operationId);
                     } else {
                         canvasOperationHandoffs.delete(operationKey);
                         setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask
-                            ? { ...node, metadata: { ...node.metadata, generationSubmissionPending: false, generationCancellationPending: false } } : node));
+                            ? { ...node, metadata: { ...node.metadata, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: finalError instanceof Error ? finalError.message : "任务提交失败" } } : node));
                     }
-                    throw error;
+                    throw finalError;
                 }
                 if (signal.aborted) throw new Error("生成已取消");
                 if (isGenerationUnfinishedError(error)) {
@@ -882,18 +1029,57 @@ function InfiniteCanvasPage() {
                 return;
             }
             if (!task) {
-                // 整页重载后不存在原 POST 的回调，不能无限加载，也不能擅自重提。
-                if (node.metadata.generationSubmissionPending) setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
-                    ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: "无法确认提交结果，请先核对任务记录" } } : item));
+                const wasCancelling = Boolean(node.metadata?.generationCancellationPending);
+                // 整页重载后不存在原 POST 的回调：有 submitId 就先只读核对，查到原任务则接上轮询，
+                // 查不到才允许重试；不能自动重发，也不能把“仍不确定”直接当失败。
+                if (node.metadata.generationSubmissionPending && node.metadata.generationSubmitId) {
+                    const submitId = node.metadata.generationSubmitId;
+                    void (async () => {
+                        const result = await pollGenerationBySubmitId(submitId, { timeoutMs: 30_000, intervalMs: 1_500 });
+                        if (result.status === "found") {
+                            const job = result.job;
+                            const kind = node.type === CanvasNodeType.Video ? ("video" as const) : node.type === CanvasNodeType.Audio ? ("audio" as const) : ("image" as const);
+                            const recoveredTask: CanvasGenerationTaskMetadata = { id: job.id, provider: "job", kind, model: job.model || "", createdAt: Date.now(), phase: "waiting" };
+                            const owner = { nodeId: node.id, task: recoveredTask, operationId };
+                            if (wasCancelling) {
+                                // 提交后立即停止再刷新：查到原任务时取消意图必须保留，立即补发取消并持续确认；
+                                // 不能只绑定任务后普通轮询，否则后台仍会跑完扣点。
+                                setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
+                                    ? bindCanvasTask(item, owner, true) : item));
+                                settleCanceledCanvasTask(owner);
+                                return;
+                            }
+                            setNodes((prev) => prev.map((item) => bindCanvasTask(item, owner, false)));
+                            scheduleCanvasTaskPoll(node.id, owner, 100);
+                        } else if (result.status === "expired") {
+                            setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
+                                ? { ...item, metadata: { ...item.metadata, status: wasCancelling ? NODE_STATUS_IDLE : NODE_STATUS_ERROR, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: wasCancelling ? undefined : "原提交已过期，请重新发起" } } : item));
+                          } else if (result.status === "timeout") {
+                              // 30 秒核对窗口结束只表示前端暂停等待：保留 generationSubmissionPending + generationSubmitId，
+                              // 以及取消意图 generationCancellationPending；避免旧任务稍后创建后无人取消或用户重试造成双重扣费。
+                              setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
+                                  ? { ...item, metadata: { ...item.metadata, status: wasCancelling ? NODE_STATUS_IDLE : NODE_STATUS_LOADING, generationSubmissionPending: true, generationCancellationPending: wasCancelling, errorDetails: "提交结果待确认，稍后刷新继续核对" } } : item));
+                          }
+                    })();
+                } else if (node.metadata.generationSubmissionPending) {
+                    setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
+                        ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: "无法确认提交结果，请先核对任务记录" } } : item));
+                }
                 return;
             }
             const owner = { nodeId: node.id, task, operationId };
+            if (node.metadata.generationCancellationPending) {
+                // 取消重试耗尽或取消结算未确认后刷新：节点仍有任务与取消意图，必须重新进入统一取消流程
+                // （补发取消并按 1/2/4/8 秒退避、保留取消态轮询），不能只做普通任务轮询。
+                settleCanceledCanvasTask(owner);
+                return;
+            }
             const key = backgroundCanvasTaskKey(projectId, owner);
             // 旧画布实例还在后台处理同一个任务时，新实例只等结果，不再开第二条轮询。
             if (backgroundCanvasTaskKeys.has(key)) return;
             scheduleCanvasTaskPoll(node.id, owner, 100);
         });
-    }, [projectId, projectLoaded, reconcileCanvasTaskHandoff, scheduleCanvasTaskPoll]);
+      }, [projectId, projectLoaded, reconcileCanvasTaskHandoff, scheduleCanvasTaskPoll, settleCanceledCanvasTask]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -3054,6 +3240,13 @@ function InfiniteCanvasPage() {
                 openConfigDialog(true);
                 return;
             }
+            // 同一节点的普通生成、重试、MJ 动作共用一把同步节点锁：在第一个 await 之前占住，
+            // 避免候选解析/参考图准备期间连点创建多个任务；不同节点互不影响，可以并行。
+            if (mjActionLocksRef.current.has(nodeId)) {
+                message.warning("节点上还有任务在进行中，请稍候");
+                return;
+            }
+            mjActionLocksRef.current.add(nodeId);
 
             // 插件节点声明了 useBuiltinPanel.writeBackToSelf:复用内置面板生成,但结果写回节点自身。
             // 目前支持 image 模式(全景等展示型节点),前缀由 useBuiltinPanel.promptPrefix 指定。
@@ -3090,6 +3283,7 @@ function InfiniteCanvasPage() {
                     }
                 } finally {
                     finishGenerationRequest(nodeId, controller);
+                    mjActionLocksRef.current.delete(nodeId);
                     if (!controller.signal.aborted) setRunningNodeId((current) => current === nodeId ? null : current);
                 }
                 return;
@@ -3333,19 +3527,20 @@ function InfiniteCanvasPage() {
                     return;
                 }
 
-                if (mode === "audio") {
-                    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
-                    const isEmptyAudioNode = sourceNode?.type === CanvasNodeType.Audio && !sourceNode.metadata?.content;
-                    const audioId = isEmptyAudioNode ? nodeId : nanoid();
-                    const parent = sourceNode?.position || { x: 0, y: 0 };
-                    const audioNode: CanvasNodeData = {
+                    if (mode === "audio") {
+                        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+                        const isEmptyAudioNode = sourceNode?.type === CanvasNodeType.Audio && !sourceNode.metadata?.content;
+                        const audioId = isEmptyAudioNode ? nodeId : nanoid();
+                        const audioOperationId = nanoid();
+                        const parent = sourceNode?.position || { x: 0, y: 0 };
+                        const audioNode: CanvasNodeData = {
                         id: audioId,
                         type: CanvasNodeType.Audio,
                         title: effectivePrompt.slice(0, 32) || "Generated Audio",
                         position: isEmptyAudioNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y + ((sourceNode?.height || spec.height) - spec.height) / 2 },
                         width: isEmptyAudioNode ? sourceNode.width : spec.width,
                         height: isEmptyAudioNode ? sourceNode.height : spec.height,
-                        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, ...buildAudioGenerationMetadata(generationConfig) },
+                            metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, generationOperationId: audioOperationId, ...buildAudioGenerationMetadata(generationConfig) },
                     };
                     pendingChildIds = [audioId];
                     setNodes((prev) =>
@@ -3353,21 +3548,17 @@ function InfiniteCanvasPage() {
                             ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode } : node))
                             : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
                     );
-                    if (!isEmptyAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
-                    const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
-                    try {
-                        const { items } = await requestAudioJob({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, effectivePrompt, {
-                            signal: controller.signal,
-                            onSubmitted: (job) => runningCanvasJobIdsRef.current.set(audioId, job.id),
-                        });
-                        const item = items[0];
-                        if (!item) throw new Error("音频生成任务没有返回音频");
-                        const audio: UploadedFile = { url: generationJobItemUrl(item), storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "audio/mpeg" };
-                        setNodes((prev) => prev.map((node) => (node.id === audioId ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt: effectivePrompt, ...buildAudioGenerationMetadata(generationConfig) } } : node)));
-                    } finally {
-                        runningCanvasJobIdsRef.current.delete(audioId);
-                        finishGenerationRequest(audioId, controller);
-                    }
+                        if (!isEmptyAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
+                        const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
+                        try {
+                            // 音频也走统一任务生命周期：持久化 submitId、保存 generationTask、支持按 submitId 恢复和用 jobId 取消。
+                            // 和图片/视频一样先解析用户模型候选，不能把 um:<id> 虚拟值直接送进音频请求。
+                            const audioModels = await resolveGenerationModels(generationConfig.model);
+                            await runCanvasMediaJob(audioId, audioOperationId, controller.signal, audioModels, { kind: "audio" },
+                                (model, options) => requestAudioJob({ ...generationConfig, model, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, effectivePrompt, options));
+                        } finally {
+                            finishGenerationRequest(audioId, controller);
+                        }
                     return;
                 }
 
@@ -3445,6 +3636,7 @@ function InfiniteCanvasPage() {
                 );
             } finally {
                 finishGenerationRequest(nodeId, runController);
+                mjActionLocksRef.current.delete(nodeId);
                 if (!runController.signal.aborted) setRunningNodeId((current) => (current === nodeId ? null : current));
             }
         },
@@ -3507,14 +3699,20 @@ function InfiniteCanvasPage() {
 	                          userModelId: isUserModelValue(savedImageMetadata.model || "") ? userModelIdOf(savedImageMetadata.model || "") : "",
 	                          mjSpeed: savedMjSpeed,
                       }
-                    : (() => {
-                          const retryConfig = { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
-                          return { ...retryConfig, userModelId: isUserModelValue(retryConfig.model) ? userModelIdOf(retryConfig.model) : "" };
-                      })();
+		    : (() => {
+		                          const retryConfig = { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
+		                          return { ...retryConfig, userModelId: isUserModelValue(retryConfig.model) ? userModelIdOf(retryConfig.model) : "" };
+		                      })();
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true);
                 return;
             }
+            // 动作重试已在上方交给 handleMjAction（它自己占锁）；普通重试在这里占同一把节点锁。
+            if (mjActionLocksRef.current.has(node.id)) {
+                message.warning("节点上还有任务在进行中，请稍候");
+                return;
+            }
+            mjActionLocksRef.current.add(node.id);
 
             const operationId = nanoid();
             setRunningNodeId(node.id);
@@ -3565,19 +3763,10 @@ function InfiniteCanvasPage() {
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {
-                    let audio: UploadedFile;
-                    try {
-                        const { items } = await requestAudioJob({ ...generationConfig, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, prompt, {
-                            signal: controller.signal,
-                            onSubmitted: (job) => runningCanvasJobIdsRef.current.set(node.id, job.id),
-                        });
-                        const item = items[0];
-                        if (!item) throw new Error("音频生成任务没有返回音频");
-                        audio = { url: generationJobItemUrl(item), storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "audio/mpeg" };
-                    } finally {
-                        runningCanvasJobIdsRef.current.delete(node.id);
-                    }
-                    setNodes((prev) => prev.map((entry) => (entry.id === node.id ? { ...entry, metadata: { ...entry.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(generationConfig) } } : entry)));
+                    setNodes((prev) => prev.map((entry) => (entry.id === node.id ? { ...entry, metadata: { ...entry.metadata, prompt, model: generationConfig.model, ...buildAudioGenerationMetadata(generationConfig) } } : entry)));
+                    const audioModels = await resolveGenerationModels(generationConfig.model);
+                    await runCanvasMediaJob(node.id, operationId, controller.signal, audioModels, { kind: "audio" },
+                        (model, options) => requestAudioJob({ ...generationConfig, model, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, prompt, options));
                     return;
                 }
 
@@ -3603,6 +3792,7 @@ function InfiniteCanvasPage() {
                 setNodes((prev) => prev.map((item) => (item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata.generationTask ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
             } finally {
                 finishGenerationRequest(node.id, controller);
+                mjActionLocksRef.current.delete(node.id);
                 if (!controller.signal.aborted) setRunningNodeId((current) => current === node.id ? null : current);
             }
         },

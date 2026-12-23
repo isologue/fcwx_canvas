@@ -214,13 +214,14 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
                 disabled={!isRunning && !canGenerate}
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={() => (isRunning ? onStop(node.id) : onGenerate(node.id))}
+                aria-busy={isRunning}
             >
                 <span className="inline-flex items-center gap-1.5">
                     {isRunning ? (
                         <>
                             <LoaderCircle className="size-4 animate-spin" />
-                            <Square className="size-3.5 fill-current" />
-                            <span>{t("canvas.configNode.stop")}</span>
+                            {node.metadata?.generationTask ? <Square className="size-3.5 fill-current" /> : null}
+                            <span>{node.metadata?.generationTask ? t("canvas.configNode.stop") : "准备中…"}</span>
                         </>
                     ) : (
                         <>
