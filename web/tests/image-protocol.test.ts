@@ -10,15 +10,47 @@ Object.defineProperty(globalThis, "localStorage", {
     value: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) },
 });
 
-const { defaultConfig } = await import("../src/stores/use-config-store");
+const { defaultConfig, useConfigStore, resolveModelRequestConfig } = await import("../src/stores/use-config-store");
 const { requestImageJob } = await import("../src/services/api/image");
+const { requestImageQuestion } = await import("../src/services/api/image");
 const { requestMidjourneyActionJob } = await import("../src/services/api/image");
 const { textGenerationApiPath } = await import("../src/services/api/image");
 const { createModelChannel } = await import("../src/stores/use-config-store");
 const { generationJobFailure, generationJobMidjourney } = await import("../src/services/api/generation-jobs");
+const { effectiveImageCount } = await import("../src/lib/image-generation-log");
+const { estimateUserModelCost, normalizeImagePricingParams } = await import("../src/stores/use-user-model-store");
+const { GROK_DEFAULT_EDIT_PROMPT } = await import("../src/lib/grok-image");
+const { synchronizeImageCandidateChannels } = await import("../src/hooks/use-model-protocol");
+
+for (const [resolution, size, requestSize, unit] of [
+    ["auto", "16:9", "1824x1024", 4], ["auto", "1:1", "1024x1024", 2],
+    ["1K", "2048x2048", "2048x2048", 4], ["auto", "auto", undefined, 1],
+    ["1K", "16:9", "1536x864", 2], ["2K", "16:9", "2048x1152", 4],
+    ["4K", "1024x1024", "1024x1024", 2], ["4K", "1:1", "2880x2880", 8],
+] as const) for (const edit of [false, true]) {
+    test(`79-P1-1 ${resolution}/${size}/edit=${edit}预估档位与实际JSON或multipart尺寸一致`, async () => {
+        const settings = { ...config("openai", "pic"), resolution, size, quality: "high", referenceImageRequestFormat: "form-data" as const };
+        const model = { id: "price", name: "price", capabilities: ["image"], creditCost: 1, billingMode: "per_call" as const, priceTiers: { "1K|high": 2, "2K|high": 4, "4K|high": 8 }, groupId: "g", groupName: "g" };
+        expect(estimateUserModelCost(model, { capability: "image", count: 1, resolution, size, quality: "high", apiFormat: "openai" })).toBe(unit);
+        await requestImageJob(settings, "test", edit ? [{ id: "ref", name: "ref.png", dataUrl: png, source: "upload" }] as any : []);
+        const requests = submitted.filter((request) => request.url.startsWith("/go-api/generation/jobs?"));
+        const request = requests[0];
+        expect(requests).toHaveLength(1);
+        expect(edit ? request.formData!.get("size") ?? undefined : request.body.size).toBe(requestSize);
+        expect(edit ? request.formData!.get("quality") : request.body.quality).toBe("high");
+    });
+}
+
+for (const billingMode of ["per_call", "per_second"] as const) for (const count of [1, 4]) {
+    test(`79-P2-1 ${billingMode}/${count}图片按独立任务数预估，视频不乘隐藏图片数`, () => {
+        const model = { id: "price", name: "price", capabilities: ["image", "video"], creditCost: 1, billingMode, priceTiers: { "1K|high": 2, "720p": 3 }, groupId: "g", groupName: "g" };
+        expect(estimateUserModelCost(model, { capability: "image", count, resolution: "1K", quality: "high", apiFormat: "openai", size: "1:1" })).toBe(count * 2);
+        expect(estimateUserModelCost(model, { capability: "video", quality: "720", seconds: 6 })).toBe(billingMode === "per_second" ? 18 : 3);
+    });
+}
 const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jSk0AAAAASUVORK5CYII=";
 
-type Sub = { url: string; body: Record<string, unknown> };
+type Sub = { url: string; body: Record<string, unknown>; formData?: FormData };
 const submitted: Sub[] = [];
 const originalFetch = globalThis.fetch;
 const originalLocalStorage = previousStorage;
@@ -40,10 +72,30 @@ function config(protocol: "openai" | "gemini", name: string) {
     } as typeof defaultConfig;
 }
 
+function grokConfig(overrides: Record<string, unknown> = {}) {
+    const base = config("openai", "grok-imagine-image-2.0");
+    const channel = { ...base.channels[0], apiFormat: "grok", baseUrl: "https://direct-iav.moai.wiki" };
+    return {
+        ...base,
+        apiFormat: "grok",
+        baseUrl: "https://direct-iav.moai.wiki",
+        channels: [channel],
+        size: "9:16",
+        resolution: "2K",
+        quality: "medium",
+        ...overrides,
+    } as typeof defaultConfig;
+}
+
 // 提交地址是相对路径加查询参数，这里取出上游地址。
 function upstreamUrl(url: string) {
     const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
     return new URLSearchParams(query).get("url") || "";
+}
+
+function queryParam(url: string, key: string) {
+    const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+    return new URLSearchParams(query).get(key) || "";
 }
 
 function stubFetch() {
@@ -51,7 +103,7 @@ function stubFetch() {
         // FormData 没法当 JSON 读，图片编辑的 multipart 分支单独处理。
         const raw = init?.body;
         const body = typeof raw === "string" ? (JSON.parse(raw) as Record<string, unknown>) : { __formData: true };
-        submitted.push({ url: String(url), body });
+        submitted.push({ url: String(url), body, ...(raw instanceof FormData ? { formData: raw } : {}) });
         return Response.json({ code: 0, data: { id: "job-1", status: "succeeded", stage: "done", progress: 100, storageKeys: [] } });
     }) as typeof fetch;
 }
@@ -325,4 +377,234 @@ test("REQUIRES_REVIEW failure exposes the upstream task id for manual review", (
     const backendMessage = "任务结果待确认（REQUIRES_REVIEW）：任务号 task_review_456，请保留任务号并联系管理员核对，不要重复提交";
     expect(generationJobFailure({ ...base, errorMessage: backendMessage, reviewTaskId: "task_review_456" })).toBe(backendMessage);
     expect(generationJobFailure({ ...base, reviewTaskId: undefined })).toBe("生成失败，请稍后重试");
+});
+
+test("grok 协议文生图按 xAI 文档发送 aspect_ratio / resolution / quality", async () => {
+    const cfg = grokConfig();
+    await requestImageJob(cfg, "一个美女");
+    expect(submitted).toHaveLength(1);
+    expect(upstreamUrl(submitted[0].url)).toBe("https://direct-iav.moai.wiki/v1/images/generations");
+    expect(submitted[0].body).toEqual({
+        model: "grok-imagine-image-2.0",
+        prompt: "一个美女",
+        aspect_ratio: "9:16",
+        resolution: "2k",
+        quality: "medium",
+        response_format: "url",
+        n: 1,
+    });
+    expect(submitted[0].body).not.toHaveProperty("size");
+    expect(submitted[0].body).not.toHaveProperty("output_format");
+    expect(submitted[0].body).not.toHaveProperty("background");
+});
+
+test("grok 协议字段默认值：文生图 auto→aspect_ratio=auto/1k/low，像素尺寸折算为支持的比例", async () => {
+    const autoCfg = grokConfig({ size: "auto", resolution: "auto", quality: "auto" });
+    await requestImageJob(autoCfg, "a cat");
+    expect(submitted[0].body).toMatchObject({ aspect_ratio: "auto", resolution: "1k", quality: "low", n: 1 });
+
+    const pixelCfg = grokConfig({ size: "1152x2048", resolution: "2K", quality: "medium" });
+    await requestImageJob(pixelCfg, "a cat");
+    expect(submitted[1].body).toMatchObject({ aspect_ratio: "9:16", resolution: "2k", quality: "medium" });
+});
+
+test("grok 协议单图图生图走 /v1/images/edits，image.url 用 data URI，日志参数脱敏", async () => {
+    const cfg = grokConfig({ size: "auto", resolution: "2K", quality: "auto" });
+    const ref = { id: "ref", name: "ref.png", type: "image/png", dataUrl: png };
+    await requestImageJob(cfg, "把背景换成蓝色", [ref]);
+    expect(submitted).toHaveLength(1);
+    expect(upstreamUrl(submitted[0].url)).toBe("https://direct-iav.moai.wiki/v1/images/edits");
+    expect(submitted[0].body).toEqual({
+        model: "grok-imagine-image-2.0",
+        prompt: "把背景换成蓝色",
+        resolution: "2k",
+        quality: "medium",
+        response_format: "url",
+        image: { url: png },
+    });
+    expect(submitted[0].body).not.toHaveProperty("aspect_ratio");
+    expect(submitted[0].body).not.toHaveProperty("n");
+    expect(submitted[0].body).not.toHaveProperty("images");
+    const logParams = JSON.parse(queryParam(submitted[0].url, "requestParams")) as { image?: { url?: string } };
+    expect(logParams.image).toEqual({ url: "[参考图 1]" });
+    expect(queryParam(submitted[0].url, "requestParams")).not.toContain("data:image");
+});
+
+test("grok 协议多图图生图用 images 数组（最多 5 张），日志参数为占位符", async () => {
+    const cfg = grokConfig();
+    const ref = { id: "ref", name: "ref.png", type: "image/png", dataUrl: png };
+    const ref2 = { id: "ref2", name: "ref2.png", type: "image/png", dataUrl: png };
+    await requestImageJob(cfg, "融合这两张图", [ref, ref2]);
+    expect(upstreamUrl(submitted[0].url)).toBe("https://direct-iav.moai.wiki/v1/images/edits");
+    expect(submitted[0].body).toMatchObject({
+        aspect_ratio: "9:16",
+        resolution: "2k",
+        quality: "medium",
+        images: [{ url: png }, { url: png }],
+    });
+    expect(submitted[0].body).not.toHaveProperty("image");
+    expect(submitted[0].body).not.toHaveProperty("n");
+    const logParams = JSON.parse(queryParam(submitted[0].url, "requestParams")) as { images?: Array<{ url?: string }> };
+    expect(logParams.images).toEqual([{ url: "[参考图 1]" }, { url: "[参考图 2]" }]);
+});
+
+test("grok 协议在发请求前拒绝蒙版、超过 5 张参考图、不支持的比例/分辨率/画质", async () => {
+    const cfg = grokConfig();
+    const ref = { id: "ref", name: "ref.png", type: "image/png", dataUrl: png };
+    await expect(requestImageJob(cfg, "a cat", [], ref)).rejects.toThrow("Grok 协议暂不支持蒙版局部重绘");
+    await expect(requestImageJob(cfg, "a cat", [ref, ref, ref, ref, ref, ref])).rejects.toThrow("Grok 协议最多支持 5 张参考图");
+    await expect(requestImageJob({ ...cfg, size: "9:21" }, "a cat")).rejects.toThrow("Grok 协议不支持比例 9:21");
+    await expect(requestImageJob({ ...cfg, resolution: "4K" }, "a cat")).rejects.toThrow("Grok 协议分辨率仅支持 1K、2K");
+    await expect(requestImageJob({ ...cfg, quality: "high" }, "a cat")).rejects.toThrow("Grok 协议画质仅支持 low、medium、auto");
+    expect(submitted).toHaveLength(0);
+});
+
+test("grok 渠道不会被自动推断成 OpenAI，并按用户数量生成多张（每任务仍单图）", () => {
+    const channel = createModelChannel({
+        id: "grok-test",
+        apiFormat: "grok",
+        apiFormatMode: "auto",
+        models: [{ name: "grok-imagine-image-2.0", capabilities: ["image"] }],
+    });
+    expect(channel.apiFormat).toBe("grok");
+    expect(channel.baseUrl).toBe("https://api.grok.com");
+    expect(effectiveImageCount("grok", 4)).toBe(4);
+});
+
+test("grok auto/缺省参数的价格预估与请求构造共用统一档位", () => {
+    const model = { id: "um-grok", name: "Grok", capabilities: ["image"], creditCost: 2, billingMode: "per_call" as const, priceTiers: { "1K|low": 1, "1K|medium": 5 }, groupId: "g", groupName: "G" };
+    const estimate = (resolution: string, quality: string, forEdit: boolean) => estimateUserModelCost(model, { capability: "image", count: effectiveImageCount("grok", 4), resolution, quality, apiFormat: "grok", forEdit });
+    // 文生图 auto→low；图生图 auto→medium；resolution auto→1k；选 4 张则按 4 个单图任务计。
+    expect(estimate("1K", "auto", false)).toBe(4);
+    expect(estimate("1K", "auto", true)).toBe(20);
+    expect(estimate("auto", "auto", false)).toBe(4);
+    expect(estimate("auto", "auto", true)).toBe(20);
+    expect(normalizeImagePricingParams("grok", { resolution: "1K", quality: "auto", forEdit: false })).toEqual({ resolution: "1k", quality: "low" });
+    expect(normalizeImagePricingParams("grok", { resolution: "auto", quality: "auto", forEdit: true })).toEqual({ resolution: "1k", quality: "medium" });
+    // 快速创作/画布实际调用方式：先用协议归一化，再按用户选择的有效数量 4 估算。
+    const pricing = normalizeImagePricingParams("grok", { resolution: "1K", quality: "auto", forEdit: false });
+    expect(estimateUserModelCost(model, { capability: "image", count: effectiveImageCount("grok", 4), resolution: pricing.resolution, quality: pricing.quality })).toBe(4);
+});
+
+test("托管 OpenAI/auto 渠道保留管理员协议，不因 grok 模型名被前端改写", () => {
+    const beforeStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
+    const managedChannel = {
+        id: "openai-grok",
+        name: "OpenAI 兼容渠道",
+        baseUrl: "https://api.openai.com",
+        apiKey: "__CANVAS_MANAGED_KEY__",
+        managedKey: true,
+        apiFormat: "openai" as const,
+        apiFormatMode: "auto" as const,
+        imageResponseFormat: "url" as const,
+        referenceImageRequestFormat: "url" as const,
+        supportsWorkflowId: false,
+        models: [{ name: "grok-imagine-image-2.0", capabilities: ["image"] }],
+    };
+    expect(createModelChannel(managedChannel).apiFormat).toBe("openai");
+    expect(createModelChannel({ ...managedChannel, apiFormat: "grok", apiFormatMode: "manual" }).apiFormat).toBe("grok");
+    const config = { ...defaultConfig, model: "openai-grok::grok-imagine-image-2.0", imageModel: "openai-grok::grok-imagine-image-2.0", channels: [managedChannel] };
+    useConfigStore.getState().replaceSharedConfig({ config: config as typeof defaultConfig, webdav: defaultConfig.webdavSync || ({} as never), canManage: true });
+    try {
+        const saved = useConfigStore.getState().config;
+        expect(saved.channels[0].apiFormat).toBe("openai");
+        const req = resolveModelRequestConfig(saved, "openai-grok::grok-imagine-image-2.0");
+        expect(req.apiFormat).toBe("openai");
+        // OpenAI/auto 仍按管理员配置走 OpenAI 的批量数量计划。
+        expect(effectiveImageCount(req.apiFormat, 4)).toBe(4);
+    } finally {
+        useConfigStore.getState().replaceSharedConfig({ config: defaultConfig, webdav: {} as never, canManage: false });
+        if (beforeStorage) Object.defineProperty(globalThis, "localStorage", beforeStorage);
+        else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+});
+
+test("grok 图生图仅有参考图且提示词为空时补充统一默认提示词", async () => {
+    const cfg = grokConfig({ size: "auto", resolution: "1K", quality: "auto" });
+    const ref = { id: "ref", name: "ref.png", type: "image/png", dataUrl: png };
+    await requestImageJob(cfg, "   ", [ref]);
+    expect(submitted).toHaveLength(1);
+    expect(upstreamUrl(submitted[0].url)).toBe("https://direct-iav.moai.wiki/v1/images/edits");
+    expect(String((submitted[0].body as { prompt?: unknown }).prompt)).toContain(GROK_DEFAULT_EDIT_PROMPT);
+    expect(submitted[0].body).toMatchObject({ resolution: "1k", quality: "medium" });
+});
+
+test("图片返回格式默认不指定：文生图请求不传 response_format，仅显式 URL/Base64 才传", async () => {
+    expect(defaultConfig.imageResponseFormat).toBe("");
+    const base = config("openai", "gpt-image-2");
+    const withFormat = (format: "" | "url" | "b64_json" | undefined) =>
+        ({
+            ...base,
+            imageResponseFormat: format,
+            channels: [{ ...base.channels[0], imageResponseFormat: format }],
+        }) as typeof defaultConfig;
+
+    await requestImageJob(withFormat(""), "a cat");
+    await requestImageJob(withFormat("url"), "a cat");
+    await requestImageJob(withFormat("b64_json"), "a cat");
+    // 旧配置缺少该字段时也按「不指定」处理，不能偷偷补成 url。
+    await requestImageJob(withFormat(undefined), "a cat");
+
+    expect(submitted).toHaveLength(4);
+    expect(submitted[0].body).not.toHaveProperty("response_format");
+    expect(submitted[1].body.response_format).toBe("url");
+    expect(submitted[2].body.response_format).toBe("b64_json");
+    expect(submitted[3].body).not.toHaveProperty("response_format");
+});
+
+test("图片返回格式不指定时 multipart 图生图也不传 response_format 字段", async () => {
+    const base = config("openai", "gpt-image-2");
+    const ref = { id: "ref", name: "ref.png", type: "image/png", dataUrl: png };
+    const withFormat = (format: "" | "url") =>
+        ({
+            ...base,
+            imageResponseFormat: format,
+            referenceImageRequestFormat: "form-data",
+            channels: [{ ...base.channels[0], imageResponseFormat: format, referenceImageRequestFormat: "form-data" }],
+        }) as typeof defaultConfig;
+
+    await requestImageJob(withFormat(""), "edit a cat", [ref]);
+    await requestImageJob(withFormat("url"), "edit a cat", [ref]);
+    expect(submitted).toHaveLength(2);
+    expect(submitted[0].formData).toBeDefined();
+    expect(submitted[0].formData!.has("response_format")).toBe(false);
+    expect(submitted[0].formData!.has("image[]")).toBe(true);
+    expect(submitted[1].formData!.get("response_format")).toBe("url");
+});
+
+test("渠道默认图片返回格式为空，旧配置缺失字段也归一为不指定；createModelChannel 保留显式配置", () => {
+    expect(createModelChannel({ imageResponseFormat: undefined as never }).imageResponseFormat).toBe("");
+    expect(createModelChannel({ imageResponseFormat: "" }).imageResponseFormat).toBe("");
+    expect(createModelChannel({ imageResponseFormat: "url" }).imageResponseFormat).toBe("url");
+    expect(createModelChannel({ imageResponseFormat: "b64_json" }).imageResponseFormat).toBe("b64_json");
+});
+
+for (const protocol of ["openai", "gemini"] as const) for (const charged of [true, false]) {
+    test(`P3-1 ${protocol}文本流在首段前记录服务端实际扣点=${charged}`, async () => {
+        const cfg = config(protocol, "chat"); cfg.channels[0]!.models[0]!.capabilities = ["text"];
+        const order: string[] = [];
+        globalThis.fetch = (async (url) => {
+            if (!String(url).startsWith("/api/ai-proxy")) return Response.json({ code: 0 });
+            const payload = protocol === "gemini" ? { candidates: [{ content: { parts: [{ text: "answer" }] } }] } : { type: "response.output_text.delta", delta: "answer" };
+            return new Response("data: " + JSON.stringify(payload) + "\n\n", { headers: { "content-type": "text/event-stream", "x-canvas-platform-charged": charged ? "1" : "0" } });
+        }) as typeof fetch;
+        await requestImageQuestion(cfg, [{ role: "user", content: "hello" }], () => { order.push("delta"); }, { onPostStarted: () => { order.push("post"); }, onBilling: (value) => { order.push("charged:" + value); } });
+        expect(order.slice(0, 2)).toEqual(["post", "charged:" + charged]); expect(order).toContain("delta");
+    });
+}
+
+test("93-P2-1 图片候选渠道同步把停止信号传给共享渠道 GET，迟到回执不应用", async () => {
+    const channel = config("openai", "pic").channels[0]!, controller = new AbortController(), gate = Promise.withResolvers<void>();
+    const candidate = { modelId: "test::pic", apiFormat: "openai" } as any;
+    let receivedSignal: AbortSignal | undefined;
+    globalThis.fetch = (async (_url, options) => {
+        receivedSignal = options?.signal as AbortSignal; await gate.promise;
+        return Response.json({ code: 0, data: { config: { channels: [channel] } } });
+    }) as typeof fetch;
+    const pending = synchronizeImageCandidateChannels([], [candidate], controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort(); gate.resolve();
+    await expect(pending).rejects.toThrow();
+    expect(receivedSignal).toBe(controller.signal); expect(receivedSignal?.aborted).toBe(true);
 });

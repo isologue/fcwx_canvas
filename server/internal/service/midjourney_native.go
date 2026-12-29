@@ -65,6 +65,34 @@ func normalizeNativeMidjourneyImagineBody(body []byte, mode string) ([]byte, str
 	return raw, prompt, nil
 }
 
+// withNativeMidjourneyLogParams 把实际发给上游的原生请求字段并入调用日志参数，
+// 让 ai_call_logs.request_params 能还原真实的 model/mode/prompt（或 action），
+// 与 generation_jobs.body_bytes、midjourney_mode 对齐；base64Array 不写入日志。
+func withNativeMidjourneyLogParams(paramsRaw, body []byte, mode string) []byte {
+	params := map[string]any{}
+	if len(paramsRaw) > 0 {
+		_ = json.Unmarshal(paramsRaw, &params)
+	}
+	var actual map[string]any
+	if len(body) > 0 {
+		_ = json.Unmarshal(body, &actual)
+	}
+	for key, value := range actual {
+		if key == "base64Array" {
+			continue
+		}
+		params[key] = value
+	}
+	if mode != "" {
+		params["mode"] = mode
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return paramsRaw
+	}
+	return raw
+}
+
 // parseNativeMidjourneyActionBody 解析原生动作请求：需要父任务号（用于回源校验）与动作 ID。
 // 前端可能传 {taskId, action} 或 {taskId, customId}；上游最终只收 {model:"midjourney", action}。
 func parseNativeMidjourneyActionBody(body []byte) (taskID, actionID string, err error) {

@@ -8,6 +8,8 @@ import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import { useModelProtocol } from "@/hooks/use-model-protocol";
+import { clampVideoQuality, clampVideoSeconds, computeVideoSize, miniMaxModelResolution, miniMaxSizes, miniMaxVideoRatio, normalizeVideoResolutionValue, VIDEO_SECONDS_MAX } from "@/lib/media-size";
+export { normalizeVideoResolutionValue } from "@/lib/media-size";
 
 const resolutionOptions = [
     { value: "720", label: "720p" },
@@ -28,20 +30,10 @@ const sizeOptions = [
     { value: "auto", labelKey: "auto", width: 0, height: 0 },
 ];
 
-const secondOptions = [6, 10, 12, 16, 20];
+const secondOptions = [6, 10, 12, 16, 20, 30];
 const miniMaxResolutionOptions = ["480", "768", "1080", "2K", "4K"];
-const miniMaxRatioOptions = ["16:9", "9:16", "1:1", "2:3", "3:2", "3:4", "4:3", "21:9"];
+const miniMaxRatioOptions = Object.keys(miniMaxSizes);
 const miniMaxHighResolutionWorkflows = new Set(["none", "cf-multi-reference", "cf-fl2v", "cf-mj"]);
-const miniMaxSizes: Record<string, Record<string, string>> = {
-    "16:9": { "480": "864x480", "768": "1376x768", "1080": "1920x1088" },
-    "9:16": { "480": "480x864", "768": "768x1376", "1080": "1088x1920" },
-    "1:1": { "480": "640x640", "768": "1024x1024", "1080": "1440x1440" },
-    "2:3": { "480": "544x800", "768": "832x1248", "1080": "1184x1760" },
-    "3:2": { "480": "800x544", "768": "1248x832", "1080": "1760x1184" },
-    "3:4": { "480": "576x736", "768": "896x1184", "1080": "1248x1664" },
-    "4:3": { "480": "736x576", "768": "1184x896", "1080": "1664x1248" },
-    "21:9": { "480": "992x416", "768": "1568x672", "1080": "2208x960" },
-};
 const miniMaxWorkflowOptions = [
     { value: "none", label: "无" },
     { value: "auto", label: "自动" },
@@ -70,19 +62,19 @@ export function VideoSettingsPanel({ model, config, onConfigChange, theme, showT
     const { t } = useTranslation();
     const selectedModel = model || config.videoModel || config.model;
     // 用户模型（um:）的协议在候选渠道上，解析后按协议渲染参数面板。
-    const protocol = useModelProtocol(selectedModel);
+    const protocol = useModelProtocol(selectedModel, "video");
     const baseRequestConfig = resolveModelRequestConfig(config, selectedModel);
     const requestConfig = protocol.apiFormat
         ? { ...baseRequestConfig, apiFormat: protocol.apiFormat as AiConfig["apiFormat"], supportsWorkflowId: protocol.supportsWorkflowId || baseRequestConfig.supportsWorkflowId }
         : baseRequestConfig;
     if (requestConfig.apiFormat === "minimax") {
-        return <MiniMaxVideoSettingsPanel model={selectedModel} config={requestConfig} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} />;
+        return <MiniMaxVideoSettingsPanel model={protocol.modelName || selectedModel} config={requestConfig} onConfigChange={onConfigChange} theme={theme} showTitle={showTitle} className={className} />;
     }
     const availableResolutions = requestConfig.apiFormat === "sd" ? sdResolutionOptions : resolutionOptions;
-    const seconds = config.videoSeconds || "6";
+    const seconds = clampVideoSeconds(config.videoSeconds);
     const size = normalizeVideoSizeValue(config.size);
     const dimensions = readSizeDimensions(size);
-    const resolution = normalizeVideoResolutionValue(config.vquality);
+    const resolution = clampVideoQuality(config.vquality, requestConfig.apiFormat);
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 720));
         onConfigChange("size", `${key === "width" ? next : dimensions.width}x${key === "height" ? next : dimensions.height}`);
@@ -137,7 +129,7 @@ export function VideoSettingsPanel({ model, config, onConfigChange, theme, showT
                                 {value}s
                             </OptionPill>
                         ))}
-                        <NumberInput value={seconds} min={1} max={20} theme={theme} onChange={(value) => onConfigChange("videoSeconds", value)} />
+                        <NumberInput value={seconds} min={1} max={VIDEO_SECONDS_MAX} theme={theme} onChange={(value) => onConfigChange("videoSeconds", value)} />
                     </div>
                 </SettingGroup>
             </div>
@@ -149,11 +141,11 @@ function MiniMaxVideoSettingsPanel({ model, config, onConfigChange, theme, showT
     const { t } = useTranslation();
     const modelResolution = miniMaxModelResolution(model);
     const resolution = modelResolution || (miniMaxResolutionOptions.includes(normalizeVideoResolutionValue(config.vquality)) ? normalizeVideoResolutionValue(config.vquality) : "768");
-    const ratio = normalizeMiniMaxRatio(config.size);
+    const ratio = miniMaxVideoRatio(config.size);
     const highResolution = isMiniMaxHighResolution(resolution);
     const customSize = !highResolution && /^\d+x\d+$/i.test(config.size || "");
     const dimensions = readSizeDimensions(customSize ? config.size : miniMaxSizeFor(ratio, resolution));
-    const seconds = String(Math.max(1, Math.min(15, Math.floor(Number(config.videoSeconds) || 6))));
+    const seconds = clampVideoSeconds(config.videoSeconds);
     const workflowId = config.videoWorkflowId || "none";
     useEffect(() => {
         if (modelResolution && config.vquality !== modelResolution) onConfigChange("vquality", modelResolution);
@@ -231,7 +223,7 @@ function MiniMaxVideoSettingsPanel({ model, config, onConfigChange, theme, showT
                             </OptionPill>
                         ))}
                     </div>
-                    <NumberInput value={seconds} min={1} max={15} theme={theme} onChange={(value) => onConfigChange("videoSeconds", value)} />
+                    <NumberInput value={seconds} min={1} max={VIDEO_SECONDS_MAX} theme={theme} onChange={(value) => onConfigChange("videoSeconds", value)} />
                 </SettingGroup>
             </div>
         </ImageSettingsTheme>
@@ -260,28 +252,7 @@ export function videoSecondsLabel(value: string) {
 export function normalizeVideoSizeValue(value: string) {
     if (value === "auto") return "auto";
     if (/^\d+x\d+$/.test(value || "")) return value;
-    return ["9:16", "2:3", "3:4"].includes(value) ? "720x1280" : "1280x720";
-}
-
-export function normalizeVideoResolutionValue(value: string) {
-    if (value === "480p" || value === "low") return "480";
-    if (value === "720p" || value === "auto" || value === "high" || value === "medium") return "720";
-    return value.replace(/p$/i, "") || "720";
-}
-
-function normalizeMiniMaxRatio(value: string) {
-    if (miniMaxRatioOptions.includes(value)) return value;
-    const match = value.match(/^(\d+)x(\d+)$/);
-    if (!match) return "16:9";
-    const width = Number(match[1]);
-    const height = Number(match[2]);
-    if (!width || !height) return "16:9";
-    const currentRatio = width / height;
-    return miniMaxRatioOptions.reduce((best, item) => {
-        const [ratioWidth, ratioHeight] = item.split(":").map(Number);
-        const [bestWidth, bestHeight] = best.split(":").map(Number);
-        return Math.abs(ratioWidth / ratioHeight - currentRatio) < Math.abs(bestWidth / bestHeight - currentRatio) ? item : best;
-    }, miniMaxRatioOptions[0]);
+    return computeVideoSize("720", value || "16:9");
 }
 
 function miniMaxSizeFor(ratio: string, resolution: string) {
@@ -291,12 +262,6 @@ function miniMaxSizeFor(ratio: string, resolution: string) {
 
 function isMiniMaxHighResolution(value: string) {
     return value === "2K" || value === "4K";
-}
-
-function miniMaxModelResolution(model: string | undefined) {
-    const matched = String(model || "").match(/(?:^|[^a-z0-9])(480|768|1080)p?(?:$|[^a-z0-9])|(?:^|[^a-z0-9])(2k|4k)(?:$|[^a-z0-9])/i);
-    if (!matched) return undefined;
-    return (matched[1] || matched[2]).toUpperCase();
 }
 
 function OptionPill({ selected, disabled = false, theme, onClick, children }: { selected: boolean; disabled?: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode }) {

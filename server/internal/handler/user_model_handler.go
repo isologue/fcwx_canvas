@@ -37,7 +37,7 @@ func (h *UserModelHandler) PublicList(c *gin.Context) {
 
 // Resolve 返回某个用户模型按顺序可用的渠道模型，前端据此做失败重试。
 func (h *UserModelHandler) Resolve(c *gin.Context) {
-	candidates, err := h.service.ResolveCandidates(c.Param("id"))
+	candidates, err := h.service.ResolveCandidates(c.Param("id"), c.Query("capability"))
 	if err != nil {
 		response.Fail(c, 400, err.Error())
 		return

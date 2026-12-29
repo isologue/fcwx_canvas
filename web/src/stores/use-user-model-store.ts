@@ -2,7 +2,9 @@
 
 import { create } from "zustand";
 
+import { normalizeGrokImagePricing } from "@/lib/grok-image";
 import { imageSizePresets } from "@/lib/media-size";
+import { resolveRequestSize } from "@/lib/image-request-size";
 
 export type UserModelItem = {
     id: string;
@@ -10,6 +12,7 @@ export type UserModelItem = {
     capabilities: string[];
     creditCost: number;
     billingMode: "per_call" | "per_second";
+    pricingVersion?: string;
 	priceTiers?: Record<string, number>;
 	defaultQuality?: string;
 	/** MJ 原生协议 Fast 倍率（例如 2 表示 Fast 按 Relax 价格 ×2）；后台默认 2。 */
@@ -24,7 +27,7 @@ export type UserModelGroup = {
     models: UserModelItem[];
 };
 
-export type ResolvedCandidate = { channelId: string; modelId: string; modelName: string; apiFormat?: string };
+export type ResolvedCandidate = { channelId: string; modelId: string; modelName: string; apiFormat?: string; capabilities?: string[]; pricing?: Pick<UserModelItem, "creditCost" | "billingMode" | "priceTiers" | "defaultQuality" | "mjFastMultiplier" | "pricingVersion"> };
 
 /** 用户模型的取值前缀，避免和渠道模型 id（"<channelId>::<model>"）混淆。 */
 export const USER_MODEL_PREFIX = "um:";
@@ -102,8 +105,8 @@ export function userModelMjFastMultiplier(model?: Pick<UserModelItem, "mjFastMul
 
 /**
  * 预估一次生成消耗的点数：
- * - 按次计费 × 数量（图片张数）
- * - 按秒计费 × 时长（视频秒数）
+ * - 每任务单价 × 独立任务数（图片张数）
+ * - 按秒计费另外 × 每任务时长（缺省 1 秒）
  * 没有用户模型（渠道调试模式）或免费时返回 0。
  */
 export function normalizeUserModelQuality(value?: string) {
@@ -166,9 +169,10 @@ export function userModelImageUnitPrice(model: UserModelItem | undefined, resolu
         // 后端只让未配置的档位继承基础价；全部配置时不再把基础价作为额外候选。
         return hasMissingTier ? Math.max(model.creditCost, ...values) : Math.max(...values);
     }
-    return userModelUnitPrice(model);
+    return model.creditCost;
 }
 
+/** 视频单价（含默认视频档）；其它能力不得调用此函数取默认价。 */
 export function userModelUnitPrice(model: UserModelItem | undefined, quality?: string) {
     if (!model) return 0;
     const key = normalizeUserModelQuality(quality);
@@ -181,11 +185,49 @@ export function userModelUnitPrice(model: UserModelItem | undefined, quality?: s
     return model.creditCost;
 }
 
-export function estimateUserModelCost(model?: UserModelItem, options?: { count?: number; seconds?: number; quality?: string; resolution?: string }) {
+/**
+ * 图片计费参数归一化：OpenAI 复用请求的最终像素，Grok 复用协议默认值；
+ * 其它协议保持原始参数（由后端按各自规则解析）。
+ */
+export function normalizeImagePricingParams(apiFormat: string | undefined, options: { resolution?: string; quality?: string; size?: string; forEdit?: boolean } = {}) {
+    if (apiFormat === "midjourney") return { resolution: undefined, quality: undefined };
+    if (apiFormat === "grok") return normalizeGrokImagePricing(options, Boolean(options.forEdit));
+    if (apiFormat === "openai" && options.size !== undefined) {
+        // 与真正 JSON / multipart 请求共用尺寸解析；Auto + 比例与自定义像素不能按选择器上的档位估价。
+        let size: string | undefined;
+        try { size = resolveRequestSize(options.size, options.resolution); } catch { /* 编辑中的非法尺寸仍由提交入口拒绝，不让预估导致页面崩溃。 */ }
+        return { resolution: size, quality: options.quality };
+    }
+    return { resolution: options.resolution, quality: options.quality };
+}
+
+export type UserModelCostOptions = {
+    capability?: "image" | "video" | "audio" | "text" | "file";
+    count?: number;
+    seconds?: number;
+    quality?: string;
+    resolution?: string;
+    /** 图片最终比例或自定义像素；只供图片协议解析，不用于视频。 */
+    size?: string;
+    /** 图片请求实际使用的协议；OpenAI / Grok 需要按协议归一化档位。 */
+    apiFormat?: string;
+    /** Grok：本次是否携带参考图走 /images/edits（编辑默认 quality=medium）。 */
+    forEdit?: boolean;
+};
+
+export function estimateUserModelCost(model?: UserModelItem, options?: UserModelCostOptions) {
     if (!model) return 0;
-    const unitPrice = options?.resolution ? userModelImageUnitPrice(model, options.resolution, options.quality) : userModelUnitPrice(model, options?.quality);
+    const pricing = normalizeImagePricingParams(options?.apiFormat, {
+        resolution: options?.resolution,
+        size: options?.size,
+        quality: options?.quality,
+        forEdit: options?.forEdit,
+    });
+    const unitPrice = options?.capability === "image" ? userModelImageUnitPrice(model, pricing.resolution, pricing.quality)
+        : options?.capability === "video" ? userModelUnitPrice(model, pricing.quality) : model.creditCost;
     if (unitPrice <= 0) return 0;
-    const units = model.billingMode === "per_second" ? Math.max(1, Math.round(options?.seconds || 1)) : Math.max(1, Math.round(options?.count || 1));
+    // count 表示独立请求数；图片每个任务未传时长，按秒配置也须逐个累加一单位。
+    const units = Math.max(1, Math.round(options?.count || 1)) * (model.billingMode === "per_second" ? Math.max(1, Math.round(options?.seconds || 1)) : 1);
     return Math.round(unitPrice * units * 100) / 100;
 }
 
@@ -200,14 +242,24 @@ export function findUserModel(groups: UserModelGroup[], value?: string | null) {
 }
 
 /** 拉取某个用户模型可用的渠道模型（已按重试顺序排好）。 */
-export async function resolveUserModelCandidates(userModelId: string): Promise<ResolvedCandidate[]> {
+export async function resolveUserModelCandidates(userModelId: string, options?: { throwOnError?: boolean; signal?: AbortSignal; capability?: string }): Promise<ResolvedCandidate[]> {
     try {
-        const payload = (await fetch(`/go-api/user-models/${encodeURIComponent(userModelId)}/candidates`, { cache: "no-store" }).then((res) => res.json())) as {
+        const query = options?.capability ? `?capability=${encodeURIComponent(options.capability)}` : "";
+        const response = await fetch(`/go-api/user-models/${encodeURIComponent(userModelId)}/candidates${query}`, { cache: "no-store", signal: options?.signal });
+        const payload = (await response.json()) as {
             code: number;
             data?: { candidates?: ResolvedCandidate[] };
         };
-        return payload.code === 0 ? payload.data?.candidates || [] : [];
-    } catch {
+        if (!response.ok || payload.code !== 0) throw new Error("候选渠道查询失败");
+        options?.signal?.throwIfAborted();
+        const candidates = payload.data?.candidates || [];
+        const pricing = candidates[0]?.pricing;
+        if (pricing) useUserModelStore.setState((state) => ({
+            groups: state.groups.map((group) => ({ ...group, models: group.models.map((item) => item.id === userModelId ? { ...item, ...pricing } : item) })),
+        }));
+        return options?.capability ? candidates.filter((candidate) => !candidate.capabilities || candidate.capabilities.includes(options.capability!)) : candidates;
+    } catch (error) {
+        if (options?.signal?.aborted || options?.throwOnError) throw error;
         return [];
     }
 }

@@ -26,7 +26,6 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
     const { t } = useTranslation();
     const maskCanvasRef = useRef<HTMLCanvasElement>(null);
     const previewCanvasRef = useRef<HTMLCanvasElement>(null);
-    const imageRef = useRef<HTMLImageElement>(null);
     const drawingRef = useRef<{ active: boolean; stroke: MaskStroke | null }>({ active: false, stroke: null });
     const brushAdjustRef = useRef<{ active: boolean; pointerId: number; startX: number; startSize: number; previewX: number; previewY: number } | null>(null);
     const historyRef = useRef<MaskStroke[]>([]);
@@ -206,11 +205,11 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
     const submit = (generate: boolean) => {
         const nextPrompt = prompt.trim();
         const canvas = maskCanvasRef.current;
-        const element = imageRef.current;
         if (!nextPrompt) return setError(t("canvas.editors.maskPromptRequired"));
-        if (!canvas || !element) return;
-        if (!canvasHasPaint(canvas)) return setError(t("canvas.editors.maskRequired"));
-        onConfirm({ prompt: nextPrompt, maskDataUrl: buildMaskOverlay(element, canvas), generate });
+        if (!canvas) return;
+        const maskDataUrl = buildEditMask(canvas);
+        if (!maskDataUrl) return setError(t("canvas.editors.maskRequired"));
+        onConfirm({ prompt: nextPrompt, maskDataUrl, generate });
     };
 
     return (
@@ -227,7 +226,7 @@ export function CanvasNodeMaskEditDialog({ dataUrl, open, onClose, onConfirm }: 
                                 <>
                                     <canvas ref={maskCanvasRef} width={image.width} height={image.height} className="hidden" />
                                     <div className="absolute left-0 top-0 [backface-visibility:hidden]" style={viewport.mediaStyle}>
-                                        <img ref={imageRef} src={dataUrl} alt="" className="absolute inset-0 block h-full w-full bg-transparent object-contain" draggable={false} />
+                                        <img src={dataUrl} alt="" className="absolute inset-0 block h-full w-full bg-transparent object-contain" draggable={false} />
                                         <canvas
                                             ref={previewCanvasRef}
                                             width={image.width}
@@ -403,33 +402,23 @@ function replayMask(strokes: MaskStroke[], maskCanvas: HTMLCanvasElement | null,
     }
 }
 
-function canvasHasPaint(canvas: HTMLCanvasElement) {
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return false;
-    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+// 蓝色覆盖层只用于预览。提交的 PNG 只用选区，不混入原图（包括原图自身的透明度）。
+function buildEditMask(selection: HTMLCanvasElement) {
+    const pixels = selection.getContext("2d", { willReadFrequently: true })?.getImageData(0, 0, selection.width, selection.height);
+    if (!pixels) return "";
+    const { data } = pixels;
+    let painted = false;
     for (let index = 3; index < data.length; index += 4) {
-        if (data[index] > 0) return true;
+        const selected = data[index] > 0;
+        if (selected) painted = true;
+        data[index] = selected ? 0 : 255;
     }
-    return false;
-}
-
-function buildMaskOverlay(image: HTMLImageElement, selectionCanvas: HTMLCanvasElement) {
+    if (!painted) return "";
     const canvas = document.createElement("canvas");
-    canvas.width = selectionCanvas.width;
-    canvas.height = selectionCanvas.height;
+    canvas.width = selection.width;
+    canvas.height = selection.height;
     const context = canvas.getContext("2d");
-    if (!context) return selectionCanvas.toDataURL("image/png");
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const overlay = document.createElement("canvas");
-    overlay.width = canvas.width;
-    overlay.height = canvas.height;
-    const overlayContext = overlay.getContext("2d");
-    if (!overlayContext) return canvas.toDataURL("image/png");
-    overlayContext.drawImage(selectionCanvas, 0, 0);
-    overlayContext.globalCompositeOperation = "source-in";
-    overlayContext.fillStyle = maskOverlayColor;
-    overlayContext.fillRect(0, 0, overlay.width, overlay.height);
-    context.globalAlpha = maskOverlayAlpha;
-    context.drawImage(overlay, 0, 0);
+    if (!context) return "";
+    context.putImageData(pixels, 0, 0);
     return canvas.toDataURL("image/png");
 }

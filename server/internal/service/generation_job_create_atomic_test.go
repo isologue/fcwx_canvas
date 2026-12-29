@@ -33,7 +33,7 @@ func seedBillingChain(t *testing.T, db *gorm.DB) {
 	rows := []any{
 		&model.Channel{ID: "ch-atomic", Name: "本地渠道", BaseURL: "http://127.0.0.1", Enabled: true},
 		&model.ChannelCredential{ID: "cred-atomic", ChannelID: "ch-atomic", Name: "密钥", APIKeyCipher: "x", Enabled: true},
-		&model.ChannelModel{ID: "cm-atomic", CredentialID: "cred-atomic", ModelName: "test-model", Enabled: true},
+		&model.ChannelModel{ID: "cm-atomic", CredentialID: "cred-atomic", ModelName: "test-model", Capabilities: []string{"image", "video", "audio", "text", "file"}, Enabled: true},
 		&model.UserModelGroup{ID: "g-atomic", Name: "分组", Enabled: true},
 		&model.UserModel{ID: "um-atomic", GroupID: "g-atomic", Name: "测试模型", Enabled: true, CreditCost: 100, BillingMode: "per_call"},
 		&model.UserModelCandidate{ID: "umc-atomic", UserModelID: "um-atomic", ChannelModelID: "cm-atomic"},

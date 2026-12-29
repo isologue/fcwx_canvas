@@ -31,7 +31,7 @@ export function generationReferenceUrls(context: { referenceImages: ReferenceIma
 }
 
 export async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
-    if (metadata.generationType !== "edit") return [];
+    if (metadata.generationType !== "edit" && metadata.generationType !== "mask") return [];
     if (!metadata.references?.length) return null;
     const references = await Promise.all(
         metadata.references.map(async (url, index) => {
@@ -88,6 +88,10 @@ export async function hydrateAssistantImages(sessions: CanvasAssistantSession[])
     );
 }
 
+export function getTextGenerationCount(count?: number) {
+    return Math.max(1, Math.min(15, Math.floor(Number(count) || 1)));
+}
+
 export function getGenerationCount(count: string) {
     return Math.max(1, Math.min(500, Math.floor(Math.abs(Number(count)) || 1)));
 }
@@ -122,7 +126,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node?.metadata?.audioInstructions || config.audioInstructions || defaultConfig.audioInstructions,
-        count: String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
+        count: mode === "text" ? String(node?.type === CanvasNodeType.Config ? getTextGenerationCount(node.metadata?.textCount) : 1) : String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
     };
 }
 
@@ -133,6 +137,7 @@ export function hasResumableVideoTask(node: CanvasNodeData) {
 export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
     return nodes.map((node) => {
         if (node.metadata?.status !== "loading" || node.metadata.generationTask || node.metadata.generationSubmissionPending) return node;
+        if (node.type === CanvasNodeType.Config && node.metadata.generationPreparationPending) return { ...node, metadata: { ...node.metadata, generationPreparationPending: undefined, status: "idle" as const, errorDetails: undefined } };
         if (node.type === CanvasNodeType.Image && node.metadata.storageKey) return { ...node, metadata: { ...node.metadata, status: "success" as const, errorDetails: undefined } };
         return { ...node, metadata: { ...node.metadata, status: "error" as const, errorDetails: "页面刷新后生成已中断，请重新生成。" } };
     });

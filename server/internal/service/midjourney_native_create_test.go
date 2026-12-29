@@ -108,8 +108,91 @@ func TestCreateMidjourneyNativeImagineNormalizesRequestAndBillsHD(t *testing.T) 
 		t.Fatalf("任务视图应返回 midjourneyMode=fast，实际 %q", view.MidjourneyMode)
 	}
 	var params map[string]any
-	if err := json.Unmarshal(job.RequestParams, &params); err != nil || params["prompt"] != "a cat --hd" {
-		t.Fatalf("调用日志应记录服务端解析的 prompt: %s err=%v", string(job.RequestParams), err)
+	if err := json.Unmarshal(job.RequestParams, &params); err != nil {
+		t.Fatalf("解析调用日志参数失败: %s err=%v", string(job.RequestParams), err)
+	}
+	if params["model"] != "midjourney" || params["mode"] != "fast" || params["prompt"] != "a cat --hd" {
+		t.Fatalf("调用日志应记录实际上游请求的 model/mode/prompt，实际 %s", string(job.RequestParams))
+	}
+	if _, ok := params["base64Array"]; ok {
+		t.Fatalf("调用日志不应写入 base64Array: %s", string(job.RequestParams))
+	}
+}
+
+// 调用日志的成功/失败路径都使用任务落库的 request_params：
+// Midjourney 原生协议必须能按日志区分 fast/relax，且与 body_bytes、midjourney_mode 一致。
+func TestMidjourneyNativeCallLogRequestParamsOnSuccessAndFailure(t *testing.T) {
+	db := newSettlementDB(t)
+	seedNativeMidjourneyChain(t, db, "fast")
+	svc := newAtomicCreateService(t, db)
+	var recorded []RecordAiCallInput
+	svc.recordCallLog = func(input RecordAiCallInput) error {
+		recorded = append(recorded, input)
+		return nil
+	}
+
+	fastInput := nativeImagineInput(`{"model":"midjourney","prompt":"a cat --hd","mode":"relax","base64Array":["data:image/png;base64,AAAA"]}`)
+	fastInput.MidjourneyMode = "fast"
+	// 客户端自报的参数不可信：日志必须使用服务端规范化后的实际上游请求字段。
+	fastInput.RequestParams = `{"model":"forged-model","mode":"relax","prompt":"forged prompt"}`
+	fastView, err := svc.Create(fastInput)
+	if err != nil {
+		t.Fatalf("创建 Fast 任务失败: %v", err)
+	}
+	var fastJob model.GenerationJob
+	if err := db.Where("id = ?", fastView.ID).First(&fastJob).Error; err != nil {
+		t.Fatalf("读取 Fast 任务失败: %v", err)
+	}
+	if err := svc.finish(&fastJob, model.JobStatusSucceeded, "", nil); err != nil {
+		t.Fatalf("Fast 成功收尾失败: %v", err)
+	}
+
+	relaxInput := nativeImagineInput(`{"model":"midjourney","prompt":"a dog --v 9 --fast","mode":"fast","base64Array":["data:image/png;base64,BBBB"]}`)
+	relaxInput.MidjourneyMode = "relax"
+	relaxView, err := svc.Create(relaxInput)
+	if err != nil {
+		t.Fatalf("创建 Relax 任务失败: %v", err)
+	}
+	var relaxJob model.GenerationJob
+	if err := db.Where("id = ?", relaxView.ID).First(&relaxJob).Error; err != nil {
+		t.Fatalf("读取 Relax 任务失败: %v", err)
+	}
+	if err := svc.finish(&relaxJob, model.JobStatusFailed, "上游失败", nil); err != nil {
+		t.Fatalf("Relax 失败收尾失败: %v", err)
+	}
+
+	if len(recorded) != 2 {
+		t.Fatalf("成功与失败应各写一条调用日志，实际 %d 条", len(recorded))
+	}
+	cases := []struct {
+		name   string
+		record RecordAiCallInput
+		job    model.GenerationJob
+		status string
+		mode   string
+		prompt string
+	}{
+		{name: "success-fast", record: recorded[0], job: fastJob, status: "success", mode: "fast", prompt: "a cat --hd"},
+		{name: "failed-relax", record: recorded[1], job: relaxJob, status: "failed", mode: "relax", prompt: "a dog --v 9"},
+	}
+	for _, tc := range cases {
+		params, ok := tc.record.RequestParams.(map[string]any)
+		if !ok {
+			t.Fatalf("%s requestParams 类型 = %T，期望 map", tc.name, tc.record.RequestParams)
+		}
+		if tc.record.Status != tc.status || params["model"] != "midjourney" || params["mode"] != tc.mode || params["prompt"] != tc.prompt {
+			t.Fatalf("%s 调用日志参数不正确: status=%s params=%v", tc.name, tc.record.Status, params)
+		}
+		if _, ok := params["base64Array"]; ok {
+			t.Fatalf("%s 调用日志不应写入 base64Array: %v", tc.name, params)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(tc.job.BodyBytes, &body); err != nil {
+			t.Fatalf("%s 解析 body_bytes 失败: %v", tc.name, err)
+		}
+		if body["model"] != params["model"] || body["mode"] != params["mode"] || body["prompt"] != params["prompt"] || tc.job.MidjourneyMode != params["mode"] {
+			t.Fatalf("%s 调用日志应与 body_bytes/midjourney_mode 一致: params=%v body=%v mode=%s", tc.name, params, body, tc.job.MidjourneyMode)
+		}
 	}
 }
 

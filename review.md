@@ -1,8 +1,153 @@
-# Midjourney II / 原生协议与配套改动 · 代码审查清单
+# 项目审查清单与变更汇总
 
-> **当前状态：第八轮复核的 P1（JSON 重复计费字段）已修复并补回归；用户已确认并落地其剩余边界——跨路径计费字段冲突与非法 JSON 均按严格方案拒绝，非计费重复 key 保持宽松；第七轮的 4 个 P1、2 个 P2 已修复。用户新增的「MJ Fast 用户可切换 + 用户模型倍率」已实现（原生 AnyModelX、默认 2.00、全部 Relax 费用乘倍率、渠道密钥不再配置 MJ 速度），并用临时账号完成 1 次真实 V8.2 Fast 生图（2.5 倍、扣 95 点、上游 mode=fast）。另修复画布上传 16MB 视频卡在「服务器处理中」（Next 10MB 代理上限 + Go 15MB 读取上限；已用同一份 16.1MB 视频经 Next 完整上传核对哈希，见 findings 第十八节），以及 iOS HEVC 视频预览黑屏（上传自动转 H.264、保留原文件、旧节点明确提示；16.9MB HEVC 实测 4.22s 完成并可在 Chrome 播放，见第十九节）。此前真实 V8.2 探测（2 生图、2 U1、1 V1）验证 U1–U4/V1–V4/重抽格式；Creative/Subtle、Pan、Zoom 仍未出现，待真实响应核对。** 详情见 findings 第十四、十五、十六、十七、十八、十九节。本文件是相对 v0.21.9 的审查清单。
-> **本轮追加（工作区相对 `c1469a8f`，未 commit / 未 push / 未推镜像）：生成提交体验优化 P0→P2 已实现并自测，审查清单见第十节、自测记录见 findings 第二十节。第十节覆盖本轮新增的 submitId 幂等、不确定态核对、快速创作反馈与画布节点锁；第一至九节是此前 Midjourney / Fast / 视频上传 / 折叠拖拽等工作的审查记录，已随 `c1469a8f` 提交，其中的旧文件数、旧测试数和“工作区未提交”描述仅代表当时快照。**
-> 上一批「后端生成任务改造」的审查记录在 `REVIEW-BACKEND-JOBS.md` / `REVIEW-BACKEND-JOBS-FINDINGS.md`，本文件不重复其内容，也不改动那两份文件。
+本文件维护审查范围、变更、修复进度和验收清单。逐项复现、修复方案及验证证据见 [review-bug.md](review-bug.md)。
+
+## 当前交接
+
+**结论：第 110 轮独立复核通过，关闭第 109 轮两项 P2。** 新账号四种模式无需手选模型即可生成，顶栏余额在生成、退款、确认取消和恢复焦点或联网后与服务端一致。本轮未发现新的主流程阻塞，建议本轮收尾。不含插件和 Agent。
+
+本轮用与 3380/8380 同镜像的隔离副本、Chrome、Postgres 16 和模拟上游复测。15 个任务，12 成功、2 失败全退、1 主动取消不退；实扣净额 15.27 点，两账号逐笔对账一致。前端专项 381 条通过，Go 全量、vet、TypeScript 和两份 Compose 配置通过。未调用付费上游。详见 [第 110 轮](review-bug.md#round-110)。以下为历次修复方记录，环境状态以本轮为准。
+
+本次修复新增 **85 条专项通过**，完整前端回归覆盖 **3211 条**；24 条旧 VM 夹具补齐新增依赖后，所在文件 25 条重跑全过。Go 全量/vet、TypeScript、Next build、Compose 配置通过。已备份本地数据库并完整 `up -d --build` 替换 3380/8380 的旧镜像，三容器正常、页面及 health 均 200。专用新账号浏览器实测默认模型与余额拒绝回执同步通过，零任务/消费，测试数据已按本次 ID 清理，未提交 Git。先前 21 个任务对账为独立审查证据，本次没有重复调用付费上游。
+
+本次优化方相关专项 **358 通过、0 失败**（含新增 10 条）；修改前只读对照复现 10/20 次重复 PATCH，优化后各一次。TypeScript、Next build、Go 全量/vet、两份 Compose 配置通过，tsconfig 未变。完整 Docker 构建启动仍被引擎管道缺失阻塞；审查及待测试文档已更新，未提交 Git。
+
+第 106 轮修复方完整前端回归五片 **3108 通过、0 失败**，收尾新增竞态专项 **8 通过、0 失败**，合计 **3116 通过**，本轮新增 190 条；25 组真实页面 PATCH 重放 Go 合并通过。Go 全量/vet、TypeScript、Next build、两份 Compose 配置和 diff-check 通过，tsconfig 未变。保留上方独立复现证据，不把自测标成独立通过。Docker Linux 引擎管道不存在，完整构建启动受阻，页面/health 连接被拒绝，容器与真实 Postgres/账单未验收。文档已同步，未提交 Git。
+
+| 范围 | 当前结果 | 复核入口 |
+| --- | --- | --- |
+| 新账号首次生成 | 复核通过：图片、视频、文件（SVG）、音频首次生成的模型、预估与实扣一致 | [109-P2-1](review-bug.md#bug-109-p2-1) |
+| 顶栏剩余点数 | 复核通过：单次与批量、失败退款、主动取消、重新聚焦和恢复联网 | [109-P2-2](review-bug.md#bug-109-p2-2) |
+| 批量中断后恢复 | 复核通过：单次应用每会话写一次，逐条结案；刷新双入口见第 108 轮 | [107-P3-1](review-bug.md#bug-107-p3-1) |
+| 持续断网后直接刷新 | 复核通过：先落本机中断证据，回页仅补保存原操作，成功后清回执；其它未裁决号仍拦截 | [106-P1-1](review-bug.md#bug-106-p1-1) |
+| 有图会话刷新后继续生成 | 复核通过：三方排除稳定图片预览差异，保留真实身份冲突 | [105-P1-1](review-bug.md#bug-105-p1-1) |
+| submitting 日志已写入但响应丢失 | 原场景通过；持续断网扩展复核通过，见 106-P1-1；零创建、不自动重发 | [105-P1-2](review-bug.md#bug-105-p1-2) |
+| 换模式后刷新 | 复核通过：各模式稳定参考及文件类型一起保存，显式清空有效 | [105-P2-1](review-bug.md#bug-105-p2-1) |
+| 上传时切模式 | 复核通过：准备和回执绑定原模式，不因同会话切模式失效 | [105-P2-2](review-bug.md#bug-105-p2-2) |
+| 删除后迟到的图片重试、蒙版和 MJ 动作 | 原场景通过：同步准备登记，候选及 POST 边界核对归属，缺目标零提交 | [104-P1-1](review-bug.md#bug-104-p1-1) |
+| 多标签页追加同一会话 | 原专项通过；第 105 轮扩展已修待复核，保留基线差异与行锁合并及旧操作保护 | [104-P1-2](review-bug.md#bug-104-p1-2) |
+| 创建拒绝后保存失败 | 原场景通过：本地保留明确拒绝，恢复只修原操作，失败可重试保存 | [104-P2-1](review-bug.md#bug-104-p2-1) |
+| 删除记录异常 | 原场景通过：等待异步成功、失败保留选择，丢回执只读核对且防重 | [104-P2-2](review-bug.md#bug-104-p2-2) |
+| 选中会话删除时上传未结束 | 原场景通过：确认成功且仍选中原目标才失效参考准备与草稿 | [104-P2-3](review-bug.md#bug-104-p2-3) |
+| 跨模式切会话及文件参考图 | 原专项通过；第 105 轮扩展已修待复核，恢复本模式草稿与文件类型 | [104-P2-4](review-bug.md#bug-104-p2-4) |
+| 快速创作恢复后的再次生成 | 原场景通过：统一按账号/提交号结案，保留其它未裁决号 | [103-P2-1](review-bug.md#bug-103-p2-1) |
+| 快速创作历史恢复 | 原场景通过：历史和快照未就绪零新号，失败可重读，旧提交只读恢复，新草稿正常保存 | [102-P1-1](review-bug.md#bug-102-p1-1) |
+| 图片准备中切换、新建或删除会话 | 原场景通过：只更新原会话、不抢选中，准备中单删和批删暂缓，原 ID 消失零提交 | [102-P1-2](review-bug.md#bug-102-p1-2) |
+| 切会话后立即离页 | 原场景通过：草稿按账号/会话匹配，选择同步写入，0/100/420ms 返回只含 B 输入 | [102-P2-1](review-bug.md#bug-102-p2-1) |
+| 读取旧图大小期间移除旧图 | 原场景通过：成功或异常均先核对最新集合，保留坏图仍拒绝，移除后有效追加可继续 | [102-P2-2](review-bug.md#bug-102-p2-2) |
+| 分两次添加音视频 | 通过：分类队列按选择顺序追加，逆序返回的请求和快照都是 A、B | [101-P2-1](review-bug.md#bug-101-p2-1) |
+| 追加时已有图缺少 bytes | 原场景通过：共享读取、失败可重试；读取中移除另见 102-P2-2 | [101-P2-2](review-bug.md#bug-101-p2-2) |
+| 追加时已知总量超过 50 MiB | 通过：39+12 MiB 零上传，39+11 MiB 正常加入 | [101-P2-3](review-bug.md#bug-101-p2-3) |
+| 跨会话上传占位 | 通过：切会话即清空，旧进度和收尾不改新会话同名上传 | [101-P3-1](review-bug.md#bug-101-p3-1) |
+| 快速创作准备中提交 | 通过：相关准备未完成不签发提交号，完成或失败均不自动生成 | [100-P1-1](review-bug.md#bug-100-p1-1) |
+| 同会话并行追加参考图 | 图片原场景通过：按选择顺序追加且最终集合不超限；音视频分次添加见 101-P2-1 | [100-P2-1](review-bug.md#bug-100-p2-1) |
+| 准备参考期间编辑草稿 | 通过：已就绪草稿正常保存新文字及稳定参考，初始化保护保留 | [100-P2-2](review-bug.md#bug-100-p2-2) |
+| 文本流运行中编辑正文 | 通过：原页、回页无变化时引用稳定，保留手动正文 | [99-P1-1](review-bug.md#bug-99-p1-1) |
+| 非组视频切备用 | 通过：首选 429 后备用复用同次读取，独立重试另建准备对象 | [99-P2-1](review-bug.md#bug-99-p2-1) |
+| 快速创作复用结果图生成视频 | 原场景通过：串行追加与视频提交校验生效；并行追加另见 100-P2-1 | [99-P2-2](review-bug.md#bug-99-p2-2) |
+| 刷新中断后清空正文重新生成 | 通过：新操作重建正文基线，清空后生成与保存均能交付 | [98-P1-1](review-bug.md#bug-98-p1-1) |
+| 视频多参考实际提交数量 | 通过：数量超限零提交，边界内按顺序发送 | [98-P1-2](review-bug.md#bug-98-p1-2) |
+| 视频组多候选准备 | 组内通过：同次准备复用素材，首选 429 能切备用；非组见 99-P2-1 | [98-P2-1](review-bug.md#bug-98-p2-1) |
+| 在途改正文后离页再停止 | 原场景通过：保留手动正文并清理运行状态；渲染回归见 99-P1-1 | [98-P2-2](review-bug.md#bug-98-p2-2) |
+| 文本请求发出前改提示词 | 通过：候选/读图等待时改写或清空不影响原输入 | [97-P1-1](review-bug.md#bug-97-p1-1) |
+| 视频成员的音视频参考 | 原场景通过：失效和空文件阻止全组；多候选复用见 98-P2-1 | [97-P1-2](review-bug.md#bug-97-p1-2) |
+| 首段前失败后再编辑 | 通过：草稿与原任务重试输入分开，保存重开一致 | [97-P1-3](review-bug.md#bug-97-p1-3) |
+| 切页返回后文本流 | 原场景通过：增量更新，停止保存最新正文；离页前编辑见 98-P2-2 | [97-P2-1](review-bug.md#bug-97-p2-1) |
+| 视频和文本引用图片 | 通过：主生成、组、重试均执行单张和总字节限额 | [97-P2-2](review-bug.md#bug-97-p2-2) |
+| 混合组非图片成员引用坏图 | 原场景通过：坏图阻止视频/文本所在组，音频不读无用图片 | [96-P1-1](review-bug.md#bug-96-p1-1) |
+| 文本首段前编辑提示词 | 原场景通过：POST 发出后改草稿不影响成功交付；前后边界见 97-P1-1、97-P1-3 | [96-P1-2](review-bug.md#bug-96-p1-2) |
+| 文本流交接记录 | 通过：有限正文快照，可靠保存后回收，失败和未接收不早删 | [96-P2-1](review-bug.md#bug-96-p2-1) |
+| 快速创作追加参考图 | 通过：两入口错误有提示，换会话不提示也不改新计数 | [96-P2-2](review-bug.md#bug-96-p2-2) |
+| 混合组图片成员参考图读取失败 | 原场景通过：失败阻止提交，正常创建复用原图；其他能力见 96-P1-1 | [95-P1-1](review-bug.md#bug-95-p1-1) |
+| 画布文本离页时尚未提交 | 复核通过：候选、参考和 POST 前检查挂载与请求归属，离页后零新提交 | [95-P1-2](review-bug.md#bug-95-p1-2) |
+| 画布文本离页时已经提交 | 原场景通过：交接全文和父子终态，可确认停止原流；在途编辑见 96-P1-2 | [95-P2-1](review-bug.md#bug-95-p2-1) |
+| 混合组参考图大小预检 | 原场景通过：已知大小或成功读回大小时超限整组零提交；异常读图见 95-P1-1 | [94-P1-1](review-bug.md#bug-94-p1-1) |
+| 准备失败后再次运行组 | 复核通过：四能力准备失败均不残留 loading，修正输入后各提交一次 | [94-P1-2](review-bug.md#bug-94-p1-2) |
+| 父配置在新批次准备中停止/刷新 | 复核通过：仅准备的父批次回空闲，面板报价更新也不能从旧悬浮重试直接提交 | [93-P1-1](review-bug.md#bug-93-p1-1) |
+| 结果独立重试时从父配置停止 | 复核通过：当前批次准备中停止零提交，旧批次重试不受影响 | [93-P1-2](review-bug.md#bug-93-p1-2) |
+| 画布图片准备中停止 | 复核通过：两类 GET 均收到取消，A 迟到不释放 B 的锁 | [93-P2-1](review-bug.md#bug-93-p2-1) |
+| 画布旧批次的父配置 | 原场景已修：成功后删除、结果转为独立生成时旧父重试不再提交；父级另起生成中断见 93-P1-1 | [92-P1-1](review-bug.md#bug-92-p1-1) |
+| 全景插件 · 失败重试 | 已修待复核：按 writeBackToSelf 复用图片入口，保留节点类型、场景、参考和付款 | [92-P1-2](review-bug.md#bug-92-p1-2) |
+| 全景插件 · MJ 混合组 | 已修待复核：面板/组预检/提交共用带全景前缀的最终提示词，预检失败整组零任务 | [92-P1-3](review-bug.md#bug-92-p1-3) |
+| 全景插件 · 纯参考输入 | 已修待复核：纯图片参考是有效输入；空输入不残留锁 | [92-P2-1](review-bug.md#bug-92-p2-1) |
+| 画布删除结果或停止其重试 | 原场景已修：直接删除待确认结果或停止准备中重试，清父级提示，旧回调零提交 | [91-P1-1](review-bug.md#bug-91-p1-1) |
+| 画布原节点重新生成 | 原场景已修：新操作清旧确认，询价失败/保存读回不复活旧付款；同项重试仍保留报价 | [91-P1-2](review-bug.md#bug-91-p1-2) |
+| MJ 失败条目遇到调价 | 已修：原候选重新询价，首次只更新本条，第二次确认新版本 | [91-P2-1](review-bug.md#bug-91-p2-1) |
+| 画布父配置重试 | 原场景已修：待确认结果仍在且为错误状态时阻止整批重发 | [90-P1-1](review-bug.md#bug-90-p1-1) |
+| 画布询价期间离页 | 已修：handoff 保存原节点的结构化付款报价，按同项目/操作恢复 | [90-P1-2](review-bug.md#bug-90-p1-2) |
+| MJ 失败后更换协议 | 原场景已修：切非 MJ 协议或不同用户模型首次零提交 | [90-P1-3](review-bug.md#bug-90-p1-3) |
+| 面板询价退订 | 已修：effect 清理退订候选和报价请求，旧回执不阻塞重开 | [90-P2-1](review-bug.md#bug-90-p2-1) |
+| MJ 失败条目付款 | 原场景已修：已落定的失败项保留本条确认，直接重试不被主面板覆盖 | [89-P1-1](review-bug.md#bug-89-p1-1) |
+| MJ 询价取消 | 已修：提交时取消立即退订、无人等待即释放；迟到 A 不影响 B 的缓存、去重和锁 | [89-P2-1](review-bug.md#bug-89-p2-1) |
+| 快速创作历史 | 已修：首次/追加/序列化共用配置白名单，真实 PATCH/GET 不含未提交草稿报价 | [89-P2-2](review-bug.md#bug-89-p2-2) |
+| MJ 中文展示名 | 已修：显式两字段确认头，中文/emoji/ASCII 均正常；本地头异常未发出就拒绝 | [88-P1-1](review-bug.md#bug-88-p1-1) |
+| MJ 点击时的付款方式 | 原场景已修：第一次 await 前冻结报价，绑定/解绑及回页新报价不替旧点击授权 | [88-P1-2](review-bug.md#bug-88-p1-2) |
+| MJ 组预检 | 已修：同候选预检报价复用，只询价一次，预检 503 整组零任务 | [88-P2-1](review-bug.md#bug-88-p2-1) |
+| MJ 候选报价 | 原场景已修：确认状态不换候选，备用改变付款方式/金额须先展示并重新确认 | [87-P1-1](review-bug.md#bug-87-p1-1) |
+| MJ 绑定变更 | 原场景已修：解绑后报价失效；服务端拒绝与实际支付不一致的旧确认 | [87-P1-2](review-bug.md#bug-87-p1-2) |
+| 快速创作视频重试 | 已修：刷新/重排仍保留原档，只用同档或可变档备用，无原档零提交 | [87-P1-3](review-bug.md#bug-87-p1-3) |
+| 组运行本地错误 | 已修：四能力无模型和 Grok 最终选图超过 5 张均整组零提交 | [87-P2-1](review-bug.md#bug-87-p2-1) |
+| 旧版 MJ 定价 | 已修：按基础价乘可见数量，文生图/参考图均不采信隐藏尺寸质量 | [86-P1-1](review-bug.md#bug-86-p1-1) |
+| 流式文本调价 | 已修：整批冻结一次报价，代理事务校验版本；调价首次零上游调用零消费 | [86-P1-2](review-bug.md#bug-86-p1-2) |
+| MJ II、原生调价 | 已修：报价绑定实际提示词/速度/版本，调价首帧作废旧金额并重新确认 | [85-P1-1](review-bug.md#bug-85-p1-1) |
+| 视频、音频、文件调价 | 已修：主生成/重试携带冻结版本，候选涨价先确认，混合组零抢跑 | [85-P1-2](review-bug.md#bug-85-p1-2) |
+| 多能力候选 | 已修：五种能力先筛选再排序，服务端扣点前再次拒绝错选 | [86-P2-1](review-bug.md#bug-86-p2-1) |
+| 组运行参数预检 | 原六种参数已修：Grok、OpenAI、SD 原用例均整组零任务，修正后各一次 | [86-P2-2](review-bug.md#bug-86-p2-2) |
+| OpenAI 图片调价 | 已修：候选同步最新价表并核对点击版本；变化先确认，事务再校验，旧任务重放不补扣 | [84-P1-1](review-bug.md#bug-84-p1-1) |
+| 蒙版关闭再打开 | 已修：关闭立即解自己的锁并取消 GET，旧 finally 不解新锁、迟到 A 不回写且只提交 B | [84-P2-1](review-bug.md#bug-84-p2-1) |
+| 画布首次局部修改 | 已修：先校验协议及渠道再关蒙版/建子节点，原输入保留且复用已确认候选 | [83-P1-1](review-bug.md#bug-83-p1-1) |
+| 同一渠道变更协议 | 已修：同步真实渠道并按同一快照构造图片请求；未对齐时整组零提交 | [83-P2-1](review-bug.md#bug-83-p2-1) |
+| 混合组计价预检 | 已修：图片变化、空/混合/失败均整组零提交，通过后复用冻结候选与数量 | [82-P1-1](review-bug.md#bug-82-p1-1) |
+| 图片重试与局部修改 | 已修：快速创作重试、快速创作蒙版与画布结果重试保留原输入，协议变化后等待再次确认 | [82-P1-2](review-bug.md#bug-82-p1-2) |
+| 图片协议加载失败 | 已修：主按钮和 Enter 在协议未知时不提交，恢复后先看到 4 点再确认 | [81-P1-1](review-bug.md#bug-81-p1-1) |
+| 普通文本节点 | 已修：普通文本隐藏次数并保持单次；配置节点 1/3/15 次的预估和请求数一致 | [81-P2-1](review-bug.md#bug-81-p2-1) |
+| 多能力模型分档 | 已修：图片双 Auto、音频、文本/文件取基础价；只有真实视频使用视频默认或指定档位 | [80-P1-1](review-bug.md#bug-80-p1-1) |
+| 音频预估 | 已修：隐藏 1/4 张、6/30 秒均不影响单次语音总价；三入口与快速创作详情一致 | [80-P2-1](review-bug.md#bug-80-p2-1) |
+| 图片分档定价 | 已修：Auto + 16:9 + 高按实际 1824×1024 估 4 点；自定义像素和降档与真实扣款一致 | [79-P1-1](review-bug.md#bug-79-p1-1) |
+| 图片批量预估 | 已修：按次/按秒的 1/4 个图片任务均估 2/8 点，详情不再引用视频秒数 | [79-P2-1](review-bug.md#bug-79-p2-1) |
+| 画布停止 | 恢复轮询读取同任务最新取消意图；GET/取消先后均正确交付 cancelled/succeeded/failed | [78-P2-1](review-bug.md#bug-78-p2-1) |
+| 刷新恢复 | 非主动 cancelled 在创建等待、查号、恢复轮询均保留原错误；查号期间确认停止按最新意图处理 | [78-P3-1](review-bug.md#bug-78-p3-1) |
+| 提交与重试 | 松开或失焦结束拖动重新检查保存；首选/备用两阶段保存失败清 pending，部分成功仍只重试失败项 | [75-P2-2](review-bug.md#bug-75-p2-2) · [75-P3-1](review-bug.md#bug-75-p3-1) |
+| 删除与提交 | preparing 刷新不查号、可删除；submitting 的 404/超时仍按原号核对迟到任务，不误取消、不重发 | [74-P2-1](review-bug.md#bug-74-p2-1) |
+| 画布历史 | 删除前态立即入栈；四类结果双间隔交叉与初始空历史的快速撤销/重做均恢复内容、连线、父子状态 | [74-P2-2](review-bug.md#bug-74-p2-2) |
+| 并行文本 | 删除重试项后按存活结果汇总，删光空闲，保留有效兄弟与新批次状态 | 无新增 |
+| 组运行 | 直接上游优先、预检与 POST 前输入变化回归通过 | 无新增 |
+| 图片节点 | 上传图可空提示词提交；覆盖旧结果和空白无输入不提交 | 无新增 |
+| 配置节点 | 历史成功不阻挡重试，本批成功或在途仍阻止整批重发 | 无新增 |
+| 结果重试 | 保留原模型、视频时长及档位；视频/音频重试不再重复追加文字 | 无新增 |
+| 快速创作 | 图片、视频、音频、文件单条取消确认回归通过 | 无新增 |
+
+**维护方式：** 新缺陷只在 [缺陷记录](review-bug.md) 登记一次，本页按编号链接。修复后更新变更摘要，复核后再更新结论；保留未验证的边界。历史章节中的“本轮”“当前状态”、分支及测试数字只代表当时的快照。
+
+**第 91 轮构建与运行验证**：TypeScript、Next build、Go 全量与 vet、两份 Compose 配置及 diff-check 通过。完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功；Go 容器未自动更新镜像，已仅强制重建 server，不删除卷。三容器正常，Postgres/Go 健康；8380 的 `/api/health`、3380 的 `/go-api/health`、`/create`、`/canvas` 和三个抽查静态脚本均 200，前后端运行镜像 ID 与新构建标签一致。没有登录真实账号或调用付费上游，不将 HTTP 200 等同于登录后的交互验收。`web/tsconfig.json` 与本轮备份哈希相同；两份 todo 无需调整，两份 pending-test、CHANGELOG 和 AGENTS 已同步。未提交 Git。
+
+## 审查清单
+
+- [ ] **同类问题一次查全**：发现一个问题后，先列出所有同类调用方，按「快速创作 / 画布 × 图片各协议 / 视频 / 语音 / 文本 / 文件 × 主生成 / 编辑 / 重试 / 组运行」检查适用组合。跟到建任务与流式代理两个出口；标明已实测、仅看代码和不适用。按根因归并，不按数量截断，不将同一问题按页面分轮上报。
+
+- [ ] **生成与计价**：分别核对快速创作和画布的手动操作。对比点击时的模型、数量、时长、清晰度、预估点数、实际 JSON / multipart、任务记录及余额流水。
+- [ ] **价表未变的对照**：切换绑定状态、重排首选与备用、重试历史失败任务时，核对实际付款方式和档位。缓存中有报价不代表用户已确认；模型不可用、选中参考图超限等本地错误要断言其他成员也未提交。
+- [ ] **提交与重试**：区分未发出、明确拒绝、提交待确认和已受理。只给明确未受理的条目换候选；已受理的任务不自动重跑。
+- [ ] **状态与恢复**：模拟历史记录和模型列表延迟返回、切页、刷新、取消、重试；同时检查当前选中会话、输入参数、任务号和结果，不能只数列表条目。
+- [ ] **结算与产物**：正常成功保留结果；用户主动取消不退点；任务失败、自动超时按规则退款。核对余额、流水次数、产物清理与重启恢复，区分查询异常和任务失败。
+- [ ] **验证与交接**：记录自动化命令、模拟范围及实际验证结果；未验证的真实上游行为单独注明。
+
+## 历史清单索引
+
+| 专题 | 清单与变更 | 缺陷及验收证据 |
+| --- | --- | --- |
+| 生成、协议、画布与快速创作 | [改动清单](#flow-2) · [审查优先级](#flow-3) · [限制](#flow-4) · [复核汇总](#flow-8) · [提交体验及后续修复](#flow-10) | [生成流程归档](review-bug.md#flow-bugs) · [上轮复核](review-bug.md#bug-flow-57) |
+| 后端生成任务 | [改动清单](#jobs-2) · [审查优先级](#jobs-3) · [限制](#jobs-4) · [处理结果](#jobs-7) | [后端任务归档](review-bug.md#jobs-bugs) |
+
+---
+
+<a id="flow"></a>
+
+## 生成流程 · 历史清单与修复汇总
+
+> **当前状态：第八轮复核的 P1（JSON 重复计费字段）已修复并补回归；用户已确认并落地其剩余边界——跨路径计费字段冲突与非法 JSON 均按严格方案拒绝，非计费重复 key 保持宽松；第七轮的 4 个 P1、2 个 P2 已修复。用户新增的「MJ Fast 用户可切换 + 用户模型倍率」已实现（原生 AnyModelX、默认 2.00、全部 Relax 费用乘倍率、渠道密钥不再配置 MJ 速度），并用临时账号完成 1 次真实 V8.2 Fast 生图（2.5 倍、扣 95 点、上游 mode=fast）。另修复画布上传 16MB 视频卡在「服务器处理中」（Next 10MB 代理上限 + Go 15MB 读取上限；已用同一份 16.1MB 视频经 Next 完整上传核对哈希，见 [缺陷记录第十八节](review-bug.md#bug-flow-18)），以及 iOS HEVC 视频预览黑屏（上传自动转 H.264、保留原文件、旧节点明确提示；16.9MB HEVC 实测 4.22s 完成并可在 Chrome 播放，见第十九节）。此前真实 V8.2 探测（2 生图、2 U1、1 V1）验证 U1–U4/V1–V4/重抽格式；Creative/Subtle、Pan、Zoom 仍未出现，待真实响应核对。** 详情见 [缺陷记录第十四节](review-bug.md#bug-flow-14)、[缺陷记录第十五节](review-bug.md#bug-flow-15)、[缺陷记录第十六节](review-bug.md#bug-flow-16)、[缺陷记录第十七节](review-bug.md#bug-flow-17)、[缺陷记录第十八节](review-bug.md#bug-flow-18)、[缺陷记录第十九节](review-bug.md#bug-flow-19)。本文件是相对 v0.21.9 的审查清单。
+> **本轮追加（工作区相对 `c1469a8f`，未 commit / 未 push / 未推镜像）：生成提交体验优化 P0→P2 已实现并自测，审查清单见第十节、自测记录见 [缺陷记录第二十节](review-bug.md#bug-flow-20)。第十节覆盖本轮新增的 submitId 幂等、不确定态核对、快速创作反馈与画布节点锁；第一至九节是此前 Midjourney / Fast / 视频上传 / 折叠拖拽等工作的审查记录，已随 `c1469a8f` 提交，其中的旧文件数、旧测试数和“工作区未提交”描述仅代表当时快照。**
+> 后端生成任务改造的清单与复核记录已合并至[后端清单](#jobs)和[后端缺陷记录](review-bug.md#jobs-bugs)。
 >
 > 供外部 AI 审查使用。请按「审查优先级」逐块看，不要只看 diff 行数。
 >
@@ -16,7 +161,9 @@
 
 ---
 
-## 一、这波改动要解决什么
+<a id="flow-1"></a>
+
+### 一、这波改动要解决什么
 
 1. **Midjourney II 协议（`midjourney_ii`）**：新增第三种图片协议，走 MJ Proxy（`POST /mj/submit/imagine` 提交、`GET /mj/task/<id>/fetch` 轮询）。上游返回 `{code:1, description, result:"<taskId>"}`，终态返回 `id/status/imageUrl/imageUrls/buttons/failReason` 等字段，与原来的 OpenAI Images 协议完全不同。支持文生图、`base64Array` 垫图、U1–U4 放大、V1–V4 变体、重抽（🔄）等动作按钮；`--ar` / `--hd` / `--q` 映射到现有「清晰度|质量」档位价。
 2. **兼容 New API 的 `text/plain` JSON**：MOAI（New API 系）的 `/mj/submit/*` 把 JSON 原样写回但不带 `application/json`，之前被当成媒体字节校验，报「上游响应不是有效的媒体文件」。现在 2xx 响应按内容识别 JSON；非媒体响应失败时错误信息带 Content-Type 与响应片段。
@@ -30,15 +177,17 @@
 10. **按图拆分动作与分图/四宫格切换**：4 张单图结果下，当前图只展示属于自己的 U_i/V_i（及单图上的 Creative/Subtle/平移/外扩），重抽等整组动作放行尾；旧 4 图记录按按钮序号自动补分组；原生协议额外转存上游 `gridImageUrl`（`role=grid`），结果下方可在「分图 / 四宫格」间切换并记住偏好；四宫格下列出全部 U1–U4/V1–V4/重抽。
 11. **MJ 结果信息行改为按提示词解析**：不再显示通用配置的 `高 · 2K · 1:1`；新记录逐条保存最终提示词（含系统提示词），旧记录回退日志 prompt，展示 `模型 · 版本 · 比例 · HD · 质量 · MOAI 余额`（如 `Midjourney · V8.2 · 9:16 · HD`）。
 12. **模型列表拉取统一**：所有协议先走 OpenAI 兼容 `GET {Base URL}/v1/models`（Bearer 鉴权）；仅 Gemini 在该接口不可用时回退 `/v1beta/models`；Midjourney 原生与 MJ II 均可直接拉取。
-13. **画布异步生命周期与切页接管（此前轮次已落地，本轮保留）**：`generationOperationId`、`generationSubmissionPending`、`generationCancellationPending`、模块级 handoff（`projectId/nodeId/operationId/jobId`）、取消确认期间保留任务 ID、节点删除与切页卸载分离等；外部复核第五、六轮问题已修复，见 findings 第十一、十二节。
+13. **画布异步生命周期与切页接管（此前轮次已落地，本轮保留）**：`generationOperationId`、`generationSubmissionPending`、`generationCancellationPending`、模块级 handoff（`projectId/nodeId/operationId/jobId`）、取消确认期间保留任务 ID、节点删除与切页卸载分离等；外部复核第五、六轮问题已修复，见 [缺陷记录第十一节](review-bug.md#bug-flow-11)、[缺陷记录第十二节](review-bug.md#bug-flow-12)。
 
 **明确不动**：旧 `midjourney` 协议（OpenAI Images 兼容）的请求与计费行为保持不变（仅结果信息行改为按提示词参数展示）；文本流式生成仍走 `/api/ai-proxy`；BYOK 判定规则不变（余额不足不回退平台点数）。
 
 ---
 
-## 二、改动功能清单
+<a id="flow-2"></a>
 
-### A. Midjourney II 协议解析（后端）
+### 二、改动功能清单
+
+#### A. Midjourney II 协议解析（后端）
 
 | 文件 | 行数 | 内容 |
 |---|---|---|
@@ -59,7 +208,7 @@
 | `server/internal/service/video_codec.go` / `video_normalize.go`（新） | 新 | MP4 stsd 编码解析（avc1/avc3+mp4a 才原样保留）；HEVC/其他视频 ffmpeg 转 H.264/AAC，超时/失败回退；`video_codec_test.go` 4 例 |
 | `web/src/lib/video-playback.ts`（新）/ `canvas-node.tsx` | 改 | 浏览器不播 HEVC 时 `videoWidth=0` 判定与“当前浏览器无法解码此视频”提示；`web/tests/video-normalize-preview.test.ts` 2 例 |
 
-### B. 计费与渠道配置（后端）
+#### B. 计费与渠道配置（后端）
 
 | 文件 | 行数 | 内容 |
 |---|---|---|
@@ -74,7 +223,7 @@
 | `server/internal/router/router.go` | +1 | 注册 `POST /api/generation/estimate`。 |
 | `server/internal/service/generation_estimate_test.go`（新，81 行） | 新 | 预估档位/不扣点/不建任务/无流水/候选不匹配/管理员 0 的真实 SQL 测试。 |
 
-### C. 调用日志 API 接口路径（后端）
+#### C. 调用日志 API 接口路径（后端）
 
 | 文件 | 行数 | 内容 |
 |---|---|---|
@@ -85,7 +234,7 @@
 | `server/internal/handler/ai_call_log_handler.go` | +2 | 前端上报入口接收 `apiPath`。 |
 | `server/internal/service/ai_call_log_service_test.go`（新，21 行） | 新 | `apiPathFromURL` 边界用例。 |
 
-### D. 前端：Midjourney II 与动作按钮
+#### D. 前端：Midjourney II 与动作按钮
 
 | 文件 | 行数 | 内容 |
 |---|---|---|
@@ -116,7 +265,7 @@
 | `web/tests/midjourney-params.test.ts`（新，25 行） | 新 | 版本参数解析/替换/清理：`--v/--version/--niji`、`=` 形式、切 V9→默认 V8.2 不残留 `--v 9`、不重复追加。 |
 | `web/src/types/image-generation.ts` | +22 | `mj` / `mjAction` / `mjSlot` / `mjTotal` / `mjGrid`；`ItemRequestMeta` 增 `midjourney`、`prompt`（结果信息行解析真实参数）。 |
 
-### E. 前端：调用日志接口路径、兑换码复制
+#### E. 前端：调用日志接口路径、兑换码复制
 
 | 文件 | 行数 | 内容 |
 |---|---|---|
@@ -127,21 +276,23 @@
 | `web/src/services/api/image.ts` | — | 文本生成上报带 `apiPath`（`/v1/responses` 或 Gemini 的 `/v1beta/models/...:streamGenerateContent`）。 |
 | `web/src/app/admin/redeem-codes/page.tsx` | +12 | 工具栏新增「复制所选」（未选中禁用，按当前列表顺序每行一个）；每页条数新增 200 档。 |
 
-### F. 构建、文档、测试
+#### F. 构建、文档、测试
 
 - `server/Dockerfile`（+7）、`docker-compose.local.yml`（+4）、`docker-compose.yml`（+2）：`GOPROXY` 构建参数。
 - `docs/index.md`：把过时的「API Key 保存在浏览器、前端直连」说明改为服务端托管密钥/占位符（与 AGENTS 托管口径一致）。
 - `CHANGELOG.md`（+27）、`docs/content/docs/progress/pending-test.mdx`（+47）、`docs/content/docs/development/backend-database.mdx`（+23 / −5）、`docs/content/docs/progress/todo.mdx`（+3）：Unreleased 归纳、待测验收点、原生协议端点/状态/四宫格/`mj:*` 价格键/`midjourney_mode` 说明、模型拉取统一、旧记录限制；待办新增原生首版未接能力与画布展示限制。
 - 测试：Go 全量通过（`internal/service` 115 个顶层用例、`internal/mediapayload` 13 个、`internal/handler` 12 个）；前端 `bun test` **153 pass / 18 文件**；`tsc --noEmit` 0 错误。测试文件明细见 D 表与下方「九、当前工作区文件清单」。
-- 审查文档：`REVIEW-MIDJOURNEY-II.md`（本文件）与 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 已同步原生协议与结果体验补齐；新增记录见 findings 第十三节。
+- 审查文档：`review.md`（本文件）与 `review-bug.md` 已同步原生协议与结果体验补齐；新增记录见 [缺陷记录第十三节](review-bug.md#bug-flow-13)。
 
 ---
 
-## 三、审查优先级
+<a id="flow-3"></a>
 
-### P0 — 必须先看（资损 / 越权 / 数据损坏）
+### 三、审查优先级
 
-#### P0-1 MJ 动作任务的计费与路由（**本轮已加固，请重点复核**）
+#### P0 — 必须先看（资损 / 越权 / 数据损坏）
+
+##### P0-1 MJ 动作任务的计费与路由（**本轮已加固，请重点复核**）
 
 **位置**：`generation_job_service.go` `Create`（`isMidjourneyActionURL` / `midjourneyActionSource` / `midjourneyActionURLFromSource`）、`billing_params.go` 动作候选清空、`midjourney_billing.go` 的 URL 工具。
 
@@ -178,7 +329,7 @@
 - 动作任务本身作为「源任务」的链式查询（按 `upstream_task_id`）是否成立？动作任务 `upstream_task_id` 与外层按钮 `taskId` 是否恒等（已用真实数据核对：`mj.taskId` 与 `upstream_task_id` 一致）。
 - 前端两条动作路径（快速创作 `runMjAction`、画布 `handleMjAction`）仍保留「候选循环」；在服务端已回源后，这些循环是否只影响错误提示、不会再造成重复提交/多扣点？
 
-#### P0-2 档位映射与扣费
+##### P0-2 档位映射与扣费
 
 **位置**：`midjourney_billing.go` `midjourneyPriceTier` / `midjourneyWideAspect` / `midjourneyQualityFromQ`；`billing_params.go`；`generation_job_service.go`。
 
@@ -190,7 +341,7 @@
 
 **请复核**：`--ar` 参数出现在提示词文本中间/多次出现/`--ar=21:9`/`--ar 0:1`/`--q 0`/`--q -1`/`--q 4.5` 等畸形值是否可能得到意外档位；`--hd` 与 `--q` 组合是否符合产品预期；切到 2K 的阈值（2:1）是否合理；`--q` 映射是否与管理员价目表 key 对齐。
 
-#### P0-3 响应解析与错误判定
+##### P0-3 响应解析与错误判定
 
 **位置**：`mediapayload.go`（`MidjourneyTaskID`、`MidjourneyActions`、`TaskStatusGroup`、`FindResultURLs`、`HasPayloadError`、`PayloadError`、`midjourneyErrorText`、`isMidjourneyEnvelope`）；`generation_job_service.go`（`responseLooksLikeJSON`、`execute`、`fetchPoll`、`storeInlineBytes`）。
 
@@ -202,7 +353,7 @@
 
 **请复核**：`isMidjourneyEnvelope` / `midjourneyErrorText` 对非 MJ 协议的 `{code, description}` 响应是否可能误判为 MJ 错误（影响其它协议失败提示或重试）；`FindResultURLs` 新增「URL 字符串数组」提取是否会让其它协议（视频/文件等）误取额外 URL；`responseLooksLikeJSON` 对以 `{` 开头的二进制/文本是否会有误伤；`MODAL` 作为失败是否会让「Vary Region」这类按钮在未禁用场景下误退点（目前 UI 已禁用，但直接调 API 仍可触发）。**已知取舍**：`MODAL` 判失败并退款，不实现 `/mj/submit/modal`。
 
-#### P0-4 原生协议动作回源、按钮校验与按 operation 计价
+##### P0-4 原生协议动作回源、按钮校验与按 operation 计价
 
 **位置**：`generation_job_service.go` `Create` 的 `isMidjourneyNativeActionURL` 分支、`midjourney_billing.go` 的 `midjourneyNativeActionURLFromSource` / `midjourneyNativeActionOperation` / `MidjourneyNativeActionCandidates`、`mediapayload.go` `MidjourneyNativeActions` / `NormalizeMidjourneyOperation`。
 
@@ -224,13 +375,13 @@
 - 动作返回的下一级按钮是否一定属于新任务（目前按新响应重新解析并保存，不合并旧按钮）；V9 无按钮时不展示。
 - `midjourneyNativeActionOperation` 只读 `result_json.mj.buttons`；重启补结算时 `restoreResult` 把 `mj` 放回 `Raw`，`MidjourneyNativeActions` 已支持从 `buttons` 回读（单测 `TestResultUpdatesMidjourneyNativeRestoreKeepsButtons`、`TestMidjourneyNativeActionsReadsStoredButtonsForRestore`），需确认不会把按钮清空。
 
-#### P0-5 原生请求规范化、速度注入与操作价计费
+##### P0-5 原生请求规范化、速度注入与操作价计费
 
 **位置**：`midjourney_native.go`、`generation_job_service.go` `Create` 原生 imagine 分支、`billing_params.go`、`model_pricing.go`、`generation_estimate_service.go`。
 
 **实现**：
 
-1. `midjourney_native` 凭据只允许 `/midjourney/tasks` 创建接口（及动作分支）；请求体只保留 `{model:"midjourney", prompt, mode, base64Array?}`，拒绝非 `midjourney` 的 `model` 与空 prompt。**MJ Fast 改造后**：`mode` 由本次请求显式 `speed` 决定（空/`relax` → relax，`fast` → fast；原生 body 自带 `mode` 被忽略，提示词里的 `--fast/--relax/--turbo` 被剥离）；渠道密钥不再读取 `midjourney_mode`（旧列废弃），也不再读取密钥时失败降级。见 P1-11 与 findings 第十七节。
+1. `midjourney_native` 凭据只允许 `/midjourney/tasks` 创建接口（及动作分支）；请求体只保留 `{model:"midjourney", prompt, mode, base64Array?}`，拒绝非 `midjourney` 的 `model` 与空 prompt。**MJ Fast 改造后**：`mode` 由本次请求显式 `speed` 决定（空/`relax` → relax，`fast` → fast；原生 body 自带 `mode` 被忽略，提示词里的 `--fast/--relax/--turbo` 被剥离）；渠道密钥不再读取 `midjourney_mode`（旧列废弃），也不再读取密钥时失败降级。见 P1-11 与 [缺陷记录第十七节](review-bug.md#bug-flow-17)。
 2. 内部模型名（`input.Model`，如 `mj_imagine` / `Midjourney`）只用于候选校验、用户模型定价与任务记录；`billing.Model` 覆盖为内部模型，上游 body `model` 固定 `midjourney`。
 3. 原生档位：默认/`--v 9`/`--ar`/`--q` → `mj:imagine`；`--hd`/`--sd`（且非 V9）→ `mj:imagine_hd`；候选在 `UserModelUnitPrice` 中优先精确 `mj:*` 价，未配置时回退 `1K|medium` / `2K|high` / `1K|low` / `2K|medium` / 基础价；变体等可沿用 `mj:variation` 或 `mj:imagine`。**Fast 时以上 Relax 价整体 × `user_models.mj_fast_multiplier_bps / 10000` 向上取整**。
 4. 动作按 `mj:<operation>` 候选；`price_tiers` 的 `NormalizePriceTierKey` / `PriceTiersToCents` 接受 `mj:*`，后台用户模型弹窗可配置五个动作价（变体/重抽/平移/外扩共用一个 `mj:variation` 入口）。
@@ -247,7 +398,7 @@
 - `--hd` 与 `--v 9` 同时出现（旧记录/手写 prompt）按 V9 标准价计费，但上游可能 400 并退款；UI 已隐藏并清掉 `--hd`，是否还需后端直接拒绝而不是交给上游？
 - `--version` / `--v` 解析只识别 `--v 9`、`--v=9`、`--version 9`；`--v 09`、`--v 9.0`、`--niji 8 --hd` 等边界是否符合上游实际规则？
 
-#### P0-6 `REQUIRES_REVIEW`、四宫格产物与恢复
+##### P0-6 `REQUIRES_REVIEW`、四宫格产物与恢复
 
 - **`REQUIRES_REVIEW`**：`pollUpstream` 遇到 `state == "review"` 直接返回错误，不继续轮询、不自动重发；`runJob` 按失败结算退款，`upstream_task_id` 保留；**第七轮复核 P1-4**：错误文案带「任务号 <id>」，`GenerationJobView` 新增 `reviewTaskId`（仅 failed 且错误含 `REQUIRES_REVIEW` 时返回；`jobViewColumns` 补 `upstream_task_id`），前端 `generationJobFailure` 兼容 `reviewTaskId` 兜底；`retryImageItem` 与画布 `handleRetryNode` 对 `REQUIRES_REVIEW|待确认` 的错误直接提示不要重复提交。**请确认**：当前按失败退款是否符合产品预期；是否需要独立的「待确认」任务状态与人工补结算流程（目前没有）。
 - **四宫格**：`collectResult` 在 `FindResultURLs` 得到多张单图且 `FindGridURL` 非空时，额外 `storeRemote` 一张 `Role="grid"` 的产物，排单图之后；转存失败只记日志、不使整单失败；若转存期间取消/超时则清理已保存产物并返回 ctx 错误。`result_storage_keys` 为 4 单图 + 1 四宫格（共 5 项），`result_json.mj` 仍只带 `taskId/buttons`。
@@ -255,7 +406,7 @@
 - **`MidjourneyNativeActions` 过滤**：只保留 `upsample/variation/high_variation/low_variation/reroll/pan/zoom/upscale_hd`，旧式 Upscale 2×/4×、未知 operation、无 operation、`operation` 与 `customId`/标签冲突或无法识别的按钮不展示（避免无法计价或按便宜值计费）；V9 的 `actions: []` 正常返回空。已落库按钮在 `midjourneyNativeActionOperation` 里再次做同样校验。
 - 自动化：`midjourney_native_execution_test.go` 覆盖 4 单图+四宫格下载次数（5）、`role=grid`、`REQUIRES_REVIEW` 停止/退款/无产物/不重发；`midjourney_native_test.go` 覆盖 `?split=1`、状态分组、buttons 回读、grid URL。
 
-### P1 — 重要（功能正确性）
+#### P1 — 重要（功能正确性）
 
 1. **动作按钮前端与任务元数据**
    - 快速创作：`runMjAction` 追加新条目（不覆盖原图）、`onSubmitted` 后失败不换候选、取消调 `cancelGenerationJob`；成功时 `mj` 来自 `generationJobMidjourney(outcome.job)`。
@@ -313,7 +464,7 @@
    - **P2 真实 AnyModelX V8.2 探测（部分验证）**：临时账号 + 真实 AnyModelX 凭据完成 2 次 V8.2 Relax 生图（1:1 与 9:16）、2 次 U1、1 次 V1，共 5 次均 succeeded。真实 `actions`：U1–U4 为 `MJ::JOB::upsample::N::task_...::amx1_N`（operation upsample）；重抽为 `MJ::JOB::reroll::0::...::amx1_0`（reroll，label「重新生成」）；V1–V4 为 `MJ::JOB::variation::1..4::...::amx1_0..`（variation）；5 次原始 `actions` 数与应用解析数一致，无一被误丢。**U1 单图只返回重抽 1 个按钮**（1:1 与 9:16 均如此），未出现 Creative/Subtle、Pan、Zoom，故这些高级按钮真实格式仍未验证。
    - **兼容性补强（标准 Midjourney 文档，非 AnyModelX 实测）**：`NativeOperationFromCustomID` 增加 `upsample` + `subtle/creative` → `upscale_hd`（覆盖 `MJ::JOB::upsample_v7_2x_subtle::...`、`..._creative::...`、`upsample_v6_2x_subtle` 等）；新增 `TestMidjourneyNativeActionsAcceptsRealAnymodelxV82Buttons`、`TestMidjourneyNativeActionsAcceptsHDUpscaleCustomIDVariants` 及映射用例。
 - **真实测试清理**：平台测试点数只充到临时账号（5×3800，剩余 1000，随账号删除）；admin 余额未变；按临时 user_id 精确删除 5 条 job、5 条流水、5 条日志、17 条 files、17 条 resources 与临时账号，所有 user_id 表核对为 0。AnyModelX 侧 5 次调用按文档单价估算约 $0.155（实际以 AnyModelX 账单为准）。
-   - **用户确认后的边界收紧（2026-12-22，A/C 落地）**：`ValidateBillingJSON(raw, apiFormat)` 现在还会拒绝①跨路径同义计费字段不同值（顶层 `size`/`resolution`/`vquality` vs `parameters.*`、顶层 `quality` vs `parameters.quality`、Gemini `imageSize` vs 其它分辨率字段）和②非法 JSON（语法错误、截断、尾部逗号、尾部多余内容 → `ErrBillingJSONSyntax`）；同值/等价、`null`/空串视为未设置接受；非计费重复 key 保持宽松。service/Create/handler 新增 8+8+3+1 场景及 5 个 handler 场景，详见 findings 第十六节。
+   - **用户确认后的边界收紧（2026-12-22，A/C 落地）**：`ValidateBillingJSON(raw, apiFormat)` 现在还会拒绝①跨路径同义计费字段不同值（顶层 `size`/`resolution`/`vquality` vs `parameters.*`、顶层 `quality` vs `parameters.quality`、Gemini `imageSize` vs 其它分辨率字段）和②非法 JSON（语法错误、截断、尾部逗号、尾部多余内容 → `ErrBillingJSONSyntax`）；同值/等价、`null`/空串视为未设置接受；非计费重复 key 保持宽松。service/Create/handler 新增 8+8+3+1 场景及 5 个 handler 场景，详见 [缺陷记录第十六节](review-bug.md#bug-flow-16)。
 
 11. **用户需求：MJ Fast 用户可切换 + 用户模型配置倍率（已实现并真实探测）**
    - **需求确认**：用户侧用按钮切换 Relax/Fast；管理员不再在渠道密钥配 MJ 速度，只在用户模型配 Fast 倍率；Fast = Relax 价格 × 倍率。已确认：第一版仅原生 AnyModelX；默认 2.00、范围 1.00–10.00；全部原生费用（基础/档位/HD/动作/按秒）统一乘倍率；旧双凭据/双用户模型手动合并、旧记录无速度按 Relax；真实消耗需报告。
@@ -324,7 +475,7 @@
    - **真实验证**：临时 admin/测试账号 + 临时用户模型（基础价 38 点、倍率 2.5、候选 AnyModelX 原生）→ estimate Relax 38 / Fast 95；真实 `speed=fast` V8.2 生图成功：落库 body `mode:"fast"`、job mode=fast、扣 9500 内部单位（95 点）、余额 20000→10500、上游成功。Fast 1 次真实消耗按文档约 **$0.075**（实际以 AnyModelX 账单为准）；临时账号、模型、分组及 1 job/1 流水/1 日志/5 files/5 resources 已按精确 ID 清理，admin 44500/TEST 未变。
    - **未做/边界**：MJ II/旧 midjourney 不支持 Fast；统一倍率 vs 上游按操作差异（U1 同价、Creative 约 1.78 倍）；本次真实 Fast 只验生图，Fast 动作/HD/退款由自动化覆盖未逐项真实消耗；未做浏览器实点 Playwright；旧凭据/旧模型不自动合并、旧记录默认 Relax。
 
-### P2 — 质量与可维护性
+#### P2 — 质量与可维护性
 
 - `proxy_handler.go` 的 MJ 分支已随旧代理拒绝 MJ 请求一并删除；`billing_params.go` 的 `/mj/submit/` 与 `/midjourney/tasks` 图片上下文、prompt 档位解析只服务任务入口（`ParseBillingParams` 目前仅 `Create` 与测试调用）。
 - `storeInlineBytes` 错误信息是否会把上游 HTML/敏感内容原样吐给终端用户（目前带片段，长度有限，属排障取舍）。
@@ -340,7 +491,7 @@
 - 第七轮已补 handler 级回归（`proxy_authorization_test.go`）：BYOK 写请求授权走真实 `WalletService.Plan` + `Forward`，multipart/JSON 重复 model 走真实 `bufferMultipartBody`/`Forward`；未依赖网络。测试使用 `github.com/glebarez/sqlite` 文件库并在 Cleanup 中关闭连接（Windows 临时文件锁）。
 - 跨协议校验在 `Create` 里对 `apiFormat==""` 跳过（凭据不可用/管理员调试）；这是为保留「凭据停用时仍由候选校验报 `ErrUserModelMismatch`」的既有行为与管理员直连调试，若后续收紧需同步调整 `TestBYOKGenerationRequiresUserModelCandidate` 的 disabled-credential/channel 预期。
 
-### P3 — 风格与规范
+#### P3 — 风格与规范
 
 - 文案中文、接口在 `services/api/`、页面私有组件未额外拆分；无新增大范围状态。
 - 测试命名与项目既有测试风格一致；新测试均用独立内存 SQLite DSN 或纯函数，不依赖 PG 专有语法（`midjourney_action_create_test.go` 只覆盖 Create 事务/计费，未依赖 `::jsonb` 等）。
@@ -348,7 +499,9 @@
 
 ---
 
-## 四、已知取舍与限制（不算缺陷，但请确认是否可接受）
+<a id="flow-4"></a>
+
+### 四、已知取舍与限制（不算缺陷，但请确认是否可接受）
 
 1. **MOAI 动作模型取决于分组配置**：MOAI（New API 系）按 `customId` 把动作映射成内部模型做分组校验与计费——`U1–U4 → mj_upscale`、`V1–V4 → mj_variation`、`🔄 → mj_reroll`、`Vary Subtle/Strong → mj_low_variation / mj_high_variation`、`Zoom Out → mj_zoom`、平移 → `mj_pan`、`Vary (Region)/Custom Zoom → mj_modal`、`Animate → mj_video`。当前测试分组只开了 `mj_edits, mj_imagine, mj_reroll, mj_upscale, mj_variation`；因此 Vary/ Zoom / Pan 等按钮点了会报 `Model mj_xxx is not configured for group ...`（可在 MOAI 分组补模型后使用）。`mj_edits` 属于 `/mj/submit/edits`，当前按钮用不到。我们请求体只发 `taskId/customId`，不传 `model`。
 2. **平台动作定价**：MJ II 仍按用户模型「源任务档位价」统一收费（MOAI 侧 upscale 通常比 imagine 便宜）；原生协议已支持按操作 `mj:*` 单独定价，未配置时按档位/基础价回退。若 MJ II 也要按动作拆分价格，需要后续扩展。
@@ -379,12 +532,14 @@
 
 ---
 
-## 五、验证状态（我这边已做的）
+<a id="flow-5"></a>
+
+### 五、验证状态（我这边已做的）
 
 **静态检查 / 单测**
 
 - `go build ./...`、`go vet ./...` 通过；`go test ./... -count=1` 全部通过（**当前** `internal/service` 140 个顶层用例、`internal/mediapayload` 18 个、`internal/handler` 21 个；下方各轮数字是历史快照）。
-- `cd web; .\node_modules\.bin\tsc.cmd --noEmit` 0 错误；`npx --yes bun test` **166 pass / 0 fail**（20 个文件；含 `midjourney-action-flow.test.ts` 50 个、`midjourney-actions.test.ts` 16 个、`midjourney-params.test.ts` 3 个、`midjourney-speed.test.ts` 5 个、`video-normalize-preview.test.ts` 2 个、`image-protocol.test.ts` 27 个）。第五轮另复跑前端时序、Go 计费对账及独立 Chrome 模拟断网恢复，见 findings 第十一节。
+- `cd web; .\node_modules\.bin\tsc.cmd --noEmit` 0 错误；`npx --yes bun test` **166 pass / 0 fail**（20 个文件；含 `midjourney-action-flow.test.ts` 50 个、`midjourney-actions.test.ts` 16 个、`midjourney-params.test.ts` 3 个、`midjourney-speed.test.ts` 5 个、`video-normalize-preview.test.ts` 2 个、`image-protocol.test.ts` 27 个）。第五轮另复跑前端时序、Go 计费对账及独立 Chrome 模拟断网恢复，见 [缺陷记录第十一节](review-bug.md#bug-flow-11)。
 - 格式：本次新增/改写的 Go 文件 `gofmt` 干净；`gofmt -l .` 仍会列出 36 个既有 CRLF 文件（见 P2 说明）。
 
 **自动化/真实环境验证（本轮及之前）**
@@ -406,7 +561,7 @@
   - 前端：`midjourney-actions.test.ts` 16 例、`midjourney-params.test.ts` 3 例、`midjourney-action-flow.test.ts` 46 例、`image-protocol.test.ts` 26 例全部通过；新增覆盖按图拆动作、旧记录补分组、四宫格折叠、结果信息行、版本参数、原生请求/动作、MJ 多图落地与 `requestMeta`。
   - 真实上游只读验证：用本地已配置的 AnyModelX/MJ II 密钥调用「拉取模型」接口，分别返回 49（含 `midjourney`）与 5 个模型；未做真实 V8.2 动作生图；用户已有的 V9 任务记录（`65db111de65f91c5e457103c` 等）证明 V9 `actions: []`、无按钮。
   - 浏览器验收（专用测试账号 + 合成日志，验收后已按精确 ID 清理）：分图第 1 张 `U1|V1|重新生成`、第 2 张 `U2|V2|重新生成`；四宫格模式 `U1 U2 U3 U4|重新生成|V1 V2 V3 V4`；旧记录自动拆分且无四宫格开关；结果信息行新记录 `Midjourney · V8.2 · 9:16 · HD`、旧记录 `Midjourney · V8.2 · 9:16`；快速创作预估仍显示 `≈ 32 点`；`/create`、`/canvas` 均 200。
-  - 第八轮已补真实 AnyModelX V8.2 探测（2 生图、2 U1、1 V1，均成功；见 findings 第十五节）；仍未做：Creative/Subtle、Pan、Zoom 高级按钮响应与扣费、真实 `REQUIRES_REVIEW` 复现、真实四宫格转存（当前用 mock 上游验证 `gridImageUrl` 与 `role=grid`）。
+  - 第八轮已补真实 AnyModelX V8.2 探测（2 生图、2 U1、1 V1，均成功；见 [缺陷记录第十五节](review-bug.md#bug-flow-15)）；仍未做：Creative/Subtle、Pan、Zoom 高级按钮响应与扣费、真实 `REQUIRES_REVIEW` 复现、真实四宫格转存（当前用 mock 上游验证 `gridImageUrl` 与 `role=grid`）。
 - **第七轮外部复核修复（4 P1 / 2 P2）**：
   - 后端：`go test ./internal/mediapayload ./internal/service ./internal/handler -count=1` 全通过；新增 `proxy_authorization_test.go`（真实内存 SQLite + BYOK `Plan` + `Forward`：缺 um / 无效 um / 停用渠道模型 → 403；multipart/JSON 重复 model → 400；buffer 单测）、`generation_protocol_target_test.go`（12 个跨协议拒绝 + 3 个匹配通过）、`billing_adversarial_test.go` 补 JSON 重复 model 与 `ExtractJSONModelStrict`、`midjourney_native_test.go` 补 operation 冲突/标签兜底、`midjourney_native_create_test.go` 补速度读取失败与 operation 冲突动作、`generation_byok_authorization_test.go` 补 `AuthorizeGenerationWrite` 12 场景、`midjourney_native_execution_test.go` 补 `reviewTaskId`。
   - 前端：`image-protocol.test.ts` 新增 `reviewTaskId` 兜底用例；`tsc` 0 错误；`bun test` 154 pass / 18 文件。
@@ -445,7 +600,9 @@
 
 ---
 
-## 六、给审查者的建议提问
+<a id="flow-6"></a>
+
+### 六、给审查者的建议提问
 
 1. `Create` 的动作回源覆盖（credential / model / targetURL）后，候选校验、用户模型价、BYOK 路由、管理员分支是否还存在绕过或越权？`TaskID` 只按当前用户 + `kind=image` 查是否足够（是否还需限定 `source.Model` / `source.TargetURL` 属于 MJ II）？
 2. `isMidjourneyActionURL` 仅按路径判断是否有误伤/绕过？前缀保留的重写是否可能构造出非预期 host 或路径？
@@ -472,7 +629,9 @@
 
 ---
 
-## 七、审后待办 / 需要用户拍板
+<a id="flow-7"></a>
+
+### 七、审后待办 / 需要用户拍板
 
 - [x] 原生协议动作计费已拆成 `mj:*` 操作价/档位（MJ II 仍统一按源任务档位；是否给 MJ II 也拆需确认）。
 - [ ] 是否实现 `Vary (Region)` / `Custom Zoom` 的 modal 蒙版流程，以及 `Animate` 的视频结果处理。
@@ -487,40 +646,42 @@
 - [x] 用户确认后收紧：跨路径同义计费字段冲突（顶层 vs parameters、Gemini imageSize vs 分辨率字段）与非法 JSON 语法/尾部垃圾均直接拒绝；非计费重复 key 保持宽松；补 service/Create/handler 回归。
 - [ ] 真实 V8.2 的 Creative/Subtle、Pan、Zoom 高级按钮仍未被本次探测返回；需在出现这些按钮的真实响应中核对 customId/标签能否被 `NativeOperationForButton` 识别，必要时补映射；HD 变体映射目前依据标准 Midjourney 文档。
 - [ ] 画布是否也支持分图/四宫格（当前仅快速创作）。
-- [x] 用户已确认 MJ Fast 方案：原生 AnyModelX 用户切换、不再用渠道密钥 MJ 速度、用户模型 Fast 倍率（默认 2.00、1.00–10.00、全部 Relax 价统一 ×倍率）、动作继承源速度、旧配置手动合并、旧记录默认 Relax；已实现并真实 Fast 探测（见 findings 第十七节）。
+- [x] 用户已确认 MJ Fast 方案：原生 AnyModelX 用户切换、不再用渠道密钥 MJ 速度、用户模型 Fast 倍率（默认 2.00、1.00–10.00、全部 Relax 价统一 ×倍率）、动作继承源速度、旧配置手动合并、旧记录默认 Relax；已实现并真实 Fast 探测（见 [缺陷记录第十七节](review-bug.md#bug-flow-17)）。
 - [ ] v0.22.0 发版（提交、tag、推分支、推镜像）等待用户授权；目前改动未提交。
 
 ---
 
-## 八、外部复核记录
+<a id="flow-8"></a>
+
+### 八、外部复核记录
 
 | 轮次 | 日期 | 评审结论 | 发现 | 处理 |
 |---|---|---|---|---|
-| 第一轮 | 2026-12-17 | 需要修改 | P1-1 动作请求体伪造 `model` 仍按便宜模型扣费；P1-2 旧代理 `/api/ai-proxy` 绕过源任务归属与源档位校验；P2-1 快速创作动作切页误取消后台任务 | 已全部修复并复验，详见 `REVIEW-MIDJOURNEY-II-FINDINGS.md`：动作计费模型固定为源模型（请求体带不同 model 直接拒绝、便宜用户模型候选校验不通过）；旧代理拒绝全部 `/mj/` 请求并清理不可达 MJ 分支；`runMjAction` 复用「主动停止 vs 切页卸载」判定 |
-| 第二轮 | 2026-12-17 | 需要修改 | P1-1 MJ II 下隐藏数量仍生效（一次点击建 4 个任务）；P1-2 动作失败重试退化成普通生图；P1-3 画布连点动作重复建任务；P2-1 画布提交失败卡 loading；P2-2 等待超时误判失败；P2-3 多图恢复只剩第一张；P2-4 MJ II 预估费用与后端档位不一致；P2-5 动作结果 byok 标识继承源图；P3-1 吞真实错误并重复无意义候选；P3-2 文本日志 API 路径缺 Base URL 前缀 | 已全部修复并复验，详见 findings 第七节：`effectiveImageCount` 统一数量；`mjAction` 随条目保存、重试按原动作重提交；画布按节点提交锁 + 按钮禁用 + 失败恢复原状态；动作超时保留 `jobId` 等待；`applyImageJobSuccess` + `imageJobExtraItems` 统一成功落地与多图去重；MJ II 显示「按实际参数计费」；byok 以本次 job 为准；动作单次提交并展示真实错误；日志路径取自实际上游 URL |
-| 第三轮 | 2026-12-17 | 需要修改 | P1-1 协议未加载完成时一次提交多条 MJ 任务（`effectiveCount` 闭包过期）；P1-2 画布提交期间点停止，迟到 jobId 仍写回节点且后台未取消；P1-3 取消接口返回 succeeded 时前端仍显示已取消（且取消请求发两次）；P2-1 刷新后动作防重复提交锁失效 | 已全部修复并复验，详见 findings 第八节：`generate` 按候选真实 `apiFormat` 重算提交数量；`settleCanceledCanvasTask` + 各 `onSubmitted` 的 aborted 补取消；统一 `cancelSubmittedImageJob`（只发一次、按服务端终态落地）；`hasPendingMjAction` 历史记录兜底锁。新增 7 个流程回归用例 |
-| 第四轮 | 2026-12-17 | 需要修改 | P1-1 画布候选首次查询失败仍按旧数量提交 4 个 MJ 任务；P1-2 预估与正式生成提示词不一致（系统提示词/画布上游文本未计入预估）；P1-3 旧任务取消响应迟到覆盖新图/替换图；P2-1 画布取消失败或返回 running 丢失 jobId 与轮询 | 已全部修复并复验，详见 findings 第十节：`resolveCanvasImagePlan` 候选只解析一次、空候选直接报错、子节点复用候选；`withSystemPrompt` 与 `buildNodeGenerationContext` 统一预估/请求最终提示词；`generationOperationId` 操作版本 + 统一取消终态（succeeded 恢复/cancelled/failed/running/异常续查）；新增 11 个用例（流程 5、预估 4、候选计划 2） |
-| 第五轮 | 2026-12-17 | 需要修改 | P1-1 候选查询期间停止仍提交；P1-2 旧手动刷新覆盖新图；P2-1 20 次查询失败后丢失任务 ID | 见 findings 第十一节：提交前中断检查、按任务与操作版本统一写回、暂停后保留 jobId；自动化及模拟 Chrome 均验证 |
-| 第六轮 | 2026-12-17 | 需要修改 | P1-1 POST 返回 jobId 前切页，后台成功结果无法接回；P2-1 取消响应返回 succeeded 前切页，成功结果无法恢复 | 见 findings 第十二节：POST 前持久化操作意图；模块级 handoff 按项目/节点/操作版本登记迟到 jobId、取消状态和终态；取消确认期间保留 jobId，仅同一操作能应用结果。流程回归和独立 Chrome 两条切页时序均通过 |
-| 原生协议与体验补齐（本轮） | 2026-12-22 | **待外部复核**（自测通过） | 用户验收反馈：V9 无动作按钮、动作按钮未按图拆分、希望可选分图/四宫格、结果信息行串用通用 `高·2K·1:1`、模型拉取被拦 | 见 findings 第十三节：新增原生异步协议与按 operation 计价；版本选择；按图拆分动作与旧记录补分组；四宫格转存与分图/四宫格切换；信息行按提示词解析；模型拉取统一走 OpenAI `/v1/models`。全部自测通过，真实 V8.2 生图/扣费待用户用测试 Key 验收 |
-| 第七轮 | 2026-12-22 | 需要修改（4 P1、2 P2） | P1-1 BYOK 代理写请求绕过 `um`/候选授权；P1-2 `/api/ai-proxy` multipart 重复 `model` 末值覆盖；P1-3 生成任务未校验渠道协议与目标 URL 跨协议；P1-4 `REQUIRES_REVIEW` 提示保留任务号但用户拿不到；P2-5 原生动作计费完全信上游 `operation`；P2-6 MJ 速度读取失败静默降级 Relax | 已全部修复并补回归，详见 findings 第十四节：`AuthorizeGenerationWrite` + BYOK 写请求授权；multipart 首值保留/冲突拒绝 + JSON 重复 model 额外收紧；`validateGenerationProtocolTarget`；错误文案 + `reviewTaskId`；`NativeOperationForButton` 二次校验；速度读取失败拒绝任务。新增 handler/service/解析器用例 |
-| 第八轮 | 2026-12-22 | 仍需修改（1 P1、1 P2） | P1 JSON 重复计费字段（`seconds`/`duration`/`size`/`resolution`/`vquality`/`quality`、`parameters.*`、Gemini `imageSize`）仍被末值覆盖；P2 真实 AnyModelX V8.2 动作按钮格式未验证 | P1 已修复：`ValidateBillingJSON` 路径级重复校验（service + handler，返回 400/ErrJobInvalid，无任务/扣点）；新增 17+5+1+3+4 项回归。P2 已用真实 AnyModelX 测试 Key 完成 5 次探测（2 生图、2 U1、1 V1）：U1–U4/V1–V4/重抽真实格式已验证且原始 actions 与解析一致；本次 U1 单图只返回重抽，未出现 Creative/Subtle/Pan/Zoom，高级按钮仍待核对；已按标准文档补 HD customId 变体映射。详见 findings 第十五节 |
-| 第八轮待确认项落地 | 2026-12-22 | 用户确认并要求收紧 | A 跨路径同义计费字段冲突；C 非法 JSON；B 非计费重复 key | 按用户确认：A（顶层 vs parameters 的 size/resolution/vquality、quality；Gemini imageSize vs 分辨率字段）与 C（语法错误/截断/尾部逗号/尾部垃圾 → `ErrBillingJSONSyntax`）均拒绝；B 保持宽松。新增 service/Create/handler 回归，详见 findings 第十六节 |
-| 用户需求：MJ Fast 切换 | 2026-12-22 | 用户确认方案并要求实现 | 用户要 Relax/Fast 按钮；不再在渠道密钥配 MJ 速度；改在用户模型配 Fast 倍率，Fast 按 Relax×倍率计费 | 已实现并真实探测：原生 AnyModelX 可切换；用户模型 `mj_fast_multiplier_bps`（默认 2.00，1.00–10.00）；全部 Relax 费用 ×倍率（ceil）；动作继承源速度；BYOK 不扣平台点；移除密钥 MJ 速度字段；Create/Estimate `speed`；前端按钮/预估/重试/画布/信息行/后台倍率输入；真实 Fast 2.5 倍探测扣 95 点、body mode=fast。详见 findings 第十七节 |
-| 画布 16MB 视频上传卡死修复 | 2026-12-22 | 用户反馈排查 | 画布上传 16.1MB 视频进度 100% 后一直「服务器处理中」 | 根因：Next 16 rewrite 默认 10MB 代理上限 + Go 上传入口错误套用 15MB 参考图读取上限；修复：Next 512MB、Go 500MB 通用上限、超限 413、参考图仍 15MB；同一 16,903,891 字节视频经 Next 上传成功、下载哈希一致，临时数据已清理。详见 findings 第十八节 |
-| iOS HEVC 视频预览黑屏 | 2026-12-22 | 用户反馈排查 | 上传成功但视频预览纯黑；`.mp4` 实际是 HEVC/hvc1 | 上传自动归一化：H.264/AAC 保留，其他视频 ffmpeg 转 H.264（原文件另存 original:<key>），前端用服务端地址、旧节点显示无法解码提示；参数/下载/参考说明见 findings 第十九节 |
+| 第一轮 | 2026-12-17 | 需要修改 | P1-1 动作请求体伪造 `model` 仍按便宜模型扣费；P1-2 旧代理 `/api/ai-proxy` 绕过源任务归属与源档位校验；P2-1 快速创作动作切页误取消后台任务 | 已全部修复并复验，详见 `review-bug.md`：动作计费模型固定为源模型（请求体带不同 model 直接拒绝、便宜用户模型候选校验不通过）；旧代理拒绝全部 `/mj/` 请求并清理不可达 MJ 分支；`runMjAction` 复用「主动停止 vs 切页卸载」判定 |
+| 第二轮 | 2026-12-17 | 需要修改 | P1-1 MJ II 下隐藏数量仍生效（一次点击建 4 个任务）；P1-2 动作失败重试退化成普通生图；P1-3 画布连点动作重复建任务；P2-1 画布提交失败卡 loading；P2-2 等待超时误判失败；P2-3 多图恢复只剩第一张；P2-4 MJ II 预估费用与后端档位不一致；P2-5 动作结果 byok 标识继承源图；P3-1 吞真实错误并重复无意义候选；P3-2 文本日志 API 路径缺 Base URL 前缀 | 已全部修复并复验，详见 [缺陷记录第七节](review-bug.md#bug-flow-7)：`effectiveImageCount` 统一数量；`mjAction` 随条目保存、重试按原动作重提交；画布按节点提交锁 + 按钮禁用 + 失败恢复原状态；动作超时保留 `jobId` 等待；`applyImageJobSuccess` + `imageJobExtraItems` 统一成功落地与多图去重；MJ II 显示「按实际参数计费」；byok 以本次 job 为准；动作单次提交并展示真实错误；日志路径取自实际上游 URL |
+| 第三轮 | 2026-12-17 | 需要修改 | P1-1 协议未加载完成时一次提交多条 MJ 任务（`effectiveCount` 闭包过期）；P1-2 画布提交期间点停止，迟到 jobId 仍写回节点且后台未取消；P1-3 取消接口返回 succeeded 时前端仍显示已取消（且取消请求发两次）；P2-1 刷新后动作防重复提交锁失效 | 已全部修复并复验，详见 [缺陷记录第八节](review-bug.md#bug-flow-8)：`generate` 按候选真实 `apiFormat` 重算提交数量；`settleCanceledCanvasTask` + 各 `onSubmitted` 的 aborted 补取消；统一 `cancelSubmittedImageJob`（只发一次、按服务端终态落地）；`hasPendingMjAction` 历史记录兜底锁。新增 7 个流程回归用例 |
+| 第四轮 | 2026-12-17 | 需要修改 | P1-1 画布候选首次查询失败仍按旧数量提交 4 个 MJ 任务；P1-2 预估与正式生成提示词不一致（系统提示词/画布上游文本未计入预估）；P1-3 旧任务取消响应迟到覆盖新图/替换图；P2-1 画布取消失败或返回 running 丢失 jobId 与轮询 | 已全部修复并复验，详见 [缺陷记录第十节](review-bug.md#bug-flow-10)：`resolveCanvasImagePlan` 候选只解析一次、空候选直接报错、子节点复用候选；`withSystemPrompt` 与 `buildNodeGenerationContext` 统一预估/请求最终提示词；`generationOperationId` 操作版本 + 统一取消终态（succeeded 恢复/cancelled/failed/running/异常续查）；新增 11 个用例（流程 5、预估 4、候选计划 2） |
+| 第五轮 | 2026-12-17 | 需要修改 | P1-1 候选查询期间停止仍提交；P1-2 旧手动刷新覆盖新图；P2-1 20 次查询失败后丢失任务 ID | 见 [缺陷记录第十一节](review-bug.md#bug-flow-11)：提交前中断检查、按任务与操作版本统一写回、暂停后保留 jobId；自动化及模拟 Chrome 均验证 |
+| 第六轮 | 2026-12-17 | 需要修改 | P1-1 POST 返回 jobId 前切页，后台成功结果无法接回；P2-1 取消响应返回 succeeded 前切页，成功结果无法恢复 | 见 [缺陷记录第十二节](review-bug.md#bug-flow-12)：POST 前持久化操作意图；模块级 handoff 按项目/节点/操作版本登记迟到 jobId、取消状态和终态；取消确认期间保留 jobId，仅同一操作能应用结果。流程回归和独立 Chrome 两条切页时序均通过 |
+| 原生协议与体验补齐（本轮） | 2026-12-22 | **待外部复核**（自测通过） | 用户验收反馈：V9 无动作按钮、动作按钮未按图拆分、希望可选分图/四宫格、结果信息行串用通用 `高·2K·1:1`、模型拉取被拦 | 见 [缺陷记录第十三节](review-bug.md#bug-flow-13)：新增原生异步协议与按 operation 计价；版本选择；按图拆分动作与旧记录补分组；四宫格转存与分图/四宫格切换；信息行按提示词解析；模型拉取统一走 OpenAI `/v1/models`。全部自测通过，真实 V8.2 生图/扣费待用户用测试 Key 验收 |
+| 第七轮 | 2026-12-22 | 需要修改（4 P1、2 P2） | P1-1 BYOK 代理写请求绕过 `um`/候选授权；P1-2 `/api/ai-proxy` multipart 重复 `model` 末值覆盖；P1-3 生成任务未校验渠道协议与目标 URL 跨协议；P1-4 `REQUIRES_REVIEW` 提示保留任务号但用户拿不到；P2-5 原生动作计费完全信上游 `operation`；P2-6 MJ 速度读取失败静默降级 Relax | 已全部修复并补回归，详见 [缺陷记录第十四节](review-bug.md#bug-flow-14)：`AuthorizeGenerationWrite` + BYOK 写请求授权；multipart 首值保留/冲突拒绝 + JSON 重复 model 额外收紧；`validateGenerationProtocolTarget`；错误文案 + `reviewTaskId`；`NativeOperationForButton` 二次校验；速度读取失败拒绝任务。新增 handler/service/解析器用例 |
+| 第八轮 | 2026-12-22 | 仍需修改（1 P1、1 P2） | P1 JSON 重复计费字段（`seconds`/`duration`/`size`/`resolution`/`vquality`/`quality`、`parameters.*`、Gemini `imageSize`）仍被末值覆盖；P2 真实 AnyModelX V8.2 动作按钮格式未验证 | P1 已修复：`ValidateBillingJSON` 路径级重复校验（service + handler，返回 400/ErrJobInvalid，无任务/扣点）；新增 17+5+1+3+4 项回归。P2 已用真实 AnyModelX 测试 Key 完成 5 次探测（2 生图、2 U1、1 V1）：U1–U4/V1–V4/重抽真实格式已验证且原始 actions 与解析一致；本次 U1 单图只返回重抽，未出现 Creative/Subtle/Pan/Zoom，高级按钮仍待核对；已按标准文档补 HD customId 变体映射。详见 [缺陷记录第十五节](review-bug.md#bug-flow-15) |
+| 第八轮待确认项落地 | 2026-12-22 | 用户确认并要求收紧 | A 跨路径同义计费字段冲突；C 非法 JSON；B 非计费重复 key | 按用户确认：A（顶层 vs parameters 的 size/resolution/vquality、quality；Gemini imageSize vs 分辨率字段）与 C（语法错误/截断/尾部逗号/尾部垃圾 → `ErrBillingJSONSyntax`）均拒绝；B 保持宽松。新增 service/Create/handler 回归，详见 [缺陷记录第十六节](review-bug.md#bug-flow-16) |
+| 用户需求：MJ Fast 切换 | 2026-12-22 | 用户确认方案并要求实现 | 用户要 Relax/Fast 按钮；不再在渠道密钥配 MJ 速度；改在用户模型配 Fast 倍率，Fast 按 Relax×倍率计费 | 已实现并真实探测：原生 AnyModelX 可切换；用户模型 `mj_fast_multiplier_bps`（默认 2.00，1.00–10.00）；全部 Relax 费用 ×倍率（ceil）；动作继承源速度；BYOK 不扣平台点；移除密钥 MJ 速度字段；Create/Estimate `speed`；前端按钮/预估/重试/画布/信息行/后台倍率输入；真实 Fast 2.5 倍探测扣 95 点、body mode=fast。详见 [缺陷记录第十七节](review-bug.md#bug-flow-17) |
+| 画布 16MB 视频上传卡死修复 | 2026-12-22 | 用户反馈排查 | 画布上传 16.1MB 视频进度 100% 后一直「服务器处理中」 | 根因：Next 16 rewrite 默认 10MB 代理上限 + Go 上传入口错误套用 15MB 参考图读取上限；修复：Next 512MB、Go 500MB 通用上限、超限 413、参考图仍 15MB；同一 16,903,891 字节视频经 Next 上传成功、下载哈希一致，临时数据已清理。详见 [缺陷记录第十八节](review-bug.md#bug-flow-18) |
+| iOS HEVC 视频预览黑屏 | 2026-12-22 | 用户反馈排查 | 上传成功但视频预览纯黑；`.mp4` 实际是 HEVC/hvc1 | 上传自动归一化：H.264/AAC 保留，其他视频 ffmpeg 转 H.264（原文件另存 original:<key>），前端用服务端地址、旧节点显示无法解码提示；参数/下载/参考说明见 [缺陷记录第十九节](review-bug.md#bug-flow-19) |
 
-**第五轮（2 项 P1、1 项 P2）**：候选查询期间停止、旧手动刷新覆盖新图片、取消失败后持续断网丢失任务 ID。复核重点：`runCanvasMediaJob`、`applyCanvasOutcome`、`pollCanvasGenerationTask`、`resetInterruptedGeneration` 与实际 POST 前的停止检查。修复及复验数据见 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 第十一节。
+**第五轮（2 项 P1、1 项 P2）**：候选查询期间停止、旧手动刷新覆盖新图片、取消失败后持续断网丢失任务 ID。复核重点：`runCanvasMediaJob`、`applyCanvasOutcome`、`pollCanvasGenerationTask`、`resetInterruptedGeneration` 与实际 POST 前的停止检查。修复及复验数据见 [缺陷记录第十一节](review-bug.md#bug-flow-11)。
 
 第一轮复核中「已验证正常」的点（本次未改动相关逻辑）：任务入口拒绝不存在/他人源任务；正常动作回源渠道且伪造 `prompt/quality` 无效；`text/plain` JSON 识别；MJ 按钮信息保存与恢复；新协议不被自动降级；全量 Go/TS/前端测试与两份 Compose 校验通过。
 
-修复后的验证状态见第五节；外部复核脚本位于评审方临时目录（`%TEMP%\fcwx-mj-ii-review`、`%TEMP%\fcwx-mj-round3-91d67911`、`%TEMP%\fcwx-mj-round4-3b2694a6`），未纳入仓库。第三轮、发版前补齐与第四轮的记录见 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 第八、九、十节。
+修复后的验证状态见第五节；外部复核脚本位于评审方临时目录（`%TEMP%\fcwx-mj-ii-review`、`%TEMP%\fcwx-mj-round3-91d67911`、`%TEMP%\fcwx-mj-round4-3b2694a6`），未纳入仓库。第三轮、发版前补齐与第四轮的记录见 [缺陷记录第八节](review-bug.md#bug-flow-8)、九、十节。
 
-**原生协议与体验补齐（本轮）未经外部复核**：仅由我方完成代码审查、自动化测试、真实模型列表拉取与浏览器合成日志验收；详细自测范围、真实上游边界与待复核风险见 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 第十三节。
+**原生协议与体验补齐（本轮）未经外部复核**：仅由我方完成代码审查、自动化测试、真实模型列表拉取与浏览器合成日志验收；详细自测范围、真实上游边界与待复核风险见 [缺陷记录第十三节](review-bug.md#bug-flow-13)。
 
-**第七轮外部复核（4 P1、2 P2）已修复并自测复验**：修复细节、回归用例与未真实网络复验的边界见 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 第十四节。
+**第七轮外部复核（4 P1、2 P2）已修复并自测复验**：修复细节、回归用例与未真实网络复验的边界见 [缺陷记录第十四节](review-bug.md#bug-flow-14)。
 
-**第八轮外部复核（1 P1 JSON 重复计费字段 + 1 P2 真实 V8.2 按钮未验证）**：P1 已修复；P2 已完成真实 AnyModelX V8.2 探测（U1/V1/重抽已验证，本次未返回 Creative/Subtle/Pan/Zoom），详见 findings 第十五节。
+**第八轮外部复核（1 P1 JSON 重复计费字段 + 1 P2 真实 V8.2 按钮未验证）**：P1 已修复；P2 已完成真实 AnyModelX V8.2 探测（U1/V1/重抽已验证，本次未返回 Creative/Subtle/Pan/Zoom），详见 [缺陷记录第十五节](review-bug.md#bug-flow-15)。
 
 回归测试入口：`web/tests/midjourney-action-flow.test.ts`（按源码标记截取真实函数）、`midjourney-estimate.test.ts`、`canvas-generation-plan.test.ts`、`image-log-recovery.test.ts` 和 `image-protocol.test.ts`。
 
@@ -533,15 +694,17 @@
 BYOK 专项回归入口：
 
 - `server/internal/service/generation_byok_authorization_test.go`：普通生成、MJ 动作、费用预估的用户模型/候选校验；合法 BYOK 不扣平台点数，余额为零仍可提交。
-- 关注点：BYOK 只设置 `SkipCharge`，不得再用 `BillableWrite=false` 绕过校验；预估须在返回 BYOK 零点数之前完成候选校验。复现与验证见 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 文末。
+- 关注点：BYOK 只设置 `SkipCharge`，不得再用 `BillableWrite=false` 绕过校验；预估须在返回 BYOK 零点数之前完成候选校验。复现与验证见 `review-bug.md` 文末。
 
 ---
 
-## 九、当前工作区文件清单（相对 v0.21.9）
+<a id="flow-9"></a>
 
-> 统计口径：`git status --short`。共 **62 个已跟踪文件修改**（+4116 / −1235；含 `web/src/views/create/components/midjourney-params.tsx` 删除并把组件移到 `web/src/components/`、`billing_adversarial_test.go`/`billing_params_test.go` 的计费边界用例、MJ Fast 后端/前端/配置导入导出/数据库 schema 改动、大文件上传 Next/Go 上限修复、视频自动转码/旧节点提示）与 **37 个未跟踪文件**（2 份审查文档 + 新增源码/测试，含 `midjourney_fast_test.go`、`midjourney-speed.test.ts`、`storage_handler_test.go`、`video_codec.go`、`video_normalize.go`、`video-playback.ts`、`video-normalize-preview.test.ts`）。`REVIEW-BACKEND-JOBS*.md` 未改动。
+### 九、当前工作区文件清单（相对 v0.21.9）
 
-### 后端（Go）
+> 统计口径：`git status --short`。共 **62 个已跟踪文件修改**（+4116 / −1235；含 `web/src/views/create/components/midjourney-params.tsx` 删除并把组件移到 `web/src/components/`、`billing_adversarial_test.go`/`billing_params_test.go` 的计费边界用例、MJ Fast 后端/前端/配置导入导出/数据库 schema 改动、大文件上传 Next/Go 上限修复、视频自动转码/旧节点提示）与 **37 个未跟踪文件**（2 份审查文档 + 新增源码/测试，含 `midjourney_fast_test.go`、`midjourney-speed.test.ts`、`storage_handler_test.go`、`video_codec.go`、`video_normalize.go`、`video-playback.ts`、`video-normalize-preview.test.ts`）。当时未改动后端任务审查文档。
+
+#### 后端（Go）
 
 **Midjourney II / 原生协议解析与任务**
 
@@ -592,7 +755,7 @@ BYOK 专项回归入口：
 
 - `server/Dockerfile`：`ARG GOPROXY`
 
-### 前端（Next.js / React）
+#### 前端（Next.js / React）
 
 **协议配置、请求与类型**
 
@@ -640,28 +803,30 @@ BYOK 专项回归入口：
 - `web/tests/midjourney-params.test.ts`（新，3 例）
 - `web/tests/canvas-generation-plan.test.ts`（新）
 
-### 文档、规则与审查记录
+#### 文档、规则与审查记录
 
 - `AGENTS.md`：新增画布操作版本/handoff/取消确认与节点删除/卸载分离两条规则
 - `CHANGELOG.md`、`docs/content/docs/progress/pending-test.mdx`、`docs/content/docs/progress/todo.mdx`、`docs/content/docs/development/backend-database.mdx`、`docs/index.md`
 - `docker-compose.local.yml`、`docker-compose.yml`：`GOPROXY` 构建参数
-- `REVIEW-MIDJOURNEY-II.md`（本文件，已更新原生协议与当前清单）
-- `REVIEW-MIDJOURNEY-II-FINDINGS.md`（已补第十三节原生协议自测记录）
+- `review.md`（本文件，已更新原生协议与当前清单）
+- `review-bug.md`（已补第十三节原生协议自测记录）
 
 ---
 
-## 十、本轮追加：生成提交体验优化 P0→P2（工作区未提交）
+<a id="flow-10"></a>
+
+### 十、本轮追加：生成提交体验优化 P0→P2（工作区未提交）
 
 > **基线**：`c1469a8f`（上一批 Midjourney Fast / 视频上传与转码 / 后台折叠拖拽已提交）。以下仅列本轮相对该基线的改动；第一至九节保留上一批审查记录，旧文件数、旧测试数不再代表当前工作区。
 
-### 10.1 这波改动要解决什么
+#### 10.1 这波改动要解决什么
 
 1. 快创作的生成按钮点击后没有明确反馈；旧的「同参数 1.5 秒内静默忽略」无法区分处理中、成功还是网络卡住，连点/长按 Enter 也没有可靠的同步锁。
 2. 提交发出后遇到断网、超时、5xx、网关错误或 2xx 但没有 `jobId` 时，浏览器无法判断任务是否已在服务端创建；如果直接重试或换候选，可能重复建任务、重复扣点。
 3. 快速创作的候选循环会在「已发 POST 但未确认」时换下一个渠道；刷新/切页后也可能丢失 submitId，无法核对原提交。
 4. 画布同一节点的普通生成、失败重试、MJ 动作在候选解析/参考图准备阶段没有共享的同步节点锁；整页重载后 `generationSubmissionPending` 只能报「无法确认」，不能按提交标识找回原任务。
 
-### 10.2 改动功能清单
+#### 10.2 改动功能清单
 
 **后端（Go）**
 
@@ -695,11 +860,11 @@ BYOK 专项回归入口：
 **文档**
 
 - `CHANGELOG.md`、`docs/content/docs/progress/pending-test.mdx`、`docs/content/docs/development/backend-database.mdx`、`AGENTS.md` 已同步。
-- 本轮审查文档：本文件第十节、`REVIEW-MIDJOURNEY-II-FINDINGS.md` 第二十节。
+- 本轮审查文档：本文件第十节、[缺陷记录第二十节](review-bug.md#bug-flow-20)。
 
-### 10.3 审查优先级
+#### 10.3 审查优先级
 
-#### P0 — 资损 / 幂等 / 并发
+##### P0 — 资损 / 幂等 / 并发
 
 1. **幂等占位与扣点、建任务是否真正同事务**：`Create` 在 `s.db.Transaction` 内先 `insertIdempotencyRecord`，再 `ChargeForGenerationInTx`，再 `tx.Create(&job)`；任一步失败整个事务回滚。回归 `TestCreateIdempotentRollsBackRecordWhenJobInsertFails` 断言无幂等记录、无 job、无消费流水、余额不变，之后同键可重新创建。
 2. **唯一冲突不能当普通 500**：`ON CONFLICT DO NOTHING` 的 `RowsAffected=0` 返回内部 sentinel 让事务回滚，事务外 `resolveIdempotentConflict` 回查。指纹相同返回原任务，不同 409，原 job 缺失/记录过期 410，连续查不到返回「提交正在处理中」409。请重点看 PostgreSQL 并发事务等待/回滚后的边界。
@@ -707,7 +872,7 @@ BYOK 专项回归入口：
 4. **过期与清理水位**：submitId 带签发毫秒(base36)，超过保留天数（默认 7 天，取任务设置）直接 410；即使幂等记录已清理也拒绝。未来时间超过 5 分钟按 400 拒绝。`expires_at` 从签发时间起算，与任务保留天数相同；任务清理不级联删幂等账本，账本独立清理。清理时把本批最大签发时间写入单行 `generation_job_idempotency_watermark`，因此管理员之后调大保留期也不会复活已清理的旧键（回归 `TestCleanupWatermarkPreventsResurrectingOldKeysWhenRetentionGrows`）。
 5. **不确定态禁止换候选/自动重发**：`runSlot` catch 先判断 `isSubmissionUncertain`，记 `lastSlotUncertainRef` 并保留 `submitId`；候选循环看到该标记立即停；只读 `getGenerationJobBySubmitId`，30 秒查不到才允许用户手动重试，手动重试复用原 submitId。任何计时只改文案。请特别核对 `requestError` 是否保留了 `GenerationSubmissionError` 的分类（本轮已修）。
 
-#### P1 — 功能正确性与恢复
+##### P1 — 功能正确性与恢复
 
 1. **快速创作提交锁**：`submit()`/`generate()` 在第一个 `await` 前设置 `submitLockRef`；拿到 jobId（`markAccepted`）或明确未创建才释放，不能用 React state 作为唯一锁。输入法组合期间不触发，长按/连按 Enter 因同步锁只提交一次。
 2. **旧任务不被新点击覆盖**：拿到 jobId 后释放锁，允许「再生成一组」；每个条目的轮询仍用各自 controller/jobId。`requestMeta.submitId` 随条目保存；刷新后按它找回原任务。
@@ -715,13 +880,13 @@ BYOK 专项回归入口：
 4. **画布提交不确定**：`runCanvasMediaJob` 的 catch 对不确定错误保留 loading+pending，按同一 submitId 轮询 30 秒；查到后复用 `bindSubmittedJob` 绑定 owner/任务并接管；过期/查不到才落错误。请重点看与 handoff/取消确认/删除节点旧逻辑的交互。
 5. **媒体路径**：视频/音频/文件请求带 submitId；未拿到 jobId 的不确定错误提示「提交结果待确认，请重试」，保留 `meta.submitId` 供手动重试；自动只读核对目前以图片/画布任务为主，媒体路径未做同等自动轮询。
 
-#### P2 — 可访问性、文案与可维护性
+##### P2 — 可访问性、文案与可维护性
 
 - 提交按钮 `aria-busy`/`aria-label`；状态条 `role=status`/`aria-live=polite`；spinner `motion-safe:animate-spin`；按钮/状态条 `data-submission-phase` 供排查。未接第三方埋点系统。
 - 状态文案按确认阈值：800ms 网络较慢、3s 请勿重复点击、15s 提交结果核对中、30s 提交结果待确认。
 - 离线只提示并禁用新提交，不作为成功/失败判据；恢复在线不自动重发已发出的请求。
 
-### 10.4 已知取舍与限制
+#### 10.4 已知取舍与限制
 
 - **媒体自动核对**：快速创作图片与画布图片/视频/MJ 有自动只读核对；视频/音频/文件目前带 submitId、单飞与手动重试复用，但没有像图片那样自动轮询 `by-submit`。
 - **请求快照与重试**：`createGenerationJob` 会在 POST 前持久化请求快照到 IndexedDB；刷新恢复用 submitId 只读查询。待确认后的手动重试仍按当前配置重建请求，若用户改过模型/提示词/参考图，服务端会按指纹返回 409，需要重新发起。
@@ -730,7 +895,7 @@ BYOK 专项回归入口：
 - **画布节点锁生命周期**：沿用现有 `runCanvasMediaJob`/handler 生命周期（通常到本次等待结束）；拿到 jobId 后不额外释放节点锁，与画布已有 loading 语义一致。快速创作的「再生成一组」是独立行为。
 - **第三方埋点**：只有可观测 DOM 状态属性，没有新增 analytics 后端。
 
-### 10.5 验证状态
+#### 10.5 验证状态
 
 - `cd web && tsc --noEmit`：通过；`bun test` **177 pass / 0 fail / 22 files**。
 - `cd server && go build ./... && go vet ./... && go test ./... -count=1`：全通过（含新增幂等 service 测试与 router 路由测试）。
@@ -740,9 +905,9 @@ BYOK 专项回归入口：
   1. 慢网连点两次：只发出 **1 次 POST**；约 1.2s 显示「网络较慢，仍在提交…」，约 3.3s 显示「请勿重复点击，正在确认…」，拿到 fake job 后按钮变为「再生成一组」。
   2. POST 返回 502：按钮转核对，调用 `/by-submit/` 1 次，成功接回 fake job 后变为「再生成一组」。
   3. 离线：按钮显示「离线」并禁用；恢复在线后变回「生成」。
-- 本轮为自测，**尚未进行新一轮外部 AI 复核**；`REVIEW-MIDJOURNEY-II-FINDINGS.md` 第二十节记录详细自测与边界。
+- 本轮为自测，**尚未进行新一轮外部 AI 复核**；[缺陷记录第二十节](review-bug.md#bug-flow-20)记录详细自测与边界。
 
-### 10.6 给审查者的建议提问
+#### 10.6 给审查者的建议提问
 
 1. `insertIdempotencyRecord` + 唯一冲突回查在 PostgreSQL 下是否能覆盖「第一个事务尚未提交」「第一个事务回滚」「提交后记录刚被清理」三种窗口？
 2. 幂等检查前移到 pending/BYOK 之前，是否会影响正常新提交的授权/限额语义？是否存在重放返回旧任务但旧任务已不应被看到的场景（用户/记录已清理）？
@@ -750,9 +915,9 @@ BYOK 专项回归入口：
 4. 快速创作不确定态 30 秒循环、画布不确定态 30 秒循环是否存在重复 `refreshImageItem`/重复 schedulePoll、或与用户停止/取消/删除节点的竞争？
 5. 媒体路径的手动重试复用 submitId 是否足够？是否需要在提交前记录最终请求快照并用它重放，避免当前配置变化导致 409？
 
-### 10.7 外部复核记录（P1-1～P2-7 已修复）
+#### 10.7 外部复核记录（P1-1～P2-7 已修复）
 
-外部复核结论：**需要修改，暂不建议合并；无 P0，3 项 P1、4 项 P2**。已完成修复并补测试，详细记录见 `REVIEW-MIDJOURNEY-II-FINDINGS.md` 第二十一节：
+外部复核结论：**需要修改，暂不建议合并；无 P0，3 项 P1、4 项 P2**。已完成修复并补测试，详细记录见 [缺陷记录第二十一节](review-bug.md#bug-flow-21)：
 
 - **P1-1 multipart 指纹**：multipart 按 part 字段/文件名/part Content-Type/内容 SHA 规范化排序后做指纹，Content-Type 指纹去掉 boundary，headers 指纹去掉 Content-Type；图片 409 先按 submitId 查原任务再决定（不换候选），媒体候选循环遇 conflict/expired 直接停，不再换新键重复建任务。
 - **P1-2 画布音频**：音频生成与重试都改走 `runCanvasMediaJob`，`CanvasGenerationTaskMetadata.kind` 增加 audio；持久化 submitId/generationTask，支持按 submitId 恢复、owner 取消与结果写回。
@@ -764,35 +929,35 @@ BYOK 专项回归入口：
 
 修复后验证：后端 `go build`/`go vet`/`go test ./...` 全通过；前端 `tsc --noEmit` 通过、`bun test` **180 pass / 0 fail / 22 files**；Docker 重建成功。最新改动尚未再次做真实浏览器 502/慢网验收，也尚未经新一轮外部复核。
 
-### 10.8 第二轮外部复核记录（1 个 P1、1 个 P2，已修复）
+#### 10.8 第二轮外部复核记录（1 个 P1、1 个 P2，已修复）
 
 - **P1 文件生成不确定提交后重试丢失原任务**：`ItemRequestMeta` 增加并持久化 `clientTaskId`；文件首次生成与同一失败条目重试沿用同一个 `clientTaskId`，请求体指纹不再因 `nanoid()` 变化。文件提交不确定时不再直接落 `failed`，改用同一 submitId 核对 30 秒：查到写回 jobId 并接回媒体恢复；410 才过期；窗口结束保持 `pending`，刷新后继续核对。文件同键 409 先按原键查询接管原任务，不换新键。
 - **P2 multipart 指纹忽略同名字段/文件顺序**：`generationBodyFingerprint` 移除排序、保留 part 原始顺序，只忽略 boundary；同序不同 boundary 仍一致，同名 `image[]`/普通字段换序现在指纹不同（409）。新增 `TestGenerationBodyFingerprintPreservesMultipartOrder`。
-- 修复后验证：后端 `go test ./...` 全通过；前端 `tsc --noEmit` 通过、`bun test` 180 pass；Docker 重建成功。详见 findings 第二十二节。
+- 修复后验证：后端 `go test ./...` 全通过；前端 `tsc --noEmit` 通过、`bun test` 180 pass；Docker 重建成功。详见 [缺陷记录第二十二节](review-bug.md#bug-flow-22)。
 
-### 10.9 第三轮外部复核记录（1 个 P2，已修复）
+#### 10.9 第三轮外部复核记录（1 个 P2，已修复）
 
 - **P2 视频/音频不确定提交仍落失败**：`generateVideo` / `generateAudio` 复用文件任务的核对逻辑——不确定时按同一 submitId 核对 30 秒，查到接管、410 过期、超时保持 `pending + submitId`；同键 409 先按原键查询接管原任务。媒体恢复超时也保持 pending，不再落 failed。
 - **pending 快照 found 静默忽略**：没有对应日志/媒体条目的 pending 快照查到后台任务时，明确提示 jobId + submitId，并保留快照；不再静默跳过。
-- 修复后验证：前端 `tsc --noEmit` 通过、`bun test` 180 pass；Docker 重建成功；后端本轮未改。详见 findings 第二十三节。视频/音频无专门 harness，仍未有真实断网 POST 的浏览器验收。
+- 修复后验证：前端 `tsc --noEmit` 通过、`bun test` 180 pass；Docker 重建成功；后端本轮未改。详见 [缺陷记录第二十三节](review-bug.md#bug-flow-23)。视频/音频无专门 harness，仍未有真实断网 POST 的浏览器验收。
 
-### 10.10 第四轮外部复核记录（1 个 P1，已修复）
+#### 10.10 第四轮外部复核记录（1 个 P1，已修复）
 
 - **P1 取消待确认竞态**：`pollGenerationBySubmitId` 收到取消信号后不立即停止，在取消待确认窗口（默认 120 秒）内继续按 submitId 查找；查到 jobId 后由调用方立即 `cancelRecoveredMediaJob` 补取消，并按服务端终态更新（succeeded 保留 jobId 由媒体恢复显示结果、cancelled/failed 落失败、running/异常保留 cancelPending）。核对超时保持 `pending + cancelPending + submitId`，媒体恢复/全局停止/单条取消都会继续核对；媒体 pending 卡片显示「取消待确认…」。视频/文件/音频核对调用均已传 controller.signal。
-- 修复后验证：前端 `tsc` 通过、`bun test` **181 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十四节。
+- 修复后验证：前端 `tsc` 通过、`bun test` **181 pass**；Docker 重建成功；后端本轮未改。详见 [缺陷记录第二十四节](review-bug.md#bug-flow-24)。
 
-### 10.11 第五轮外部复核记录（1 个 P2，已修复）
+#### 10.11 第五轮外部复核记录（1 个 P2，已修复）
 
 - **P2 刷新恢复取消待确认只用 30 秒窗口**：媒体恢复 effect 对 `cancelPending` 条目改用取消待确认窗口（`signal: AbortSignal.abort()` + `cancelTimeoutMs: 120_000`），不再在 30 秒后再次停住；普通恢复保持 30 秒。
 - 测试：取消 helper 用例改为正常窗口 5ms、轮询间隔 20ms、取消窗口 1000ms，预先 aborted；仅取消窗口生效时第二次查询才会发生，断言返回 found 且调用两次。
-- 修复后验证：前端 `tsc` 通过、`bun test` **181 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十五节。
+- 修复后验证：前端 `tsc` 通过、`bun test` **181 pass**；Docker 重建成功；后端本轮未改。详见 [缺陷记录第二十五节](review-bug.md#bug-flow-25)。
 
-### 10.12 第六轮外部复核记录（1 个 P1，已修复）
+#### 10.12 第六轮外部复核记录（1 个 P1，已修复）
 
 - **P1 取消 running/异常后不自动重试**：`cancelRecoveredMediaJob` 改为 5 次带退避自动重试（1/2/4/8 秒等待），期间保持 `pending + cancelPending`，只有服务端明确 `cancelled/failed` 才落终态；`succeeded` 保留 jobId 进入媒体恢复。`cancelMediaItem` 对任何已有 jobId 的取消统一走该流程，不再立即落 failed。用 `mediaCancelInFlightRef` 去重，并给刷新恢复 cancelPending 的媒体按 jobId 限一次自动重试。
-- 修复后验证：前端 `tsc` 通过、`bun test` 181 pass；Docker 重建成功；后端本轮未改。详见 findings 第二十六节。
+- 修复后验证：前端 `tsc` 通过、`bun test` 181 pass；Docker 重建成功；后端本轮未改。详见 [缺陷记录第二十六节](review-bug.md#bug-flow-26)。
 
-### 10.13 第七轮外部复核记录（7 个 P1、3 个 P2，已修复）
+#### 10.13 第七轮外部复核记录（7 个 P1、3 个 P2，已修复）
 
 - **P1-1 全局停止**：视频/文件/音频 `stop()` 全部改走 `cancelRecoveredMediaJob`，取消确认前不落失败；外层 aborted+jobId 也走统一取消。
 - **P1-2 画布 queued/running 恢复**：按 recovered.status 分流，未完成任务只绑定并 `scheduleCanvasTaskPoll`，不再误判失败。
@@ -803,77 +968,652 @@ BYOK 专项回归入口：
 - **P1-7 画布音频候选**：创建/重试均先 `resolveGenerationModels` 解析用户模型候选。
 - **P2-8 插件查询失败**：对 `isGenerationUnfinishedError` 保留原 submitId。
 - **P2-9 explicitStopRef 污染**：媒体恢复错误文案改用条目级 `itemCanceledRef`。
-- 验证：前端 `tsc` 通过、`bun test` **182 pass**；后端 `go test ./...` 全通过；Docker 重建健康。详见 findings 第二十七节；新增分支的专门 harness/真实浏览器验收仍待补。
+- 验证：前端 `tsc` 通过、`bun test` **182 pass**；后端 `go test ./...` 全通过；Docker 重建健康。详见 [缺陷记录第二十七节](review-bug.md#bug-flow-27)；新增分支的专门 harness/真实浏览器验收仍待补。
 
-### 10.14 第八轮外部复核记录（2 个 P1、1 个 P2，已修复）
+#### 10.14 第八轮外部复核记录（2 个 P1、1 个 P2，已修复）
 
 - **P1 画布提交后停止并刷新**：恢复查到 job 时保留 `generationCancellationPending`，立即 `bindCanvasTask(..., true)` 并 `settleCanceledCanvasTask` 补发取消；超时不再清取消标记，只有 410 才清（曾取消回 idle）。
 - **P1 媒体取消返回 succeeded 卡 pending**：清除 `resumedMediaRef` 对应键并主动触发对应 `resume*Task`，成功结果正常落地。
 - **P2 重复取消请求**：删除视频/文件/音频 finally 中直接 `cancelGenerationJob`，统一只走 `cancelRecoveredMediaJob`。
-- 验证：前端 `tsc` 通过、`bun test` **182 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十八节。
+- 验证：前端 `tsc` 通过、`bun test` **182 pass**；Docker 重建成功；后端本轮未改。详见 [缺陷记录第二十八节](review-bug.md#bug-flow-28)。
 
-### 10.15 第九轮外部复核记录（2 个 P1、1 个 P2，已修复）
+#### 10.15 第九轮外部复核记录（2 个 P1、1 个 P2，已修复）
 
 - **P1 画布提交不确定+当页停止**：核对不再跟随原 signal 终止；取消模式持续按 submitId 查找（页面未卸载且操作未变），查到任务立即补取消；期间保留 `generationSubmissionPending + generationCancellationPending`，只有 410 才清。
 - **P1 图片提交不确定超时永久失败**：超时保持 `creating + notice` 与 submitId，不写普通 failed；刷新恢复超时同样保持可恢复状态，恢复正则兼容旧失败文案。
 - **P2 画布取消 running/异常后最终 cancelled 显示普通失败**：取消未确认期间保留 cancellationPending，未完成任务轮询不清除；最终 cancelled 走 idle 取消分支，成功仍落结果。
-- 验证：前端 `tsc` 通过、`bun test` **182 pass**；Docker 重建成功；后端本轮未改。详见 findings 第二十九节。
+- 验证：前端 `tsc` 通过、`bun test` **182 pass**；Docker 重建成功；后端本轮未改。详见 [缺陷记录第二十九节](review-bug.md#bug-flow-29)。
 
-### 10.16 第十轮外部复核记录（1 个 P1、1 个 P2，已修复）
+#### 10.16 第十轮外部复核记录（1 个 P1、1 个 P2，已修复）
 
 - **P1 未确认提交时主按钮可开新任务**：新增 `hasUnresolvedSubmission`（图片 creating+submitId 无 jobId，兼顾视频/文件/音频 pending+submitId 无 jobId），主按钮禁用+显示「核对中」，`submit()`/`generate()` 入口守卫阻止创建新 submitId。
 - **P2 同页不自动核对**：图片恢复 effect 增加最多 3 轮有限退避核对（每轮 30 秒，轮间 15s/30s），查到即接回；仍超时保持 `creating + submitId` 可恢复状态；卸载清理定时器。
-- 新增测试通过，前端 `bun test` **183 pass**；`tsc` 通过；Docker 重建健康；后端本轮未改。详见 findings 第三十节。
+- 新增测试通过，前端 `bun test` **183 pass**；`tsc` 通过；Docker 重建健康；后端本轮未改。详见 [缺陷记录第三十节](review-bug.md#bug-flow-30)。
 
-### 10.17 第十一轮外部复核记录（3 个 P1，已修复）
+#### 10.17 第十一轮外部复核记录（3 个 P1，已修复）
 
 - **P1 图片提交中断遗留任务**：POST 已开始但无 jobId 时，停止/切页不再落普通失败，保留 `creating + submitId`；主动停止/取消带 `cancelPending`；`onPostStarted` 精确标记 POST 已发出；恢复查到任务后取消待确认走补取消，切页走正常接回。
 - **P1 多产物部分转存失败仍成功**：普通多产物任一 storeRemote 失败即清理已保存部分并整体失败退款；ZIP/四宫格可选语义不变；新增端到端后端测试。
 - **P1 结算失败后误删产物**：timeout/cancel/success 统一按 `settleArtifactsByFinalStatus` 复核终态，只有 failed/cancelled 才删；补失败结算失败保留产物；新增持续失败与补偿成功两组测试。
-- 验证：`go vet ./...`、`go test ./... -count=1` 全通过；前端 `tsc` 通过、`bun test` **183 pass**；Docker 重建健康。详见 findings 第三十一节。
+- 验证：`go vet ./...`、`go test ./... -count=1` 全通过；前端 `tsc` 通过、`bun test` **183 pass**；Docker 重建健康。详见 [缺陷记录第三十一节](review-bug.md#bug-flow-31)。
 
-### 10.18 第十二轮外部复核记录（1 个 P1、1 个 P2，已修复）
+#### 10.18 第十二轮外部复核记录（1 个 P1、1 个 P2，已修复）
 
 - **P1 图片提交中停止后提交锁不释放**：`stop()` 对 in-flight creating 图片立即释放 `submitLockRef`、提交状态改 rejected「取消待确认…」，写 `cancelPending` 并通过 `imageRecoveryTick` 显式触发核对 effect；新增延迟 POST + 停止的真实流程测试。
 - **P2 图片取消失败不重试**：`cancelSubmittedImageJob` 增加 1/2/4/8 秒退避重试（最多 5 次），异常/running 保持 `waiting + cancelPending`，仅服务端明确 cancelled/failed 才落终态，succeeded 正常展示；中断分支不再 await 取消 Promise 阻塞动作；新增取消重试测试。
-- 验证：前端 `tsc` 通过、`bun test` **185 pass**；Docker 重建健康；后端本轮未改。详见 findings 第三十二节。
+- 验证：前端 `tsc` 通过、`bun test` **185 pass**；Docker 重建健康；后端本轮未改。详见 [缺陷记录第三十二节](review-bug.md#bug-flow-32)。
 
-### 10.19 第十三轮外部复核记录（2 个 P1、1 个 P2，已修复）
+#### 10.19 第十三轮外部复核记录（2 个 P1、1 个 P2，已修复）
 
 - **P1 主动停止仍退款**：`finish()` 改为 `cancelled` 不退点并标记 `settled_success=true`，仅 `failed` 退款；`Cancel()` 消息改「点数不予退回」；更新取消相关旧测试并新增排队取消不退款测试。`go test ./...` 全通过。
 - **P1 画布取消失败不重试**：`settleCanceledCanvasTask` 增加 1/2/4/8 秒退避重试；期间保留 `generationCancellationPending` 并继续轮询，仅明确终态才结束；新增异常后重试至 cancelled 的流程测试。
-- **P2 取消/退款/产物语义**：明确策略——主动取消不退点；成功竞态成功优先保留结果；取消先胜则清理未完成结算的中间产物；所有规则已写入 AGENTS/findings。
-- 验证：后端 `go vet`/全量测试通过；前端 `tsc` 通过、`bun test` **186 pass**；Docker 重建健康。详见 findings 第三十三节。
+- **P2 取消/退款/产物语义**：明确策略——主动取消不退点；成功竞态成功优先保留结果；取消先胜则清理未完成结算的中间产物；所有规则已写入 AGENTS/[缺陷记录](review-bug.md)。
+- 验证：后端 `go vet`/全量测试通过；前端 `tsc` 通过、`bun test` **186 pass**；Docker 重建健康。详见 [缺陷记录第三十三节](review-bug.md#bug-flow-33)。
 
-### 10.20 第十四轮外部复核记录（2 个 P1、1 个 P2，已修复）
+#### 10.20 第十四轮外部复核记录（2 个 P1、1 个 P2，已修复）
 
 - **P1 排队抢跑/取消竞态退款**：新增 `generation_jobs.cancel_requested` 持久化意图；`Cancel` 先记意图再中断，queued 未命中后识别 running 并补 cancelled 结算；取消结算失败保持 running+意图，不降级 failed。
 - **P1 取消结算失败执行协程兜底退款**：`runJob` 执行前、execErr、成功结算前均检查取消意图，只补 cancelled（不退点）；`recoverInterrupted` 优先补做取消结算；新增取消失败后恢复补 cancelled 测试。
 - **P2 画布刷新不重试取消**：已有 `generationTask` 且 `generationCancellationPending=true` 时，整页恢复直接调用 `settleCanceledCanvasTask`。
-- 旧文案「任务已取消，点数已退回」已移除；后端 `go test ./...`、前端 `bun test` **186 pass**、Docker 重建健康。详见 findings 第三十四节。
+- 旧文案「任务已取消，点数已退回」已移除；后端 `go test ./...`、前端 `bun test` **186 pass**、Docker 重建健康。详见 [缺陷记录第三十四节](review-bug.md#bug-flow-34)。
 
-### 10.21 第十五轮外部复核记录（2 个 P2、1 个测试稳定性问题，已修复）
+#### 10.21 第十五轮外部复核记录（2 个 P2、1 个测试稳定性问题，已修复）
 
 - **P2 panic 收尾**：`recover()` 改走 `settlePanickedJob`，`cancel_requested=true` 时落 cancelled 不退点，否则 failed 退款；新增 panicked+cancelled、panicked+failed 两个回归。
 - **P2 旧文案**：后台生成任务说明、`backend-database.mdx`、`pending-test.mdx` 历史条目、`Cancel` 注释与 AGENTS 统一为「主动取消不退点，failed/超时才退款」。
 - **测试稳定**：`dispatchOnce` 增加测试专用 `startJob` 执行器替换点，dispatch 三个用例注入 no-op，连续 `-count=50` 稳定通过。
-- 验证：后端 `go vet`/全量测试通过；前端 `tsc` + `bun test` **186 pass**；Docker 重建健康。详见 findings 第三十五节。
+- 验证：后端 `go vet`/全量测试通过；前端 `tsc` + `bun test` **186 pass**；Docker 重建健康。详见 [缺陷记录第三十五节](review-bug.md#bug-flow-35)。
 
-### 10.22 第十六轮外部复核记录（2 个 P1、1 个 P2，已修复）
+#### 10.22 第十六轮外部复核记录（2 个 P1、1 个 P2，已修复）
 
 - **P1 画布提前标记 requestStarted**：删除调用 request 前的赋值，仅在 runGenerationJob 真正 POST 前的 `onPostStarted` 回调置 true；video/audio/file 请求补齐回调透传。
 - **P1 未确认提交仅检查当前记录/模式**：新增全局 `hasUnresolvedSubmissions` 扫描全部日志与所有媒体类型，主按钮/`submit`/`generate` 全局拦截；图片恢复 effect 扫描全部日志；新增全局门禁单测。
 - **P2 局部修改旧失败标志污染**：蒙版局部修改开始及每个候选前重置 submitted/nonRetryable/uncertain/error 标记。
-- 验证：前端 `tsc` 通过、`bun test` **187 pass**；Docker 重建健康；后端本轮未改。详见 findings 第三十六节。
+- 验证：前端 `tsc` 通过、`bun test` **187 pass**；Docker 重建健康；后端本轮未改。详见 [缺陷记录第三十六节](review-bug.md#bug-flow-36)。
 
-### 10.23 第十七轮外部复核记录（1 个 P1、1 个 P2，已修复）
+#### 10.23 第十七轮外部复核记录（1 个 P1、1 个 P2，已修复）
 
 - **P1 onPostStarted 早于真正 POST**：回调移入 `createGenerationJob`，在 `savePendingGeneration` 完成后复查 `signal.aborted`，仅即将 fetch 前触发；`runGenerationJob` 拆分控制选项与纯请求字段；新增「保存快照期间停止：回调 0 次、POST 0 次」测试。
 - **P2 局部修改仍用全局候选状态**：彻底移除四个 `lastSlot*Ref` 及全部写入；`runSlot` 只读写传入局部 `slotState`；蒙版局部修改改用独立 `maskSlotState`。
-- 验证：前端 `tsc` 通过、`bun test` **188 pass**；Docker 重建成功，server healthy；后端本轮未改。详见 findings 第三十七节。
+- 验证：前端 `tsc` 通过、`bun test` **188 pass**；Docker 重建成功，server healthy；后端本轮未改。详见 [缺陷记录第三十七节](review-bug.md#bug-flow-37)。
 
-### 10.24 第十八轮外部复核记录（1 个 P1、1 个 P2，已修复）
+#### 10.24 第十八轮外部复核记录（1 个 P1、1 个 P2，已修复）
 
 - **P1 蒙版局部修改无 submitId**：`confirmMaskEdit` 生成 `maskSubmitId` 写入 `requestMeta.submitId`，首候选传入 `runSlot`，换候选生成新键；不确定时按条目原 submitId 只读找回并继续刷新，不重新提交；新增真实蒙版流程 harness 回归测试。
 - **P2 取消后遗留 pending 快照**：`createGenerationJob` 保存快照后复查 signal，若已停止先 `removePendingGeneration(submitId)` 再抛取消；测试断言清理原 submitId。
-- 验证：前端 `tsc` + `bun test` **189 pass**；Docker 重建成功；后端本轮未改。详见 findings 第三十八节。
+- 验证：前端 `tsc` + `bun test` **189 pass**；Docker 重建成功；后端本轮未改。详见 [缺陷记录第三十八节](review-bug.md#bug-flow-38)。
+
+#### 10.25 缺陷修复：Midjourney 原生协议调用日志 request_params 缺 model/mode
+
+- `Create` 对 `midjourney_native` 用实际上游规范化请求体补齐日志参数 `model`、`mode`、`prompt`（动作补 `action`），覆盖客户端伪造值，`base64Array` 不写日志；成功与失败日志共用同一份任务 `RequestParams`。
+- 新增 `withNativeMidjourneyLogParams`；补充原生 HD fast、relax/fast 对比及成功/失败 `finish → writeCallLog` 回归测试。
+- 验证：后端 `go vet` 与全量测试通过；Docker server 重建并 healthy。历史日志不回填。详见 [缺陷记录第三十九节](review-bug.md#bug-flow-39)。
+
+#### 10.26 新增 Grok 图像协议（`grok`，初版；字段按 xAI 文档修订见 10.27）
+
+- 独立于 `openai`：前端精确构造 `{model,prompt,n:1,response_format:"url",size:"9:16",resolution:"2k",quality:"medium"}`，自动项映射 `1:1/1k/medium`，拒绝参考图/蒙版/非法画质；后台新增「Grok 图像（比例+分辨率）」并强制手动协议，快速创作固定单图。
+- 后端新增 `GrokAPIFormat`、目标校验（仅 `/images/generations`）、扣点前严格 body 校验与 2K|medium 档位计费；本地 `GROK图片` 凭据已切到 `grok/manual`。
+- 真实端到端：通过本地生成任务接口调用 Grok 模型成功，产出 `1584×2816` PNG，任务/日志 `request_params` 完整；测试账号与产物已清理。
+- 验证：后端全量 `go vet`/`go test` 通过；前端 `tsc` 通过、`bun test` **193 pass**；Docker 重建健康。详见 [缺陷记录第四十节](review-bug.md#bug-flow-40)。
+
+#### 10.27 按 xAI 文档完善 Grok 协议：文生图 + 图生图
+
+- 按 docs.grok.com：文生图 `POST /v1/images/generations` 使用 `aspect_ratio`（官方枚举；项目 9:21 前置拒绝）、`resolution` 1k/2k、`quality` low/medium/auto；图生图 `POST /v1/images/edits`（JSON，非 multipart），单图 `image:{url:dataURI}`、多图 `images:[{url:...}]` 最多 5 张，`aspect_ratio` auto 时省略以跟随首图；前端 auto quality 生成→low、图生图→medium，日志 `requestParams` 参考图用 `[参考图 N]` 占位。
+- 后端目标校验允许 generations/edits；`validateGrokImageBody` 校验字段/枚举/端点与 image/images 互斥、1~5 张；`ParseBillingParams` 对缺省/auto 按文档默认档位归一化后计费（生成 low、编辑 medium，resolution 1k），不改写原始请求体。默认 Base URL 改为 `https://api.grok.com`，本地已有渠道自定义 MOAI base 继续可用。
+- 真实端到端：文生图任务成功产出 1584×2816 PNG；图生图 data URI 输入任务成功产出 720×1280 JPEG（跟随首图 9:16）；一次文生图仅转存下载 `imgen.x.ai` 临时 EOF，失败退款并重试成功。测试账号与产物已清理。详见 [缺陷记录第四十一节](review-bug.md#bug-flow-41)。
+- 验证：后端全量 `go vet`/`go test` 通过；前端 `tsc` 通过、`bun test` **195 pass / 0 fail**；Docker 重建健康。
+
+#### 10.28 修复 Grok 接入审查问题（2 P1 + 3 P2）
+
+- 预估一致性：新增共享 `web/src/lib/grok-image.ts`；`estimateUserModelCost`/`normalizeImagePricingParams` 统一 Grok auto 默认档位，快速创作预估/详情/记录和画布两面板估价全部使用有效数量与档位单价，参考图变化重算。
+- 协议一致性：渠道显式配置协议时始终以管理员配置为准，OpenAI/auto 的 grok 模型不再被前端模型名推断改成 Grok；显式 Grok/manual 仍固定单图。
+- 画布：Grok 隐藏数量选择、固定显示/预估 1 张且不改写用户数量偏好；仅有参考图且空提示词时补统一默认提示词。
+- 文档：修正 `pending-test.mdx` 三处过期 Grok 规则。
+- 验证：前端 `tsc` 通过、`bun test` **198 pass / 0 fail**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第四十二节](review-bug.md#bug-flow-42)。
+
+#### 10.29 恢复 Grok 按数量多图（每任务单图）
+
+- 用户澄清“Grok 不能一次生成多张图”：确认是上一轮人为固定单图，不是 xAI 限制。
+- `effectiveImageCount` 移除 Grok；快速创作与画布恢复数量选择、按用户数量拆多个 `n=1` 单图任务（与 OpenAI 等普通协议一致），预估按有效数量 × 归一化档位价；上游单请求 `n>1` 仍未启用。
+- 同步更新规则/待测/数据库/变更日志；新增回归断言 Grok `effectiveImageCount("grok",4)=4`、画布计划 `count=4`、4 张预估。前端 `tsc` 通过、`bun test` **198 pass**；Docker app 重建并 healthy。详见 [缺陷记录第四十三节](review-bug.md#bug-flow-43)。
+
+#### 10.30 修复 Grok 第二重复查问题（1 P1 + 3 P2）
+
+- P1-1：新增共享 `buildImageRequestMeta`；快速创作首次/切换候选/失败重试均在 POST 前更新并持久化新 `submitId/model/userModelId/quality/resolution/size` 及 creating 状态；回执丢失/刷新恢复按新键核对，正常回执/记录显示新档位。
+- P2-1：画布提交与估价共用 `resolveCanvasImageReferences`：只 @ 文字不算图生图；默认覆盖已有结果按文生图；上传图/保留旧图才按图生图。
+- P2-2：快速创作仅参考图+空提示词仅最终协议 Grok 放行进入构造器补默认提示词，其它协议仍拒绝。
+- P2-3：画布失败重试先恢复参考图再判断空提示词，仅图片+已恢复参考图允许继续并补默认提示词；提示词缺失不再残留 loading。
+- 验证：前端 `tsc` 通过、`bun test` **205 pass / 0 fail / 23 files**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第四十四节](review-bug.md#bug-flow-44)。
+
+#### 10.31 修复快速创作提交状态三处 P1
+
+- P1-1：失败图片重试在候选查询前同步占用 `imageRetryLocksRef`，finally 释放；连点只提交一次，取消后不再尝试下一候选。
+- P1-2：批量生成改为逐条目 `submitted/uncertain/error/nonRetryable`，核对只处理 uncertain；A 402 保持 failed/原错误，B 回执丢失仅查 B 并接回，超时不重置 A。
+- P1-3：`runSlot` 在 POST 前 await `persistLogNow`，保存失败/取消不发请求；快照保留 logId+itemId+submitId，启动 `pendingScan` 通过 `pendingGenerationOwner` 找回并接回原条目。
+- 验证：新增 5 个测试；前端 `tsc` 通过、`bun test` **210 pass / 0 fail / 24 files**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第四十五节](review-bug.md#bug-flow-45)。
+
+#### 10.32 快速创作提交/取消/恢复再修复（4 P1 + 1 P2）
+
+- P1-1：`slotState.cancelled` 成为逐条目取消状态；首次生成/重试/蒙版候选循环只重跑未取消条目，取消后不再切下一候选。
+- P1-2：核对无 unresolved 时显式收尾 accepted/rejected 并释放锁（accepted 已置位也可恢复），保护新操作不被旧核对覆盖；覆盖三种批量组合。
+- P1-3：所有找回任务分支清理待提交快照；新增提交版本/陈旧快照 helper，`pendingScan`/恢复轮询/核对 await 后复查版本，旧 A 快照不能覆盖重试成功 B。
+- P1-4：新增持久化 `submissionPhase`（preparing→submitting）；POST 前 `onBeforePost` 等 submitting 保存，刷新遇 preparing 直接中断可重试，submitting 才按 submitId 核对；初始日志也带 preparing。
+- P2-1：候选查询 await 后与进入 runSlot 前复查卸载/取消，runSlot 注册后立即 abort 已卸载 page 的 controller。
+- 验证：前端 `tsc` 通过、`bun test` **221 pass / 0 fail / 25 files**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第四十六节](review-bug.md#bug-flow-46)。
+
+#### 10.33 取消+网络异常组合、preparing 重试与 Strict Mode 修复（2 P1 + 2 P2）
+
+- P1-1：不确定回执分支同步持久化取消意图；核对/恢复/冲突/刷新找回统一以最新条目 `cancelPending`/显式停止为准补 `cancelSubmittedImageJob`，取消意图仅服务端明确终态后清除；新增刷新续取消 effect 与点击即持久化；覆盖单张/全局停止取消+回执丢失找回、核对中取消、服务端已成功、重试在途取消。
+- P1-2：明确 `rejected/not_found`（含 402）在 `signal.aborted` 前处理，直接 failed 保留原因、清 cancelPending、不 lookup/不 cancel/不锁；单张与全局停止两种 402 回归通过。
+- P2-1：preparing 中断恢复清旧提交号并移除恢复去重键，重试生成新 submitId；陈旧快照不再复活无提交号的 failed 条目。
+- P2-2：共享卸载 effect setup 复位 `unmountingRef=false`，Strict Mode 重放 setup 不再永久误判卸载。
+- 验证：前端 `tsc` 通过、`bun test` **231 pass / 0 fail / 25 files**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第四十七节](review-bug.md#bug-flow-47)。
+
+#### 10.34 Midjourney 动作提交规则与取消标记作用域（2 P1 + 2 P2）
+
+- P1-1：`hasPendingMjAction` 把 `creating + submitId`（无 jobId）视为未完成动作；U1/V1 回执丢失后重复点击不再建第二个任务（MJ II/原生）。
+- P1-2：`executeMjAction` 与 `runSlot` 共用 `classifyGenerationSubmissionFailure` 分类顺序；取消/停止同时收到明确 402/expired 直接 failed、保留原因、清取消意图，不核对不阻塞。
+- MJ 动作新建/重试统一 preparing→submitting 阶段持久化并复查卸载/停止/取消；`requestMidjourneyActionJob` 透传 `logId/itemId/onBeforePost`。
+- P2-1：取消明确终态清除 `itemCanceledRef`；过期终态清 cancelPending/标记；核对期间取消成功后重试使用新提交号并正常提交（单张+全局停止）。
+- P2-2：MJ 新动作/失败重试在候选查询返回后复查卸载与取消，切页后不再提交。
+- 验证：前端 `tsc` 通过、`bun test` **236 pass / 0 fail / 25 files**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第四十八节](review-bug.md#bug-flow-48)。
+
+#### 10.35 取消/刷新回执绑定 jobId 与 410 过期换号（1 P1 + 1 P2）
+
+- P1-1：`cancelSubmittedImageJob` 每次 await/延迟/写回前校验 `jobId` 归属，旧 A 迟到响应不会覆盖或取消 B；移除 `cancelImageItem` 无条件 finally 清标记；`refreshImageItem` 在 progress/完成后核对 jobId，终态清 cancelPending/submissionPhase/内存取消标记；新重试不继承旧 cancelPending/标记（普通图片+MJ 动作回归）。
+- P2-1：新增 `clearSubmitIdMetadata`；所有明确 expired 终态（runSlot/execute/冲突 lookup/核对/恢复/pendingScan/蒙版）清失效 submitId，410 后下一次手动重试生成新 submitId（Grok、MJ 原生、MJ 动作、核对 lookup 回归）；404/不确定仍复用原号。
+- 验证：前端 `tsc` 通过、`bun test` **240 pass / 0 fail / 25 files**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第四十九节](review-bug.md#bug-flow-49)。
+
+#### 10.36 结构化过期判断、取消终态防倒退与批量核对轮次（1 P1 + 2 P2）
+
+- P1-1：新增 `isExpiredSubmissionError`（仅 `GenerationSubmissionError.kind==="expired"`）；快速创作核对/蒙版 lookup/画布恢复全部按类型，不再 `/过期/` 匹配中文文案。401 登录过期按 uncertain 保留 submitId 继续核对；410 Gone 也按 expired 清号。
+- P2-1：`cancelSubmittedImageJob` 入口/每次 await/延迟后检查同 jobId 条目是否已由手动刷新确认 success/failed 终态；已终态立即退出并清残留取消意图，迟到取消超时不得回退 waiting/cancelPending。
+- P2-2：批量 verification 只滚动遍历上轮未确认条目（`pendingEntries/nextPending`）；明确 expired/清 submitId/已终态/被新版本取代条目永久退出，超时只写回剩余条目，A 过期不受 B 下轮核对影响。
+- 验证：前端 `tsc` 通过、`bun test` **243 pass / 0 fail / 25 files**；后端全量 `go vet`/`go test` 通过；Docker app 重建并 healthy。详见 [缺陷记录第五十节](review-bug.md#bug-flow-50)。
+
+#### 10.37 快速创作逐条重试与提交恢复
+
+- 生成条目单独保存 `retryContext`。重试保留本条提示词、参考图和蒙版，仍按当前模型计算档位；缺少原输入时不再借用会话最后一次生成。
+- 蒙版和批量核对绑定实际候选的提交号，异步返回与超时收尾均复核状态；Go 读回日志保留准备和提交阶段，交由前端分别处理。
+- 验证：前端 **250 pass / 0 fail / 25 files**；类型检查、生产构建、Go 测试与本地容器验证均通过。详见 [缺陷记录第五十一节](review-bug.md#bug-flow-51)。
+
+#### 10.38 手动重试接管、切页保存与任务号校验
+
+- 批量生成时，手动重试先接管该条目，原批次不能再自动为它切换渠道。蒙版与批量不再在退出时无条件覆盖整条会话，已卸载页面不写回迟到的核对结果。
+- 每次图片提交均按实际候选校验空提示词；创建、按提交号核对都要求响应带有效任务号，缺失则继续核对。
+- 新增 5 个回归用例，全量前端 **255 pass / 0 fail / 25 files**。复现和验证见 [缺陷记录第五十二节](review-bug.md#bug-flow-52)。
+
+#### 10.39 取消确认、切页后的提交回执和透明蒙版
+
+- 图片取消重试耗尽仍保留等待状态和原任务号，提示写入 notice，刷新继续确认；Go 读取日志不会把取消确认异常当作生成失败。
+- 快速创作图片提交后切页，旧页面不再保存整份图片日志。新页面只接收属于当前用户、会话、条目及提交号的待确认回执，不覆盖已恢复结果。
+- 画布和快速创作共用透明 PNG 蒙版，蓝色涂层只用于预览。前端 **258 pass / 0 fail / 25 files**，Go 测试和 Chrome 像素验证通过。详见 [缺陷记录第五十三节](review-bug.md#bug-flow-53)。
+
+#### 10.40 快速创作媒体提交与恢复、画布局部修改重试
+
+- 视频、音频、文件统一按会话、条目、提交号恢复。提交前取消不创建任务，提交后按原任务确认取消，切换候选先保存新号；重试按条目还原输入。文件卡片补齐取消、刷新、重试，Go 恢复时统计媒体状态。
+- 画布局部编辑保存原图和透明蒙版的存储键；重试缺蒙版时阻止提交，不退化为普通图生图。
+- 前端 **287 pass / 0 fail / 25 files**，Go 全测、类型检查、Next 构建及本地 Compose 重建通过。模拟回执与复现步骤见 [缺陷记录第五十四节](review-bug.md#bug-flow-54)。
+
+#### 10.41 视频档位、慢网取消与 Agent 状态
+
+- MiniMax 按预设尺寸计价，快速创作和画布按视频档位预估。修复 30 秒被截短、方形变横屏、音频切换模型后预估不变。
+- 提交前取消立即释放锁，创建回执挂起时可独立核对和取消；Agent 只统计本次命令创建的条目。
+- 前端 **303 pass / 0 fail / 26 files**；Go 真实建任务及余额断言、完整构建和容器检查通过。复现与命令见 [缺陷记录第五十五节](review-bug.md#bug-flow-55)。
+
+#### 10.42 Agent 跨页参数、MiniMax 同档切换和离页取消
+
+- Agent 跨页提交以命令参数为准，不继承旧会话的数量和档位；有在途任务的会话不允许单删或批量删除。
+- 画布、快速创作的 MiniMax 自动换候选不得改变清晰度；SD 和 MiniMax 识别竖屏像素预设，SD 不支持的尺寸明确报错。
+- 手动刷新不打断尚未确认的提交；主动取消后站内切页仍按同账号确认，返回页面复用取消回执。
+- 前端 **318 pass / 0 fail / 26 files**，Go 全测、类型检查、Next 构建和本地 Compose 验证通过。复现与命令见 [缺陷记录第五十六节](review-bug.md#bug-flow-56)。
+#### 10.43 手动生成主流程修复（不含 Agent）
+
+- 画布视频设置绑定本节点模型，切模型首帧不沿用上个模型协议，打开旧节点不再被全局固定 2K 升档。
+- 配置节点切图片/视频/音频/文本按用户模型能力选择，个人模型偏好分别更新，不串写 imageModel。
+- 快速创作迟到的历史响应按会话合并，保留新产物和取消待确认状态；卸载及 Strict Mode 的过期响应直接丢弃。
+- 视频 API、面板和预估共用清晰度归一化，MiniMax 切 OpenAI/SD 不再发 2Kp，Go 真建任务验证按对应档位扣点。
+- 前端 326 通过、0 失败；Go 全测、Vet、类型检查、Next 构建和本地容器检查通过。复现与命令见 [缺陷记录第五十七节](review-bug.md#bug-flow-57)。
+
+---
+
+<a id="jobs"></a>
+
+## 后端生成任务 · 历史清单与处理结果
+
+> **状态：清单内条目均已处理，本文件保留为审查记录。** 逐条结论见各条目标注；汇总见第七节。外部复核已进行到第十一轮（第四轮：退款后产物残留；第五轮：文件任务重复转存；第六轮：成功结算事务失败时误删产物；第七轮：重启恢复退款却留下产物；第八轮：产物键未落库时同样会留下产物；第九轮：反查失败被当成无产物；第十轮：退款后清理失败不会重试；第十一轮：扣点与入队非原子），均已修复，见第七节末尾「后续追加」与第五节验证表。
+>
+> 供外部 AI 审查使用。请按本文档的「审查优先级」逐块进行，不要只看 diff 行数。
+>
+> - 仓库：`infinite-canvas`（方寸万象 / FCWX）
+> - 分支：`feat/backend-generation-jobs`（基于 `fcwx` 的 `eb656685`，**未提交、未打 tag、未推镜像**）
+> - 基线：`eb656685 release: v0.21.5`
+> - 规模：40 个文件修改（+1397 / −3796），新增 8 个文件约 2900 行（数字含后续死代码清理）
+
+---
+
+<a id="jobs-1"></a>
+
+### 一、这次改动要解决什么
+
+改造前：非流式生成（同步图片、音频，以及异步图片/视频/文件任务）全部由**浏览器**完成——前端自己直连上游、自己轮询异步任务、自己把结果转存到本站、自己结算点数。后果是：切页 / 刷新 / 关标签页 = 生成中断，结果丢失，点数已扣。
+
+改造后：这些生成全部变成**后端任务**。浏览器只做两件事——提交任务、轮询任务状态。上游请求重放、异步轮询、结果转存、点数扣退全部在 Go 服务端完成。
+
+**明确不动**：文本流式生成（SSE 透传）保持原样，不走队列。
+
+---
+
+<a id="jobs-2"></a>
+
+### 二、改动功能清单
+
+#### A. 新增：任务表与执行引擎（后端）
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `server/internal/model/generation_job.go` | 92（新） | `generation_jobs` 表模型。状态 `queued/running/succeeded/failed/cancelled`，阶段 `queued/requesting/polling/downloading/done`，类型 `image/video/audio/file` |
+| `server/internal/service/generation_job_service.go` | 1184（新） | 队列执行引擎（核心） |
+| `server/internal/service/generation_job_settings.go` | 182（新） | 队列参数读写 + 校验 + 进程内缓存 |
+| `server/internal/service/billing_params.go` | 254（新） | **服务端自行解析计费参数**（模型/秒数/画质），不信任前端传值 |
+| `server/internal/mediapayload/mediapayload.go` | 614（新） | 从既有 `task_verify.go` 抽出的上游响应解析工具（复用，非重写） |
+| `server/internal/handler/generation_job_handler.go` | 191（新） | HTTP 层：提交/查询/列表/取消 + 管理端设置读写 |
+
+**执行引擎的关键行为：**
+
+- `Create()` 顺序：校验 → 推断 `apiFormat` → 解析计费参数 → 判定 BYOK → **入队前扣点** → 落库（落库失败退点）→ 唤醒调度
+- 调度：`dispatchLoop` + `wake` 通道，全站并发上限 / 单用户并发上限
+- 执行：`runJob` → `execute`（同步请求重放 / 异步任务轮询）→ `collectResult`（转存）→ `finish`（结算）
+- 终态统一收敛到 `finish()`：成功标记 `settled_success`，失败/取消/超时按同一 `request_id` 幂等退款
+- 重启恢复：`recoverInterrupted()` 把中断的 `queued/running` 捞回；已有上游任务地址的继续轮询，没有的按失败退点
+- 清理：`cleanupLoop` 每 30 分钟删除超过保留期的已结束任务
+- 超时：排队超时（`expireQueued`）、执行超时（`context.WithTimeout`）
+- 取消：`cancels` map 持有 cancel func，`Cancel` 触发 context 取消
+
+**可调参数**（存 `shared_configs(config_key='generation_jobs')`，管理端改完即时生效）：
+
+| 参数 | 默认值 |
+|---|---|
+| 全站并发 | 8 |
+| 单用户并发 | 2 |
+| 排队等待上限 | 600 秒 |
+| 单任务执行上限 | 900 秒 |
+| 上游轮询间隔 | 3 秒 |
+| 记录保留 | 7 天 |
+
+**接口：**
+
+```
+POST   /api/generation/jobs                提交任务
+GET    /api/generation/jobs                当前用户任务列表
+GET    /api/generation/jobs/:id            查询单个任务（轮询用）
+POST   /api/generation/jobs/:id/cancel     取消
+GET    /api/admin/generation-jobs/settings 读队列参数（管理员）
+PUT    /api/admin/generation-jobs/settings 写队列参数（管理员）
+```
+
+#### B. 新增：管理端配置页（前端）
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `web/src/app/admin/generation-jobs/page.tsx` | 186（新） | 三块配置面板：并发/排队、执行与轮询、记录保留；6 个数字输入框 |
+| `web/src/components/layout/app-sidebar.tsx` | +3/−3 | 侧边栏管理入口「生成任务」 |
+| `web/src/components/layout/app-top-nav.tsx` | +1 | `PAGE_TITLES` |
+| `web/src/components/layout/mobile-nav-drawer.tsx` | +3/−3 | 移动端导航入口 |
+
+#### C. 新增：前端任务客户端
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `web/src/services/api/generation-jobs.ts` | 231（新） | 提交/查询/取消/轮询封装；`runGenerationJob` 统一入口；`jobAuthHeaders` |
+
+轮询常量：间隔 1500ms，总超时 20 分钟。
+
+#### D. 改造：四个生成协议接入任务队列
+
+| 文件 | 改动 | 内容 |
+|---|---|---|
+| `web/src/services/api/image.ts` | +126 | `requestImageJob` + `buildImageJobRequest`；Gemini 目标地址特判 |
+| `web/src/services/api/video.ts` | +214/−? | `requestVideoJob`；四种协议构造器（OpenAI / MiniMax / SD / Gemini） |
+| `web/src/services/api/audio.ts` | +84/−? | `requestAudioJob` + `buildAudioRequest` |
+| `web/src/services/api/editable-files.ts` | +49/−? | `requestFileJob` + `buildFileJobPayload` |
+
+#### E. 改造：快速创作页（最大的页面级迁移）
+
+`web/src/views/create/index.tsx`（+?/−?，净变化约 814 行改动）
+
+- 图片 / 视频 / 音频 / 文件四种模式全部改走 `requestImageJob` / `requestVideoJob` / `requestAudioJob` / `requestFileJob`
+- `onSubmitted` 把 `jobId` 立即落进 `user_generation_logs`，供刷新后续查
+- 删除：`pollUntilSettled`、`importInBackground`、`fallbackImageLogParams`、`reportImageCall`、全部 `settle*` 系列、`consumePendingGenerationCharges`
+- 保留：`fcwx:image-log-updated` / `fcwx:media-log-updated` 事件广播
+
+#### F. 改造：画布（第二大迁移）
+
+`web/src/views/canvas/project.tsx`（733 行改动）
+
+- 新增：`mediaFromJobItem`、`updateCanvasJobProgress`、`failCanvasTask`、`applyCanvasJobMedia`
+- 重写：`pollCanvasGenerationTask`、`runCanvasImageGeneration`、`runCanvasVideoGeneration`、音频路径
+- `stopGenerationByRunningId` 改为调 `cancelGenerationJob`
+- 删除：原有的等待器（waiter）机制
+- `web/src/types/canvas.ts`：`CanvasGenerationTaskMetadata` 大幅精简（去掉 `createResponse`/`pollPath`/`pollUrl`/`chargeRequestId`/`logParams`/`logReported`/`requestParams`）
+- `web/src/views/canvas/hooks/use-plugin-host.tsx`：插件节点生成改走任务
+
+#### G. 改造：计费与钱包（后端）
+
+| 文件 | 改动 | 内容 |
+|---|---|---|
+| `server/internal/service/credit_service.go` | +52 | 新增 `ChargeForGeneration`（入队前扣点）；保留旧 `chargeBeforeGenerate` |
+| `server/internal/service/wallet_service.go` | +25 | 新增 `RouteForJob`（按持久化的绑定重建 BYOK 路由） |
+
+`ChargeForGeneration` 的跳过规则：非写请求跳过、无 `credential_id` 跳过、管理员无 `um` 跳过；普通用户无 `um` 直接报错 `ErrUserModelRequired`。
+
+#### H. 改造：日志与展示
+
+| 文件 | 改动 | 内容 |
+|---|---|---|
+| `server/internal/service/generation_log_service.go` | +6/−? | 归一化判定同时认 `jobId`（原先只认旧链路的 `task` 字段） |
+| `web/src/lib/image-generation-log.ts` | +4/−? | `canPollImageItem` 接受 `jobId \|\| task` |
+| `web/src/types/image-generation.ts` | +11/−? | 增加 `jobId?`、`byok?` |
+
+#### I. 其他
+
+- `server/internal/model/core.go`：`NewModels()` 注册新表
+- `server/internal/router/router.go`：装配 service、启动调度器、注册 6 条路由
+- `docs/content/docs/development/backend-database.mdx`：新增「2.9 生成任务」章节 + 建表 SQL
+- `docs/content/docs/progress/pending-test.mdx`：新增待测清单
+- `CHANGELOG.md`：`Unreleased` 归纳
+
+---
+
+<a id="jobs-3"></a>
+
+### 三、审查优先级
+
+#### P0 — 必须先看，看错会直接造成资损或数据损坏
+
+**1. 计费正确性（`credit_service.go` `ChargeForGeneration` + `generation_job_service.go` `finish`）**
+
+审查重点：
+
+- 入队扣点与 `finish` 结算/退款是否严格配对？有没有「扣了点但任务永远不到终态」的路径（如进程崩溃、DB 写失败）？
+- 退款是否幂等？依赖 `credit_transactions` 的 `refunded=false AND settled_success=false` 条件，请确认并发/重试下不会重复退款。
+- **成功**任务绝不能被退款（`settled := status == succeeded` 的分支）。请确认没有反向路径。
+- `BillableWrite: byokBindingID == ""` —— BYOK 任务不扣平台点数，是否正确？
+- 计费参数由 `billing_params.go` 服务端解析。**请重点检查这里有没有可被前端伪造的路径**，导致低价扣费。
+
+**2. 上游地址校验与 SSRF（`proxy_service.go` 现有逻辑 + `generation_job_service.go` `doRequest`）**
+
+- 任务把浏览器传来的 `target_url` 存库后重放。请确认非管理员的任务仍受「目标地址必须在渠道 baseUrl 之下」限制。
+- `UserIsAdmin: job.UserRole == "admin"` —— `UserRole` 是**建任务时**落库的角色。请审查：角色变更后重放是否越权？
+- 请求头白名单 `jobHeaderAllowList`（`content-type`/`accept`/`authorization`/`x-goog-api-key`/`x-api-key`）是否足够？有无遗漏可被利用的头？
+
+**3. 队列与并发的竞态**
+
+- `running` / `perUser` / `cancels` 三个字段靠单个 `sync.Mutex` 保护。请检查加锁范围是否有遗漏、是否持有锁做 IO。
+- `dispatchOnce` 的「查库→占用→更新状态」是否有 TOCTOU（两个调度循环同时捞到同一条任务）？
+- `recoverInterrupted` 与 `dispatchLoop` 启动时序是否可能重复执行同一任务？
+
+**4. 幂等与重复结算**
+
+- `finish()` 用 `Where("id = ? AND status IN (queued,running)")` 做条件更新，`RowsAffected == 0` 时直接返回（不重复结算）。请确认这个保护在所有调用路径都成立。
+- `writeCallLog` 用任务 ID 作为日志 ID，重复写不产生多条。请确认 upsert 语义真的成立。
+
+#### P1 — 重要，影响功能正确性
+
+**5. 旧结算链路残留（已核实，请重点复核）**
+
+迁移后 `web/src/services/ai-request-guard.ts` 的整套「待结算扣点」机制**已失去作用对象**：
+
+- `pending` 只在 axios 拦截器里、对发往 `/ai-proxy` 的 POST 请求注册（`ai-request-guard.ts:29`）
+- 而四种生成请求现在都走 `/go-api/generation/jobs`，不再命中 `/ai-proxy`
+- 因此 `consumePendingGenerationCharges()` 遍历的 `pending` 集合**恒为空**，不会触发任何退点
+
+**已确认的残留调用点：**
+
+| 位置 | 状态 |
+|---|---|
+| `project.tsx:697` `consumePendingGenerationCharges(...)` | **实际是空跑**，不产生任何结算。但注释仍写「只消费本次停止涉及的请求」，会误导后续维护者 |
+| `image.ts:1275/1278`、`video.ts:183/199/200`、`audio.ts:118`、`editable-files.ts:76/77` | 全部位于**已无调用方**的旧函数内部（如 `createImageGenerationTask`），属死代码连同死引用 |
+
+**请审查者确认并给出处理建议：**
+
+1. `project.tsx:697` 这行是否应该删除？（保留会让人误以为前端还在负责退点）
+2. `ai-request-guard.ts` 整体是否可以删除？它仍被 `app-providers.tsx:40` 安装，但安装后只对 `/ai-proxy` 生效——而 `/ai-proxy` 现在只服务**文本流式生成**（不走队列、仍由前端直连）。请判断：文本流式是否仍需要这套扣点机制？如果需要，则**不能删**；如果不需要，可整体移除。
+
+> 这一条是我在准备本清单时新发现的，之前未意识到。**当时**判断这是优先项，因为它涉及「点数扣了但没人退」的实际资损风险面。下方「处理结论」是最终结果。
+
+**处理结论（已执行）**：
+
+- 两个问题都答「可以删」，已全部删除。判断依据：文本流式生成走 `fetch(aiApiUrl(config, "/responses"))`（[image.ts:466](web/src/services/api/image.ts:466)），**不经过 axios**，因此 `installAiRequestGuard` 注册的 axios 拦截器对它根本不生效——这套机制对现存所有调用都没有作用对象。
+- 删除范围：`web/src/services/ai-request-guard.ts` 整个文件（114 行）、`app-providers.tsx` 的安装调用与 import、`project.tsx` 的 `consumePendingGenerationCharges` 调用与 import，以及 4 个 api 文件里仅剩 `import` 的 `chargeRequestIdOf`/`settleGenerationCharge`。
+- 连带清理（同一根因）：服务端 `/generation/settle` 路由、`ProxyHandler.Settle`、`task_verify.go`（800 行）+ `task_verify_test.go`（200 行）、`CreditService.SaveChargeTask`/`ChargeTask`、`proxy_handler.go` 里记录上游任务 ID 的那段逻辑，以及 `credit_transactions` 的 `upstream_task_id`/`upstream_poll_url`/`upstream_poll_path`/`upstream_model` 四个已无人写入的字段。
+- 验证：前端全仓 `ai-request-guard` 0 引用；`POST /api/generation/settle` 返回 404；`gofmt`/`go build`/`go vet`/`go test` 全通过；真实环境取消任务仍 `refunded=t` 全额退点。
+
+**6. 重启恢复语义（`recoverInterrupted`）**
+
+- 只有已拿到 `upstream_task_id` + `upstream_poll_url` 的异步任务能续跑；同步请求执行中被中断的按失败退点。请确认这个判定没有漏洞（比如异步任务但 poll_url 为空的情况）。
+
+**6. 轮询与结果解析（`pollUpstream` / `collectResult` / `mediapayload`）**
+
+- 文件任务的轮询地址推导分支：`/ppt|psd|svg|editable-file` → `/editable-file-tasks/<id>`。请核对该规则对各类上游协议是否都正确。
+- 部分图片协议只认 POST 查询，`fetchPoll` 会在 GET 返回 400/404/405/415/422 时改发 POST。请确认不会误判。
+- 结果转存多 URL 时部分失败（`lastErr` 吞掉继续）——是否应该整体失败？
+
+**7. BYOK 路由（`wallet_service.go` `RouteForJob` + `byokKey`）**
+
+- 分组密钥按需创建并加密存储（`user_relay_keys.api_key_cipher`）。请确认令牌不会落进 `generation_jobs`。
+- `byok_group` 在轮询阶段复用，避免换组后查不到任务。请确认换组边界。
+
+**8. 前端刷新续查（`generation_log_service.go` + `index.tsx`）**
+
+- 归一化逻辑从「只认 `task`」改成「认 `task` 或 `jobId`」。请确认没有把真正中断的旧记录误判成可轮询。
+- 前端恢复路径需要从 `user_generation_logs` 读出 `jobId` 再续查。请确认刷新后确实能拿到。
+
+#### P2 — 需要看，质量与可维护性
+
+**9. 代码重复：`task_verify.go` 与 `mediapayload.go`**
+
+**状态：已解决——`task_verify.go` 整体删除。**
+
+`server/internal/handler/task_verify.go` 约 800 行（审查当时未被修改），其内部工具函数与新的 `mediapayload.go` 存在**重复实现**。当时的评估问题：
+
+- 是否应该让 `task_verify.go` 改为委托调用 `mediapayload`，消除重复？
+- 当前两份实现并存是否有行为不一致的风险？（`task_verify_test.go` 仍引用旧实现）
+
+**处理结论**：选择「整体删除」而非「委托重构」。理由：`task_verify.go` 的 34 个函数里，除 `captureTaskFromResponse`、`verifyTaskFailed` 外全部只被它自己的测试引用；而这两个仅存的入口唯一的调用方是 `ProxyHandler.Settle`（已随 P1-5 一并删除）。即整条链路已成孤岛，改成委托只会留下一层没有调用方的转发。`task_verify_test.go` 的 12 个用例随被测对象一起移除，`mediapayload.go` 中已无重复实现。
+
+**10. 死代码（已逐个核实）**
+
+**状态：全部已删除。**
+
+以下导出**确认无外部调用方**，属于迁移后遗留，建议删除：
+
+| 文件 | 无调用方的导出 |
+|---|---|
+| `image.ts` | `createImageGenerationTask`、`pollImageGenerationTask`、`requestEdit`、`requestGeneration` |
+| `video.ts` | `requestVideoGeneration`、`storeGeneratedVideo` |
+| `audio.ts` | `requestAudioGenerationWithCharge`、`storeGeneratedAudio` |
+| `editable-files.ts` | `createEditableFileTask`、`pollEditableFileTask` |
+| `web/src/lib/image-generation-log.ts` | `restoreImageLogResources` |
+
+**需要留意、不能直接删的两项：**
+
+- `settleVideoTaskCredits`（`video.ts:77`）**仍有 3 处内部调用**（`video.ts:122`、`130`、`144`），但它服务于旧的 `requestVideoGeneration` 链路。如果 `requestVideoGeneration` 确认删除，这个函数才会变成真正的孤岛。请一并评估。
+- `normalizeImageLogItem`（`image-generation-log.ts:32`）被同文件 `restoreImageLogResources`（第 95 行）调用；两者构成一个**互引的孤岛**，外部无人使用。可整体删除。
+
+**审查者请注意**：我上一轮曾误以为「定义即引用」，实际核对后如上表。删除前请再确认一遍 `web/src/views/canvas/` 与 `use-plugin-host.tsx` 没有间接使用。
+
+**处理结论**：两处「留意项」判断都成立，已删。实际删除量远超上表（上表只是首轮抽样的 8 个）：
+
+- `image.ts` 1521 → 816 行：删除全部旧直连链（24 个函数）及因此失去调用方的 3 个工具函数。
+- `video.ts` 875 → 596 行：删除旧链及 9 个随之孤立的 `create*VideoTask`/`poll*Task`/`delay`；`settleVideoTaskCredits` 确认随 `requestVideoGeneration` 一起消失。
+- `audio.ts` 233 → 174 行；`editable-files.ts` 164 → 107 行；`image-generation-log.ts` 156 → 109 行（`restoreImageLogResources` + `normalizeImageLogItem` 互引孤岛整体删除，`canPollImageItem` 因 `create/index.tsx` 仍在用而保留）。
+- 已复核 `web/src/views/canvas/` 与 `use-plugin-host.tsx`：无间接使用。
+- 测试同步处理：`image-protocol.test.ts`、`editable-files.test.ts`、`image-log-recovery.test.ts` 改写到新入口（`requestImageJob`/`requestFileJob`/`canPollImageItem`+`compactImageLogTraces`）；`merge-regression.test.ts` 的 24 个用例全部测试已删旧 API（另有一个不存在的 `model-plugin` 模块导入），整体移除，其中唯一仍有效的「画布分组上下文」用例迁到新建的 `canvas-group-context.test.ts`。
+
+**11. 页面级改动的风险面**
+
+- `create/index.tsx` 与 `canvas/project.tsx` 合计改动 1500+ 行，且删除了原有等待器/结算机制。请重点核对：**是否有旧代码仍在假设「前端自己结算点数」**，导致扣点或退款遗漏。
+- 图片卡片的 `requestMeta` / `byok` 标记、多图候选（MJ 一次作业多图）展示是否仍正确。
+
+**12. 文档与实现是否一致**
+
+- `backend-database.mdx` 2.9 节的字段清单、索引、生命周期描述是否与 `model/generation_job.go` 完全对应。
+- `pending-test.mdx` 的验收点是否都可实际复现。
+
+#### P3 — 可选，风格与规范
+
+**13. 项目规范符合度（对照 `AGENTS.md`）**
+
+- 后端：`handler/` 只做 HTTP、`service/` 放业务、`model/` 只放结构。新代码是否越界？
+- 前端：API 调用是否都在 `web/src/services/api/`？页面私有逻辑是否放在页面目录？
+- 是否有无必要的转发组件、过多 props 传递？
+- 颜色是否只来自 `design-tokens.ts`，是否用了语义 token（`bg-surface`/`text-fg`/`border-line`）？
+- 文案是否保持中文？
+
+**14. 命名与注释**
+
+注释是否解释「为什么」而非「做什么」；中文注释风格是否一致。
+
+---
+
+<a id="jobs-4"></a>
+
+### 四、已知的取舍与限制（不算缺陷，但请确认是否可接受）
+
+1. **`headers_json` 明文存请求头（不做密钥脱敏）**。曾实现过「任务结束抹掉鉴权头」的方案，已按要求**完整回退**。理由：真实密钥（托管渠道、MOAI 分组）都由服务端加密存储并注入，浏览器只带占位符；未来不再允许用户自填分组 key（已由 MOAI 个人令牌替代）。因此任务表只会有占位符。**但请审查：如果未来放开本地密钥，这里是否会被重新利用。**
+
+2. **`headers_json` 不是加密列**。若认为敏感等级需要提高，请给出建议。
+
+3. **`task_verify.go` 与新 `mediapayload.go` 并存**（见 P2-9）。**——已不再并存：`task_verify.go` 整体删除。**
+
+4. **历史调用日志的两个耗时字段为 0**。迁移后新建的任务已正确记录「上游结果耗时 / 本地处理耗时 / 总耗时」，旧数据不回溯补算。
+
+5. **`multipart` 请求体上限 192 MiB**，与 `maxJobRequestBodyBytes` 一致。请确认这个上限对视频/大图上传是否合理。
+
+6. **文本流式生成未纳入队列**。若上游文本接口也需要排队，这是后续独立工作。
+
+---
+
+<a id="jobs-5"></a>
+
+### 五、验证状态（我这边已做的）
+
+| 项目 | 结果 |
+|---|---|
+| `gofmt -l .` | 干净 |
+| `go build ./...` | 通过 |
+| `go vet ./...` | 通过 |
+| `go test ./internal/...` | 全绿 |
+| `npx tsc --noEmit` | 0 错误 |
+| `docker compose up -d --build` | 成功 |
+| 页面 200 | `/`、`/create`、`/canvas`、`/admin/ai-logs`、`/admin/generation-jobs` |
+| 真实出图（管理员托管渠道） | 成功，产物落 `user_files`，存储地址可读 |
+| 真实出图（TEST 用户绑 MOAI，BYOK） | 成功，`byok=true`，不扣平台点数 |
+| 失败退点 | 通过，`refunded=t` |
+| 取消退点 | 通过，`refunded=t` |
+| 并发限流 | 单用户并发 1 时 1 执行 / 3 排队 |
+| 管理端改参数 | 写入后即时生效，无需重启 |
+| 快速创作刷新续查 | 刷新后任务继续并成功出图 |
+| 画布节点生成 | 成功并落进节点 |
+| 调用日志耗时 | `total 18.41 / upstream 17.22 / local 1.189` |
+| 前端测试 | 57 pass / 0 fail（11 个文件） |
+| 候选重试：提交阶段失败仍换候选 | 通过（Playwright 真实浏览器，换到候选 2 出图，仅 1 条任务） |
+| 候选重试：提交后失败不换候选 | 通过（排队超时 1 秒，仅 1 次 POST / 1 条任务） |
+| 时长冲突/超限 | 通过，`seconds=1`+`duration=30` 与 `duration=3601` 均返回 400 |
+| Gemini 模型冲突 | 通过，URL 与请求体模型不一致返回 400 |
+| Gemini 4K 档位计价 | 通过，基础价 1 点 / `4K|high` 16 点，4K 请求实扣 1600 内部单位 |
+| 排队取消竞态 | 通过，取消后 `cancelled`、无产物、已退点 |
+| 主产物/超限/调度窗口 | 通过，单元测试覆盖产物角色识别、超限识别、`saturatedUsers` |
+| multipart 重复 model | 通过，`model=expensive`+`model=cheap` 返回 400；同值重复允许 |
+| 保存阶段取消 | 通过，取消后 `cancelled`、`refunded=t`、无产物、未成功结算 |
+| 只回 zip_url 的文件任务 | 通过，`FindResultURLsWithRole` 角色保留，主文件缺失时整单失败 |
+| 执行超时落在保存阶段 | 通过，`failed`「生成超时，点数已退回」、`refunded=t`、无产物（30 秒时限 + 锁 `user_files` 复现） |
+| 前端等待上限与超时语义 | 通过，上限按服务端 24h+12h 取值；到期带 `GENERATION_WAIT_EXPIRED` 保留可恢复状态 |
+| 取消/超时退款后产物清理（第四轮） | 通过，真实双结果地址时序：取消后 `files=0 res=0 refunded=t`，超时（30 秒时限）同结果；服务端日志确认清理分支执行 |
+| 文件任务重复转存（第五轮） | 通过，完整 `runJob → execute → collectResult`：每地址仅下载 1 次，成功 `files=2 resources=1`；取消/超时退款后 `files=0 resources=0` |
+| 成功结算事务失败（第六轮） | 通过，注入 `credit_transactions` 写入错误：一次性错误 → `failed` + 退款 1 条 + 产物清理；持续错误 → 保持 `running`、产物保留、不伪造终态 |
+| 扣点原子性（第十一轮） | 通过：注入 `generation_jobs` 插入失败 → 任务 0 条、消费流水 0 条、余额不变；正常创建 → 各 1 条、余额按价扣减 |
+| 退款后清理重试（第十轮） | 通过：触发器挡住删除 → 首次 `failed`+退款 1 条+`files=1`+`cleanup_pending=true`；故障解除后再次恢复 → `files=0`、退款仍 1 条、标记清除 |
+| 反查失败（第九轮） | 通过：注入 `user_files` 查询错误 → 任务保持 `running`、无退款流水、产物未删除；只有查询成功且为空才退款 |
+| 产物归属（第八轮） | 通过：产物落库同事务写 `user_files.job_id`；重启按 `job_id` 反查，查得到但无法确认完整 → 退款并清理（`files=0 resources=0`） |
+| 重启恢复（第七轮） | 通过：产物齐全 → 补成功结算（不退款、产物保留）；产物缺失 → 退款并清理残留；结算仍失败 → 保持 `running`、产物保留 |
+
+**未验证 / 覆盖不足：**
+
+- 视频、音频、文件三种任务的**成功路径**只有部分实测，未逐一跑通全部协议。
+- 插件节点生成未逐一实测。
+- 重启恢复（异步任务续轮询）未在真实中断场景下验证。
+- 多图候选（MJ 一次多图）后的展示未回归。
+
+---
+
+<a id="jobs-6"></a>
+
+### 六、给审查者的建议提问
+
+1. `finish()` 的条件更新 + `RowsAffected` 判断，是否在所有调用路径上都能防住重复退款？有没有「先退款成功、状态更新失败」的窗口？
+2. `UserRole` 在建任务时落库、执行时使用，是否存在角色变更导致的越权？
+3. `dispatchOnce` 的并发占用是否有 TOCTOU？能否构造出同名任务被执行两次？
+4. `billing_params.go` 的计费参数推断能否被构造请求体欺骗？
+5. `headers_json` 不脱敏的实际风险边界，在「真实密钥永不给浏览器」的前提下是否可以接受？
+6. ~~`task_verify.go` 与 `mediapayload.go` 的重复实现，是否有行为不一致的隐藏 bug？~~ 已随 `task_verify.go` 删除失效。
+7. `create/index.tsx` 与 `project.tsx` 的 1500 行改动里，是否残留「前端自己结算」的旧代码路径？
+
+---
+
+<a id="jobs-7"></a>
+
+### 七、处理结果汇总
+
+| 条目 | 结论 |
+|---|---|
+| P0-1 取消排队任务不退点 | 已修复（`Cancel` 改 `load()` 完整行），实测 `refunded=t` + 余额全额回补 + 重复取消幂等 |
+| P0-2/3/4 计费、SSRF、竞态、幂等 | 复核确认现有实现成立（事务化结算、`expectStatus` 条件更新、`RowsAffected` 保护）；`billing_params_test.go` 补 10 个用例锁定计费参数不可伪造 |
+| P1-5 旧结算链路残留 | 已整体删除：前端 `ai-request-guard.ts` + 后端 `/generation/settle` + `Settle` + `task_verify.go` + `SaveChargeTask`/`ChargeTask` + `credit_transactions` 4 个无用字段 |
+| P1-6 重启恢复语义 | 复核确认判定成立（无 `upstream_task_id`/`poll_url` 的同步任务按失败退点） |
+| P2-9 两端重复实现 | 已解决：`task_verify.go` 删除，不再并存 |
+| P2-10 死代码 | 全部删除；4 个 api 文件合计 2793 → 1693 行，`image-generation-log.ts` 156 → 109 行 |
+| P2-1/2/3/4/5/6 小项 | 全部处理（`expireQueued` 列裁剪、画布结算调用删除、临时目录清理、重复注释删除、超时硬编码加注释、补计费测试） |
+| P3-13/14 规范与命名 | 复核通过：`gofmt` 干净、API 调用均在 `services/api/`、文案中文、无新增转发组件 |
+| 四-3 `task_verify` 并存 | 已不存在 |
+| 候选渠道重试时机（后续追加） | 已修复：只在「任务还没提交成功」时换候选；提交后失败（执行超时/排队超时/上游报错/内容拒绝）不再换候选重跑。快速创作页图片、局部修改、记录内重试三条漏判路径补齐，画布补 `isNonRetryableGenerationError` 判断与「没有可用渠道」提示。7 条候选循环语义统一 |
+| 过期测试与僵尸用例（后续追加） | 已修复：3 处 `/api` 旧前缀断言改为 `/go-api`，1 处夹具 `capability`→`capabilities`，删除 2 个引用已删模块的 `test.skipIf` 僵尸用例；前端测试 57 pass / 0 fail |
+| 外部复核第二轮 3 项 P1 / 1 项 P2（后续追加） | 已全部修复：multipart 重复 model 拒绝、执行中取消写终态并与成功结算互斥、文件产物按角色识别（主文件必须存在）、刷新恢复复用可重试轮询 |
+| 外部复核 7 项 P1 / 2 项 P2（后续追加） | 已全部修复。计费侧：Gemini 模型以 URL 为权威并拒绝冲突、`imageSize` 同步图片计价上下文、时长冲突/超限/非法一律拒绝。任务侧：排队取消改用条件更新并回落取消执行上下文、下载链路贯穿任务 context 且结算前复核状态、文件任务要求主产物成功、响应超限明确失败、调度窗口先排除满额用户。前端：查询失败不再等同于生成失败 |
+| 外部复核第四轮 1 项 P1（后续追加） | 已修复：取消/超时退款后按结果条目统一清理已保存产物——新增 `discardItems`，在 `runJob` 的超时/取消/状态已被裁决三条退出分支及「成功结算后复核最终状态」处调用，转存失败后补 ctx 判断。真实时序验收：修复前退款后仍余 `files=2 res=2`，修复后 `files=0 res=0 refunds=1`，超时同结果；日志确认清理分支执行。另修正复核指出的「清理用例未复现真实时序」问题 |
+| 外部复核第五轮 1 项 P1（后续追加） | 已修复：文件任务在通用循环之前分流到按角色转存，每个产物只下载保存一次（此前重复转存导致成功时 4 条文件记录、退款后第一批残留）。复核脚本对修复后代码已无法命中第二次 ZIP 下载（`primary=1 zip=1 files=2`）；新增真实链路回归用例 3 个，变异验证可复现原缺陷（`files=4 resources=2`） |
+| 外部复核第六轮 1 项 P1（后续追加） | 已修复：成功结算事务失败时不再误删产物。结算后按终态分流（succeeded 保留 / failed-cancelled 清理 / running 先补失败结算退点，确认终态后才清理），补结算最多 3 次、间隔 200ms 递增，仍失败则保留产物。修复前现象（`running` + 未退款 + `files=0`）已由注入数据库错误的端到端用例锁定；变异验证可复现原缺陷 |
+| 外部复核第十一轮 1 项 P1（后续追加） | 已修复：`CreditService` 拆出事务内实现并新增 `ChargeForGenerationInTx`，`Create` 把扣点与任务插入放进同一事务、任一步失败整体回滚，删掉补退款兜底。变异验证可复现原缺陷（`jobs=0 consume_rows=1 balance=400`） |
+| 外部复核第十轮 1 项 P2（后续追加） | 已修复：`generation_jobs.cleanup_pending` 与退款同事务写入，`discardItems` 返回删除结果、全部成功才清标记，启动恢复先按标记重试清理（按 `job_id` 反查），失败则保留标记等下次启动且不重复退款。变异验证可复现原缺陷（`refunded=true` 且 `files=1 pending=true`） |
+| 外部复核第九轮 1 项 P2（后续追加） | 已修复：`jobArtifactItems` 与 `artifactsComplete` 改为返回错误，反查/校验失败时保持 `running`、不退款不清理，等下次启动重试；反查结果在退款前取好带进清理阶段。变异验证可复现两种后果（`refunded=true` 且 `files=1`、以及误删完整结果） |
+| 外部复核第八轮 1 项 P2（后续追加） | 已修复：`user_files` 新增 `job_id`，与文件内容同事务写入，生成任务的两条保存路径都带上任务 ID；重启恢复在「产物键缺失但按 `job_id` 查得到产物」时退款并清理，且该档排在按上游任务续跑之前，避免重复下载；产物键存在但不完整时也按 `job_id` 兜底清理。`schema.sql` 与 `ensureUserFileJobID` 同步落地，线上库已补列与索引。变异验证可复现原缺陷（`refunded=true` 且 `files=2 resources=2`） |
+| 外部复核第七轮 1 项 P1（后续追加） | 已修复：结算前先持久化产物键；重启按产物键校验完整性后优先补成功结算（不退款、结果照常交付），产物缺失才退款并清理残留，结算仍失败保持 `running` 等下次启动；已有产物的异步任务不再重新轮询下载。变异验证可复现原缺陷（`refunded=true` 且 `files=1 resources=1`）。遗留：产物保存完成到产物键落库之间的极短窗口尚未覆盖 |
+
+**候选渠道重试的 Playwright 真实验收**（仓库外独立目录装 playwright，未污染项目依赖）：① 提交阶段失败场景（临时用户模型 2 候选，第 1 个指向 MOAI 没有的模型名）→ 提交被拒后仍换到候选 2 并出图，数据库只落 1 条任务，证明提交前的容错未被误伤；② 提交后失败场景（单用户并发 1 + 排队超时 1 秒，先用 API 占槽再让 UI 提交）→ 任务排队超时失败，只发出 1 次 POST、只落 1 条任务、未换候选。失败文案「队列等待超时」不含 `isNonRetryableGenerationError` 的任何关键词，因此该结果只能由新增的「已提交」守卫解释。
+
+**验证**：`gofmt -l .` 干净；`go build`/`go vet`/`go test -count=1 ./internal/...` 全通过；`npx tsc --noEmit` 0 错误；前端 `bun test` **60 pass / 0 fail**（含新增的查询失败语义用例；原有的 4 个失败已全部修掉、2 个僵尸用例已删除，详见第七节末尾）；完整 `docker compose ... up -d --build` 成功、5 个页面全部 200、`/api/generation/settle` 返回 404；真实环境成功任务 `settled_success=t` 不退款、取消任务 `refunded=t` 全额退点；退款一致性审计 23 成功 / 9 取消 / 3 失败无泄露。
+
+**第四、五轮修复后复验（当前状态）**：`gofmt -l .` 干净；`go build` / `go vet` 通过；`go test -count=1 ./...` 三包全绿，其中 service 65 个用例；
+`npx tsc --noEmit` 0 错误；前端 `bun test` **65 pass / 0 fail**；完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功，
+`/`、`/create`、`/canvas`、`/admin/generation-jobs`、`/admin/channels` 全部 200。第四、五轮的真实环境验收都在销毁型验证后复原：
+临时测试账号及其 `user_files` / `user_resources` / `generation_jobs` / `credit_transactions` 全部删除，`runTimeoutSeconds` 复原为 10800，admin 数据未触碰。
+**第六轮修复后复验（当前状态）**：`gofmt -l .` 干净；`go build` / `go vet` 通过；`go test -count=1 ./...` 三包全绿（service 67 个用例）；
+`npx tsc --noEmit` 0 错误；前端 `bun test` 65 pass / 0 fail；完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功，
+`/`、`/create`、`/canvas`、`/admin/generation-jobs`、`/admin/channels` 全部 200。
+**第七轮修复后复验（当前状态）**：`gofmt -l .` 干净；`go build` / `go vet` 通过；`go test -count=1 ./...` 三包全绿（service 71 个用例）；
+`npx tsc --noEmit` 0 错误；前端 `bun test` 65 pass / 0 fail；完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功，
+`/`、`/create`、`/canvas`、`/admin/generation-jobs`、`/admin/channels` 全部 200。
+**第八轮修复后复验（当前状态）**：`gofmt -l .` 干净；`go build` / `go vet` 通过；`go test -count=1 ./...` 三包全绿（service 73 个用例）；
+`npx tsc --noEmit` 0 错误；前端 `bun test` 65 pass / 0 fail；完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功，
+启动日志 `数据库结构就绪`，线上库已补 `user_files.job_id` 与索引 `idx_user_files_job_id`，
+`/`、`/create`、`/canvas`、`/admin/generation-jobs`、`/admin/channels` 全部 200。
+**第九轮修复后复验（当前状态）**：`gofmt -l .` 干净；`go build` / `go vet` 通过；`go test -count=1 ./...` 三包全绿（service 75 个用例）；
+`npx tsc --noEmit` 0 错误；前端 `bun test` 65 pass / 0 fail；完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功，
+启动日志 `数据库结构就绪`，`/`、`/create`、`/canvas`、`/admin/generation-jobs`、`/admin/channels` 全部 200。
+**第十轮修复后复验（当前状态）**：`gofmt -l .` 干净；`go build` / `go vet` 通过；`go test -count=1 ./...` 三包全绿（service 76 个用例）；
+`npx tsc --noEmit` 0 错误；前端 `bun test` 65 pass / 0 fail；完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功，
+启动日志 `数据库结构就绪`，`/`、`/create`、`/canvas`、`/admin/generation-jobs`、`/admin/channels` 全部 200。
+**第十一轮修复后复验（当前状态）**：`gofmt -l .` 干净；`go build` / `go vet` 通过；`go test -count=1 ./...` 三包全绿（service 78 个用例）；
+`npx tsc --noEmit` 0 错误；前端 `bun test` 65 pass / 0 fail；完整 `docker compose -f .\docker-compose.local.yml up -d --build` 成功，
+启动日志 `数据库结构就绪`，`/`、`/create`、`/canvas`、`/admin/generation-jobs`、`/admin/channels` 全部 200。

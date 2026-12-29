@@ -229,7 +229,7 @@ func (s *ConfigTransferService) ImportChannels(input ChannelsImport) (ChannelsIm
 				credFound := tx.Where("channel_id = ? AND name = ?", channel.ID, credName).First(&credential).Error == nil
 				apiFormat := defaultString(credItem.APIFormat, "openai")
 				apiFormatMode := defaultString(credItem.APIFormatMode, "auto")
-				imageFormat := defaultString(credItem.ImageResponseFormat, "url")
+				imageFormat := normalizeImageResponseFormat(credItem.ImageResponseFormat)
 				referenceFormat := normalizeReferenceImageRequestFormat(credItem.ReferenceImageRequestFormat)
 				updates := map[string]any{
 					"api_format": apiFormat, "api_format_mode": apiFormatMode,

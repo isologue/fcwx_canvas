@@ -282,7 +282,7 @@ func (s *ChannelService) SaveCredential(input CredentialInput) (CredentialView, 
 	apiFormat := defaultString(input.APIFormat, "openai")
 	apiFormatMode := defaultString(input.APIFormatMode, "auto")
 	// Midjourney II / 原生协议的模型名与旧 midjourney 协议重名，自动推断会选错协议，强制手动指定。
-	if IsMidjourneyIIFormat(apiFormat) || IsMidjourneyNativeFormat(apiFormat) {
+	if IsMidjourneyIIFormat(apiFormat) || IsMidjourneyNativeFormat(apiFormat) || IsGrokFormat(apiFormat) {
 		apiFormatMode = "manual"
 	}
 	row := model.ChannelCredential{
@@ -291,7 +291,7 @@ func (s *ChannelService) SaveCredential(input CredentialInput) (CredentialView, 
 		Name:                        name,
 		APIFormat:                   apiFormat,
 		APIFormatMode:               apiFormatMode,
-		ImageResponseFormat:         defaultString(input.ImageResponseFormat, "url"),
+		ImageResponseFormat:         normalizeImageResponseFormat(input.ImageResponseFormat),
 		ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(input.ReferenceImageRequestFormat),
 		Enabled:                     enabled,
 		SortOrder:                   input.SortOrder,
@@ -578,6 +578,19 @@ func normalizeCapabilities(input []string) ([]string, bool) {
 }
 
 // normalizeReferenceImageRequestFormat 只认 form-data，其余（含历史值 json）一律按 url 处理。
+// normalizeImageResponseFormat 归一化图片返回格式：空表示「不指定」，请求里不传 response_format；
+// 仅显式配置 url / b64_json 时才向上游发送该参数。未知值按不指定处理。
+func normalizeImageResponseFormat(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "url":
+		return "url"
+	case "b64_json":
+		return "b64_json"
+	default:
+		return ""
+	}
+}
+
 func normalizeReferenceImageRequestFormat(value string) string {
 	if strings.TrimSpace(value) == "form-data" {
 		return "form-data"
@@ -682,7 +695,7 @@ func (s *ChannelService) MigrateLegacy() (int, error) {
 			APIKeyCipher:                cipherText,
 			APIFormat:                   defaultString(legacy.APIFormat, "openai"),
 			APIFormatMode:               defaultString(legacy.APIFormatMode, "auto"),
-			ImageResponseFormat:         defaultString(legacy.ImageResponseFormat, "url"),
+			ImageResponseFormat:         normalizeImageResponseFormat(legacy.ImageResponseFormat),
 			ReferenceImageRequestFormat: normalizeReferenceImageRequestFormat(legacy.ReferenceImageRequestFormat),
 			Enabled:                     true,
 			SortOrder:                   0,

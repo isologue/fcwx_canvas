@@ -61,6 +61,8 @@ type GenerationJobService struct {
 	stopping bool
 	// startJob 仅用于调度测试替换真实执行协程，避免 runJob 快速结算破坏“认领结果”断言；生产为 nil。
 	startJob func(ctx context.Context, cancel context.CancelFunc, jobID, userID string, settings GenerationJobSettings)
+	// recordCallLog 仅用于测试捕获生成任务调用日志入参；生产为 nil，使用 logs.Record。
+	recordCallLog func(RecordAiCallInput) error
 }
 
 func NewGenerationJobService(db *gorm.DB, settings *GenerationJobSettingsService, credits *CreditService, proxy *ProxyService, imports *ImportService, storage *StorageService, logs *AiCallLogService, wallet *WalletService) *GenerationJobService {
@@ -83,19 +85,23 @@ func NewGenerationJobService(db *gorm.DB, settings *GenerationJobSettingsService
 //
 // TargetURL / Method / Header / Body 由前端按既有协议拼好，服务端原样重放，
 // 因此新增协议不需要在服务端重新实现一遍请求体构造。
+var ErrBillingChanged = errors.New("付款方式或金额已变化，请确认最新预估后重试，本次未扣点")
+
 type CreateGenerationJobInput struct {
-	UserID        string
-	UserRole      string
-	Kind          string
-	Model         string
-	TargetURL     string
-	Method        string
-	Header        http.Header
-	Body          []byte
-	ContentType   string
-	CredentialID  string
-	UserModelID   string
-	RequestParams string
+	BillingConfirmation *GenerationEstimateView
+	PricingVersion      string
+	UserID              string
+	UserRole            string
+	Kind                string
+	Model               string
+	TargetURL           string
+	Method              string
+	Header              http.Header
+	Body                []byte
+	ContentType         string
+	CredentialID        string
+	UserModelID         string
+	RequestParams       string
 	// MidjourneyMode 仅原生 Midjourney 使用：relax / fast；空按 relax，其它协议不能传 fast。
 	MidjourneyMode string
 	// SubmitID 是前端一次提交的幂等键（为空表示旧客户端，不启用幂等）。
@@ -118,6 +124,8 @@ type GenerationJobView struct {
 	ReviewTaskID string `json:"reviewTaskId,omitempty"`
 	// BYOK 标记这次生成走的是用户自己的 MOAI 额度，不扣平台点数。
 	BYOK bool `json:"byok"`
+	// PlatformCharged 以建任务事务的实际扣点结果为准，供主动取消前提示。
+	PlatformCharged bool `json:"platformCharged"`
 	// MidjourneyMode 仅原生 MJ 任务返回：relax / fast；动作任务继承源任务。
 	MidjourneyMode string `json:"midjourneyMode,omitempty"`
 	// SubmitID 是本次提交的幂等键；旧任务为空。
@@ -294,6 +302,14 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 	if protocolErr := validateGenerationProtocolTarget(apiFormat, input.TargetURL); protocolErr != nil {
 		return nil, protocolErr
 	}
+	if IsGrokFormat(apiFormat) {
+		if kind != model.JobKindImage {
+			return nil, fmt.Errorf("%w: Grok 协议仅支持图片生成", ErrJobInvalid)
+		}
+		if grokErr := validateGrokImageBody(input.Body, input.TargetURL); grokErr != nil {
+			return nil, grokErr
+		}
+	}
 	billing, billingErr := ParseBillingParams(input.TargetURL, input.ContentType, apiFormat, input.Body)
 	if billingErr != nil {
 		// 时长/模型自相矛盾或非法：拒绝提交，不能按兜底值扣点。
@@ -353,6 +369,11 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		if prompt != "" {
 			paramsRaw = withMidjourneyPrompt(paramsRaw, prompt)
 		}
+		if IsMidjourneyNativeFormat(apiFormat) {
+			// 原生协议以实际发往上游的请求体为准补全 model/mode/prompt（动作补 action），
+			// 不能用客户端 requestParams 里的旧值；成功/失败日志共用这里落库的 request_params。
+			paramsRaw = withNativeMidjourneyLogParams(paramsRaw, input.Body, midjourneyMode)
+		}
 	}
 	// 请求指纹不直接用原始 multipart bytes / boundary：FormData 每次序列化 boundary 都不同，
 	// 重试若照原始字节算指纹会被误判为“同键不同请求”。multipart 解析为字段与文件内容 SHA 后再算。
@@ -405,8 +426,17 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 			return nil, planErr
 		}
 	}
+	if input.BillingConfirmation != nil && input.BillingConfirmation.Byok != (byokBindingID != "") {
+		return nil, ErrBillingChanged
+	}
 	requestID := newID()
+	capability := GenerationCapability(input.TargetURL, billing.ImageContext, input.Body)
+	if capability == "" {
+		capability = kind
+	}
 	charger := ChargeForGenerationInput{
+		Capability:     capability,
+		PricingVersion: input.PricingVersion,
 		UserID:         input.UserID,
 		Role:           input.UserRole,
 		CredentialID:   input.CredentialID,
@@ -414,6 +444,7 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		UserModelID:    input.UserModelID,
 		Seconds:        billing.Seconds,
 		ImageContext:   billing.ImageContext,
+		VideoContext:   billing.VideoContext,
 		Qualities:      billing.Qualities,
 		RequestID:      requestID,
 		MidjourneyMode: midjourneyMode,
@@ -473,6 +504,9 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		charge, err := s.credits.ChargeForGenerationInTx(tx, charger)
 		if err != nil {
 			return err
+		}
+		if input.BillingConfirmation != nil && input.BillingConfirmation.Points != CentsToCredits(charge.Cost) {
+			return ErrBillingChanged
 		}
 		job.ChargeSkipped = charge.Skipped
 		return tx.Create(&job).Error
@@ -643,12 +677,12 @@ func (s *GenerationJobService) cancelRunning(jobID string) {
 
 // jobViewColumns 是查询任务视图时需要的列，不含 body_bytes（可达 192 MiB）。
 // 轮询、列表这些高频路径只用这些列，避免每次把整份请求体拉回来。
-// 注意：需要结算/写调用日志的路径（如 Cancel、expireQueued）不能用它，
-// 它们还需要 charge_request_id、charge_skipped、request_params_json。
+// 注意：需要结算/写调用日志的路径（如 Cancel、expireQueued）仍需完整记录，
+// 展示列不包含 request_params_json 等执行与审计所需字段。
 var jobViewColumns = []string{
 	"id", "user_id", "kind", "model", "status", "stage",
 	"result_kind", "result_json", "result_storage_keys", "error_message",
-	"byok_binding_id", "upstream_task_id", "midjourney_mode", "submit_id", "created_at", "finished_at",
+	"byok_binding_id", "charge_skipped", "charge_request_id", "upstream_task_id", "midjourney_mode", "submit_id", "created_at", "finished_at",
 }
 
 // jobDispatchColumns 是调度认领时需要的列，不含 body_bytes。
@@ -680,22 +714,23 @@ func (s *GenerationJobService) loadView(jobID string) (*model.GenerationJob, err
 
 func jobView(job *model.GenerationJob) GenerationJobView {
 	return GenerationJobView{
-		ID:             job.ID,
-		Kind:           job.Kind,
-		Model:          job.Model,
-		Status:         job.Status,
-		Stage:          job.Stage,
-		Progress:       jobProgress(job),
-		ResultKind:     job.ResultKind,
-		Result:         job.ResultJSON,
-		StorageKeys:    job.ResultStorageKeys,
-		ErrorMessage:   job.ErrorMessage,
-		ReviewTaskID:   reviewTaskID(job),
-		BYOK:           job.BYOKBindingID != "",
-		MidjourneyMode: job.MidjourneyMode,
-		SubmitID:       job.SubmitID,
-		CreatedAt:      job.CreatedAt,
-		FinishedAt:     job.FinishedAt,
+		ID:              job.ID,
+		Kind:            job.Kind,
+		Model:           job.Model,
+		Status:          job.Status,
+		Stage:           job.Stage,
+		Progress:        jobProgress(job),
+		ResultKind:      job.ResultKind,
+		Result:          job.ResultJSON,
+		StorageKeys:     job.ResultStorageKeys,
+		ErrorMessage:    job.ErrorMessage,
+		ReviewTaskID:    reviewTaskID(job),
+		BYOK:            job.BYOKBindingID != "",
+		PlatformCharged: !job.ChargeSkipped && job.ChargeRequestID != "" && job.BYOKBindingID == "",
+		MidjourneyMode:  job.MidjourneyMode,
+		SubmitID:        job.SubmitID,
+		CreatedAt:       job.CreatedAt,
+		FinishedAt:      job.FinishedAt,
 	}
 }
 
@@ -1631,7 +1666,7 @@ func (s *GenerationJobService) finish(job *model.GenerationJob, status, message 
 
 // writeCallLog 用任务 ID 作为日志 ID，重试或重启后重复写入不会产生多条。
 func (s *GenerationJobService) writeCallLog(job *model.GenerationJob, status, message string, result *jobResult, finishedAt time.Time) {
-	if s.logs == nil {
+	if s.logs == nil && s.recordCallLog == nil {
 		return
 	}
 	logStatus := "success"
@@ -1678,7 +1713,11 @@ func (s *GenerationJobService) writeCallLog(job *model.GenerationJob, status, me
 		UpstreamDurationSeconds:        upstreamDuration,
 		LocalProcessingDurationSeconds: localDuration,
 	}
-	if err := s.logs.Record(input); err != nil {
+	record := s.recordCallLog
+	if record == nil {
+		record = s.logs.Record
+	}
+	if err := record(input); err != nil {
 		log.Printf("写入生成任务调用日志失败 id=%s: %v", job.ID, err)
 	}
 }

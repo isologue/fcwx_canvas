@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { compactImageLogTraces, canPollImageItem, effectiveImageCount, imageJobExtraItems, PAGE_SWITCH_PAUSE_NOTICE, planInterruptedImageItem } from "../src/lib/image-generation-log";
 import type { GeneratedImage, GenerationLog, ImageGenerationLogItem } from "../src/types/image-generation";
+import { defaultConfig } from "../src/stores/use-config-store";
 
 // 图片资源恢复由后端生成任务 + jobId 续查负责。
 // 这里覆盖仍然有效的两条：切页暂停的可续查判定，以及历史记录压缩不丢关键信息。
 
 const image: GeneratedImage = { id: "image", dataUrl: "", storageKey: "image:result", width: 1, height: 1, bytes: 68, durationMs: 0 };
 const waiting = (): ImageGenerationLogItem => ({ id: "slot", status: "waiting", taskCreatedAt: 123, task: { id: "task", model: "test", provider: "openai" } as ImageGenerationLogItem["task"] });
-const log = (item: ImageGenerationLogItem): GenerationLog => ({ id: "log", items: [item], images: [], createdAt: 100 } as unknown as GenerationLog);
+const log = (item: ImageGenerationLogItem): GenerationLog => ({ id: "log", config: { ...defaultConfig }, items: [item], images: [], createdAt: 100 } as unknown as GenerationLog);
 
 test("waiting items with a recoverable task stay pollable, saved results do not", () => {
     expect(canPollImageItem(waiting())).toBe(true);

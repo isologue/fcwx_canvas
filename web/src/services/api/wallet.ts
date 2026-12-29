@@ -1,3 +1,5 @@
+import { invalidateMidjourneyQuotes } from "@/services/api/midjourney-estimate";
+
 export type WalletGroup = {
     name: string;
     ratio: number;
@@ -59,11 +61,13 @@ export async function fetchWalletSummary(): Promise<WalletSummary> {
 }
 
 export async function bindMoaiAccount(accessToken: string): Promise<WalletSummary> {
-    return request<WalletSummary>("/go-api/wallet/moai/bind", {
+    const summary = await request<WalletSummary>("/go-api/wallet/moai/bind", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ accessToken }),
     });
+    invalidateMidjourneyQuotes();
+    return summary;
 }
 
 export async function refreshMoaiWallet(): Promise<WalletSummary> {
@@ -101,6 +105,7 @@ export async function fetchRelayUsage(page = 0, size = 10, start = 0, end = 0): 
 
 export async function unbindMoaiAccount(): Promise<void> {
     await request<{ unbound: boolean }>("/go-api/wallet/moai/binding", { method: "DELETE" });
+    invalidateMidjourneyQuotes();
 }
 
 /** 后台渠道模型「中转分组」下拉选项。 */

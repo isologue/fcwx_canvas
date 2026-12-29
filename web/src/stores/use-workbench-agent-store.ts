@@ -1,12 +1,17 @@
 import { create } from "zustand";
+import type { GenerationLog } from "@/types/image-generation";
+import type { AiConfig } from "@/stores/use-config-store";
 
-// The Agent panel dispatches commands through this store to set workbench prompts and optionally start generation.
-// The panel writes model, quality, size, count, and other options to use-config-store, which workbench pages read directly.
-// Prompt and run are sent here; pages identify new commands by nonce and call clear after consuming them.
+// 跨页跳转时历史会话可能先恢复旧配置。命令只保留业务参数，不复制渠道和密钥。
+export type WorkbenchSettings = Partial<Pick<AiConfig,
+    "imageModel" | "videoModel" | "quality" | "resolution" | "size" | "count" | "videoSeconds" |
+    "vquality" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "videoWorkflowId"
+>>;
 
 export type WorkbenchCommand = {
     nonce: number;
     taskId?: string;
+    settings?: WorkbenchSettings;
     prompt?: string;
     run: boolean;
 };
@@ -21,6 +26,7 @@ export type WorkbenchGenerationTask = {
     successCount?: number;
     failCount?: number;
     error?: string;
+    owner?: { logId: string; itemIds: string[] };
 };
 
 type WorkbenchAgentStore = {
@@ -29,7 +35,7 @@ type WorkbenchAgentStore = {
     tasks: WorkbenchGenerationTask[];
     dispatchImage: (command: Omit<WorkbenchCommand, "nonce" | "taskId">) => string | undefined;
     dispatchVideo: (command: Omit<WorkbenchCommand, "nonce" | "taskId">) => string | undefined;
-    updateTask: (id: string, patch: Partial<Pick<WorkbenchGenerationTask, "status" | "successCount" | "failCount" | "error">>) => void;
+    updateTask: (id: string, patch: Partial<Pick<WorkbenchGenerationTask, "status" | "successCount" | "failCount" | "error" | "owner">>) => void;
     clearImageCommand: () => void;
     clearVideoCommand: () => void;
 };
@@ -57,6 +63,27 @@ export const useWorkbenchAgentStore = create<WorkbenchAgentStore>((set) => ({
     clearImageCommand: () => set({ imageCommand: null }),
     clearVideoCommand: () => set({ videoCommand: null }),
 }));
+
+// 会话可以反复追加相同提示词。只统计命令创建的条目，恢复或取消待确认期间不写终态。
+export function syncWorkbenchTasks(logs: GenerationLog[]) {
+    const store = useWorkbenchAgentStore.getState();
+    for (const task of store.tasks) {
+        if (task.status !== "running" || !task.owner) continue;
+        const { logId, itemIds } = task.owner;
+        const log = logs.find((entry) => entry.id === logId);
+        if (!log) continue;
+        const entries = task.kind === "video" ? log.videos || [] : log.items;
+        const owned = entries.filter((entry) => itemIds.includes(entry.id));
+        if (!owned.length || owned.length !== itemIds.length || owned.some((entry) => entry.status !== "success" && entry.status !== "failed")) continue;
+        const successCount = owned.filter((entry) => entry.status === "success").length;
+        store.updateTask(task.id, {
+            status: successCount ? "succeeded" : "failed",
+            successCount, failCount: owned.length - successCount,
+            error: owned.find((entry) => entry.status === "failed")?.error,
+            owner: undefined,
+        });
+    }
+}
 
 function createTask(kind: "image" | "video", commandNonce: number, prompt?: string): WorkbenchGenerationTask {
     const now = new Date().toISOString();

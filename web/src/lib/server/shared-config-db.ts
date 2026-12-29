@@ -17,7 +17,7 @@ const defaultConfig = {
     baseUrl: "",
     apiKey: "",
     apiFormat: "openai",
-    imageResponseFormat: "url",
+    imageResponseFormat: "",
     referenceImageRequestFormat: "url",
     channels: [] as unknown[],
     model: "",

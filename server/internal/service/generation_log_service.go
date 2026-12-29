@@ -303,6 +303,16 @@ func normalizeImageLogItem(item map[string]any) map[string]any {
 		item["error"] = "图片任务已完成，但图片结果未保存，请重新生成"
 		return item
 	}
+	jobID, _ := item["jobId"].(string)
+	// 取消请求超时不是任务失败；保留任务号和取消意图，交给前端继续确认。
+	if jobID != "" && item["cancelPending"] == true && (status == "waiting" || status == "creating") {
+		if message, ok := item["error"].(string); ok && message != "" {
+			item["notice"] = message
+		}
+		delete(item, "error")
+		item["status"] = "waiting"
+		return item
+	}
 	if _, hasError := item["error"]; hasError {
 		item["status"] = "failed"
 		delete(item, "task")
@@ -311,9 +321,15 @@ func normalizeImageLogItem(item map[string]any) map[string]any {
 	// 还有任务且处于等待/生成中，才允许前端继续轮询。
 	// 后端生成任务用 jobId 续查，旧记录用 task；两者都认。
 	task, hasTask := item["task"].(map[string]any)
-	jobID, _ := item["jobId"].(string)
 	pollable := (hasTask && task != nil || jobID != "") && (status == "waiting" || status == "creating")
 	if !pollable {
+		// 尚未取得 jobId 的提交由前端按阶段恢复：准备中断可重试，已发包只按原提交号核对。
+		if status == "creating" && (item["submissionPhase"] == "preparing" || item["submissionPhase"] == "submitting") {
+			meta, _ := item["requestMeta"].(map[string]any)
+			if submitID, _ := meta["submitId"].(string); strings.TrimSpace(submitID) != "" {
+				return item
+			}
+		}
 		// 同步图片请求没有任务地址，但页面切走后旧实例仍会跑完；在 TTL 内保留生成中，
 		// 等后台结果写回或前端重新发起，避免切页回来立刻显示中断。
 		if pending, _ := item["syncPending"].(bool); pending && (status == "waiting" || status == "creating") {
@@ -337,6 +353,16 @@ func finalizeImageLog(log map[string]any, items []any) map[string]any {
 	failCount := 0
 	pending := false
 	maxDuration := numberOrZero(log["durationMs"])
+	countStatus := func(status any) {
+		switch status {
+		case "success":
+			successCount++
+		case "failed":
+			failCount++
+		default:
+			pending = true
+		}
+	}
 
 	for _, raw := range items {
 		item, ok := raw.(map[string]any)
@@ -349,20 +375,22 @@ func finalizeImageLog(log map[string]any, items []any) map[string]any {
 				thumbs = append(thumbs, dataURL)
 			}
 		}
-		switch item["status"] {
-		case "success":
-			successCount++
-		case "failed":
-			failCount++
-		default:
-			pending = true
-		}
+		countStatus(item["status"])
 		duration := numberOrZero(item["waitingDurationMs"]) + numberOrZero(item["renderDurationMs"])
 		if duration > maxDuration {
 			maxDuration = duration
 		}
 	}
 
+	// 与前端 finalizeImageLog 一致：媒体参与会话统计，但不计入图片数量。
+	for _, field := range []string{"videos", "files", "audios"} {
+		media, _ := log[field].([]any)
+		for _, raw := range media {
+			if item, ok := raw.(map[string]any); ok {
+				countStatus(item["status"])
+			}
+		}
+	}
 	log["items"] = items
 	log["images"] = images
 	log["thumbnails"] = thumbs

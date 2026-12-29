@@ -1,5 +1,8 @@
 import type { GenerationJobMidjourneyActions } from "@/services/api/generation-jobs";
+import type { MidjourneyQuoteConfirmation } from "@/services/api/midjourney-estimate";
 import type { MidjourneyActionSource } from "@/types/image-generation";
+import type { AiConfig } from "@/stores/use-config-store";
+import type { ModelProtocol } from "@/hooks/use-model-protocol";
 
 export type Position = {
     x: number;
@@ -26,7 +29,7 @@ export type CanvasNodeTypeId = CanvasNodeType | (string & {});
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "error";
 export type CanvasGenerationMode = "text" | "image" | "video" | "audio";
-export type CanvasImageGenerationType = "generation" | "edit";
+export type CanvasImageGenerationType = "generation" | "edit" | "mask";
 
 /**
  * 画布节点上的生成任务记录。
@@ -46,6 +49,7 @@ export type CanvasGenerationTaskMetadata = {
     resultReceivedAt?: number;
     referenceImageCount?: number;
     hasMask?: boolean;
+    platformCharged?: boolean;
 };
 
 export type CanvasNodeImage = {
@@ -68,15 +72,32 @@ export type CanvasNodeText = {
 };
 
 export type CanvasNodeMetadata = {
+    midjourneyQuote?: MidjourneyQuoteConfirmation;
     content?: string;
     composerContent?: string;
     resolvedPrompt?: string;
+    /** 文本结果的原始输入，重试时只组装一次上游上下文。 */
+    generationPrompt?: string;
+    generationSourceNodeId?: string;
+    generationBatchId?: string;
+    generationQuotePendingBatchId?: string;
+    /** 配置批次仍在准备输入，尚未交给结果节点；刷新后回空闲，须从面板重新确认。 */
+    generationPreparationPending?: boolean;
+    /** 文本 POST 已发出，同标签页离页后按原操作交接流式结果。 */
+    generationTextPending?: boolean;
+    /** 本次流最后交付的正文，用于区分用户编辑；终态清除。 */
+    generationTextContent?: string;
+    generationReferences?: { images: string[]; videos: string[]; audios: string[] };
+    /** 结果重试只复用本次输入参数，不持久化渠道凭据。 */
+    generationConfig?: Pick<AiConfig, "model" | "systemPrompt" | "reasoningEffort" | "size" | "videoSeconds" | "vquality" | "videoWorkflowId" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions">;
+    generationVideoProtocol?: ModelProtocol;
     prompt?: string;
     status?: CanvasNodeStatus;
     errorDetails?: string;
     fontSize?: number;
     generationMode?: CanvasGenerationMode;
     generationType?: CanvasImageGenerationType;
+    maskStorageKey?: string;
     model?: string;
     reasoningEffort?: "auto" | "low" | "medium" | "high" | "xhigh";
     size?: string;
@@ -125,6 +146,8 @@ export type CanvasNodeMetadata = {
     videoUnsupported?: boolean;
     generationTask?: CanvasGenerationTaskMetadata;
     generationSubmissionPending?: boolean;
+    /** preparing 尚未发出请求；submitting 已写入提交前日志，刷新后须按提交号只读核对。 */
+    generationSubmitPhase?: "preparing" | "submitting";
     generationCancellationPending?: boolean;
     /** 本次提交的幂等键：提交结果不确定时用它核对/恢复，拿到 jobId 后仅作诊断。 */
     generationSubmitId?: string;

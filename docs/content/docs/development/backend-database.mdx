@@ -40,7 +40,8 @@ description: 当前项目的 Postgres 持久化结构
   - 渠道下的一把密钥（接入点）：`channel_id` 关联 `channels`，`name` 用于区分多把密钥（如「主账号」「备用账号」）
   - `api_key_cipher`：密钥，使用 AES-256-GCM 加密存储，**永不下发前端**；接口只返回 `hasApiKey` 布尔
   - `api_format` / `api_format_mode` / `image_response_format` / `reference_image_request_format` 属于这把密钥，同一个渠道里不同密钥可以用不同协议
-  - `api_format` 当前取值：`openai`（默认）/ `gemini` / `minimax` / `sd` / `midjourney`（OpenAI Images 兼容 + mj 参数）/ `midjourney_ii`（MJ Proxy：`/mj/submit/imagine` + `/mj/task/<id>/fetch`，支持 U/V 动作）/ `midjourney_native`（AnyModelX 原生异步：`/v1/midjourney/tasks` + `/v1/midjourney/tasks/<id>?split=1` + `/v1/midjourney/tasks/<id>/actions`）。`midjourney_ii` / `midjourney_native` 与旧协议的模型名重名，保存时强制 `api_format_mode=manual`
+  - `image_response_format`：`''`（默认，「不指定」，请求不传 `response_format`）/ `url` / `b64_json`；未知值归一回 `''`。OpenAI 兼容、旧 Midjourney 的文生图与 JSON/multipart 图生图按该值决定是否发送；`grok` 协议固定 `response_format=url`，不读取该值
+  - `api_format` 当前取值：`openai`（默认）/ `gemini` / `minimax` / `sd` / `midjourney`（OpenAI Images 兼容 + mj 参数）/ `midjourney_ii`（MJ Proxy：`/mj/submit/imagine` + `/mj/task/<id>/fetch`，支持 U/V 动作）/ `midjourney_native`（AnyModelX 原生异步：`/v1/midjourney/tasks` + `/v1/midjourney/tasks/<id>?split=1` + `/v1/midjourney/tasks/<id>/actions`）/ `grok`（Grok 图像：xAI 文档的 `/v1/images/generations` 文生图与 JSON `/v1/images/edits` 图生图，使用 `aspect_ratio`/`resolution`/`quality`，图生图带 `image` 或 `images`）。`midjourney_ii` / `midjourney_native` / `grok` 与旧协议的模型名重名或格式不同，保存时强制 `api_format_mode=manual`
   - `midjourney_mode`：已废弃（旧列保留仅为历史数据，不再读取或下发）；MJ 原生速度改为每次生成/预估请求显式传 `speed=relax|fast`，由 `user_models.mj_fast_multiplier_bps` 决定 Fast 倍率（见 2.5）
   - `enabled`、`sort_order`
   - 加密依赖环境变量 `ENCRYPTION_KEY`，轮换该值后已保存的密文将无法解密
@@ -232,6 +233,7 @@ Midjourney 原生异步协议（`midjourney_native`，AnyModelX）：
 
 - 提交：`POST /v1/midjourney/tasks`，请求体固定规范化为 `{model:"midjourney", prompt, mode:"relax"|"fast", base64Array?}`；`model` 由服务端固定为 `midjourney`，`mode` 取本次请求显式传的 `speed`（Relax 默认；`speed=fast` 时写 `mode:"fast"`，忽略 body 自带 `mode` 与提示词里的 `--fast/--relax/--turbo`），`prompt`/`base64Array` 保留（内部模型名仍用所选渠道模型，用于候选校验、用户模型定价与日志）。`speed` 只允许 `relax`/`fast`，非法值或非原生协议传 `fast` 返回 400/`ErrJobInvalid`；生成任务查询参数为 `speed`，预估接口请求体为 `speed`，任务视图返回 `midjourneyMode`。
 - 轮询：`GET /v1/midjourney/tasks/<id>?split=1`；状态 `NOT_START` / `SUBMITTED` / `QUEUED` / `IN_PROGRESS` 继续等待，`SUCCESS` 取 `data[].url`（四张无损单图）与 `actions[]`，`FAILURE` 按真实失败原因退款，`REQUIRES_REVIEW` 立即停止轮询、保留 `upstream_task_id`，错误文案带「任务号 <id>」并提示联系管理员核对、不要重复提交；任务视图仅在 failed 且错误含 `REQUIRES_REVIEW` 时返回 `reviewTaskId`（`jobViewColumns` 含 `upstream_task_id`，其它任务不暴露上游 ID）。当前按失败结算退款，不自动重发。
+- 调用日志：原生协议写入 `ai_call_logs.request_params` 时以规范化后的实际上游请求体为准，补齐 `model`、`mode` 和 `prompt`（动作任务补 `action` 与继承的 `mode`），与 `generation_jobs.body_bytes`、`midjourney_mode` 一致，并覆盖客户端在 `requestParams` 中伪造的同名字段；`base64Array` 不写入日志（保留前端已有的参考图占位）。成功、失败、取消日志共用任务落库的 `request_params_json`。
 - 真实 AnyModelX V8.2 按钮（2026-12-22 探测）：U1–U4 为 `MJ::JOB::upsample::N::task_...::amx1_N`（operation `upsample`）；V1–V4 为 `MJ::JOB::variation::1..4::...::amx1_0..`（`variation`）；重抽为 `MJ::JOB::reroll::0::...::amx1_0`（label「重新生成」、`reroll`）。本次 U1 单图只返回重抽，未出现 Creative/Subtle、Pan、Zoom；HD 变体映射（`upsample_v6/v7_2x_subtle|creative`、`upscale_hd`）依据标准 Midjourney 文档，仍待真实响应核对。
 - 四宫格：一次返回多张单图且响应带 `gridImageUrl` 时，额外下载并登记一张 `role=grid` 的产物（排在单图之后，`result_storage_keys` 为 4 张单图 + 1 张四宫格）；前端据此在「分图 / 四宫格」间切换，四宫格转存失败只记日志、不影响分图结果；`result_json.mj.buttons` 与 `mj.taskId` 仍保留，重启补结算读回已落库按钮时不会清空。
 - 动作：`POST /v1/midjourney/tasks/<父任务 ID>/actions`，上游请求体只保留 `{model:"midjourney", action:"<actions[].id>"}`；服务端按当前用户 + 请求体 `taskId` 回源源任务，校验动作 ID 必须属于源任务 `result_json.mj.buttons`，并按按钮的 `operation` 计价（`upsample`→`mj:upsample`，`variation`/`high_variation`/`low_variation`→`mj:variation`，`reroll`→`mj:reroll`，`pan`→`mj:pan`，`zoom`→`mj:zoom`，`upscale_hd`→`mj:upscale_hd`；未知/未开放按钮直接丢弃或拒绝）。**动作继承源任务的 `midjourney_mode`**（源 Fast 则动作也按 Fast 倍率计费并记录 fast；客户端对动作传的 `speed` 不采信；旧源任务 mode 为空按 Relax）。动作新任务号与下一级按钮随 `result_json.mj` 保存，刷新/重试仍可继续。
@@ -239,6 +241,13 @@ Midjourney 原生异步协议（`midjourney_native`，AnyModelX）：
 - 旧代理 `/api/ai-proxy` 命中 `/v1/midjourney/` 路径返回 400「Midjourney 原生请求请通过生成任务提交」。
 - 计费/授权边界：生成任务入口校验渠道协议与目标接口匹配（MJ 原生只允许创建/动作，MJ II 只允许 `/mj/submit/*`，Gemini 只允许 Gemini 模型动作，其它协议拒绝 MJ/Gemini 专用接口；动作先回源再校验）；`/api/ai-proxy` 的 BYOK 写请求同样校验 `um`、用户模型与「密钥 + 模型」候选（GET/HEAD 跳过，管理员不选用户模型的调试例外保留）；multipart 重复 `model` 不同值拒绝，JSON 对 `model` 及所有计费字段（`seconds`/`duration`/`durationSeconds`/`size`/`resolution`/`vquality`/`quality`、`parameters.*`、Gemini `generationConfig.imageConfig.imageSize`）做路径级重复校验，不同值直接拒绝；跨路径同义字段（顶层 vs `parameters` 的 size/resolution/vquality、quality；Gemini imageSize vs 其它分辨率字段）取值不一致也拒绝；非法 JSON（语法错误、截断、尾部逗号、尾部多余内容）返回 400/`ErrJobInvalid`，不再回退 1 秒或转发；非计费字段重复保持宽松；原生动作 `operation` 必须与按钮 `customId`/标签可识别的动作一致；`REQUIRES_REVIEW` 任务号写入错误文案并在任务视图返回 `reviewTaskId`。
 
+Grok 图像协议（`grok`）：
+
+- 用途：按 xAI 图像 API 文档（docs.grok.com）接入 `grok-imagine-image-2.0` 等模型；默认 Base URL `https://api.grok.com`，路径与响应形似 OpenAI Images，但请求参数使用 `aspect_ratio`、`resolution`、`quality`，图生图走 JSON 的 `/v1/images/edits`（不是 multipart）。
+- 文生图：`POST {base}/v1/images/generations`，前端请求体为 `{model, prompt, aspect_ratio, resolution, quality, response_format:"url", n:1}`。`aspect_ratio` 仅接受 xAI 枚举（`1:1`、`3:4`、`4:3`、`9:16`、`16:9`、`2:3`、`3:2`、`9:19.5`、`19.5:9`、`9:20`、`20:9`、`1:2`、`2:1`、`21:9`、`5:2`、`auto`）；项目图片比例选择中的 `9:21` 不在上游列表，会前置拒绝。`auto` 时文生图发送 `aspect_ratio:"auto"`；像素尺寸（如 `1152x2048`）折算为最简比例后校验。`resolution` 仅 `1k`（默认）/`2k`；`quality` 文档允许 `low`/`medium`/`auto`，前端把 `auto` 解析成显式档位（生成默认 `low`、图生图默认 `medium`），`high` 等会前置拒绝。`n` 固定 1、`response_format` 固定 `url`（`b64_json`/`deferred`/上游单请求批量 n 暂不支持）。一次生成多张沿用平台其它图片协议：按用户数量提交多个 `n=1` 单图任务（每任务独立计费与产物），不在单任务内使用 `n>1`。
+- 图生图：`POST {base}/v1/images/edits`，JSON 请求体 `{model, prompt, image:{url}, resolution, quality, response_format:"url", aspect_ratio?}`；多参考图（2~5 张）用 `images:[{url},...]`，`image` 与 `images` 互斥；参考图以 data URI 发送，最多 5 张，超过或蒙版（xAI 图像接口未提供 mask）前置拒绝。图生图 `aspect_ratio` 省略时按上游默认跟随第一张输入图；显式选择时校验枚举。日志 `request_params` 中参考图地址写 `[参考图 N]` 占位，不落 base64。
+- 服务端生成任务入口按 `grok` 协议校验：仅允许图片类型与 `/images/generations` 或 `/images/edits`；`validateGrokImageBody` 在扣点前校验必需字段和枚举，以及文生图/图生图与目标路径匹配（generations 不允许带 image/images；edits 必须带 image/images 且 image/images 互斥、1~5 张）。缺省 `resolution`/`quality` 时，计费解析按文档默认（`1k`；生成 `low`、编辑 `medium`）归一化后选档位，原始请求体不改写。非法请求返回 `ErrJobInvalid` 且不扣点。
+- 响应按通用图片响应解析（`response_format:"url"`）并转存；成功/失败日志沿用任务落库的 `request_params_json`。`grok` 凭据保存与前端协议选择都强制 `manual`，不随模型名自动降级为 OpenAI。
 ### 3. 用户业务数据
 
 - `user_canvas_projects`
@@ -248,6 +257,7 @@ Midjourney 原生异步协议（`midjourney_native`，AnyModelX）：
 - `user_generation_logs`
   - 每个用户的生成记录
   - 当前 `kind` 支持：`image`、`video`
+  - 单会话 `PATCH /user/logs/:kind` 携带 `{log, base}`：`base` 是本页读到、保存成功或只读核对确认本次写入的快照，新会话为 `null`。事务锁住该用户的日志行，仅合并 `items/videos/audios/files` 中相对基线变化的条目，保留其它页面新增的结果；稳定图片键下的预览 URL 与资源展示标记不参与持久化三方比较。同条目的操作、提交号、任务号或状态冲突返回 409，不自动重发生成。日志响应丢失只核对原写入，不将他页新增条目纳入本页基线；确认写入仍中断本次未发的创建请求并保存失败状态，已发创建请求则继续按原号核对。已删除的会话不能由旧基线复活；删除同样持行锁检查当前在途任务，存在则整次返回 409。没有新增表或列。
 - `user_file_generation_logs`
   - 每行保存一个用户的 PPTX、PSD 或 SVG 文件生成任务记录（`data_json`）
   - 以 `(user_id, log_id)` 为主键，并按用户和更新时间建立索引；与图片、视频生成记录分开存储

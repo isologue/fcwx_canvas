@@ -1,7 +1,7 @@
 import axios from "axios";
 import { useUploadStore } from "@/stores/use-upload-store";
 
-import { jobAuthHeaders, runGenerationJob, type GenerationJobView } from "@/services/api/generation-jobs";
+import { jobAuthHeaders, runGenerationJob, type GenerationJobView, type MediaJobOptions } from "@/services/api/generation-jobs";
 import { buildAiProxyUrl, buildApiUrl, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import type { EditableFileKind, EditableFileLog, EditableFileTask, StoredEditableFile } from "@/types/file-generation";
 
@@ -34,7 +34,7 @@ export async function requestFileJob(
     config: AiConfig,
     model: string,
     input: { kind: EditableFileKind; prompt: string; clientTaskId: string; images: string[] },
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
+    options?: MediaJobOptions,
 ): Promise<{ job: GenerationJobView; result: unknown }> {
     const requestConfig = resolveFileRequestConfig(config, model);
     if (input.kind === "psd" && !input.images.length) throw new Error("PSD 生成至少需要一张参考图");
@@ -48,9 +48,14 @@ export async function requestFileJob(
         // credentialId 让服务端注入托管密钥；userModelId 决定按哪个定价扣点。
         credentialId: proxyChannelId(requestConfig),
         userModelId: proxyUserModelId(config),
+        pricingVersion: config.pricingVersion,
         // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
-          requestParams: { kind: input.kind, model: requestConfig.model, promptLength: input.prompt.length, imageCount: input.images.length },
-          submitId: options?.submitId,
+        requestParams: { kind: input.kind, model: requestConfig.model, promptLength: input.prompt.length, imageCount: input.images.length },
+        submitId: options?.submitId,
+        logId: options?.logId,
+        itemId: options?.itemId,
+        taskCreatedAt: options?.taskCreatedAt,
+        onBeforePost: options?.onBeforePost,
         signal: options?.signal,
         onProgress: options?.onProgress,
         onSubmitted: options?.onSubmitted,
@@ -59,7 +64,7 @@ export async function requestFileJob(
     return { job, result: job.result };
 }
 
-/** 快速创作没有服务端文件任务记录，这里按任务 id + 产物地址直接转存到本站存储。 */
+/** 任务只返回上游地址时，按任务 id + 产物地址转存到本站存储。 */
 export async function importEditableFileUrls(taskId: string, kind: EditableFileKind, primaryURL: string, zipURL?: string): Promise<{ primary?: StoredEditableFile; zip?: StoredEditableFile }> {
     const response = await axios.post<{ code: number; msg?: string; data?: { files?: { primary?: StoredEditableFile; zip?: StoredEditableFile } } }>(
         "/go-api/storage/editable-files/import-urls",

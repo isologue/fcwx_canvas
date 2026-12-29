@@ -34,3 +34,20 @@ test("failed reads never overwrite history with an empty list", async () => {
     const store = createUserLogStore<{ id: string }>("image");
     await expect(store.iterate(() => undefined)).rejects.toThrow("数据库读取失败");
 });
+
+test("104-P1-2 删除失败后的只读核对不把未应用的远端条目记为本页删除基线", async () => {
+    let logs = [{ id: "A", items: [{ id: "initial" }] }];
+    const patches: any[] = [];
+    globalThis.fetch = (async (_url, init) => {
+        if (init?.method === "PATCH") patches.push(JSON.parse(String(init.body)));
+        return Response.json({ code: 0, data: { logs: structuredClone(logs) } });
+    }) as typeof fetch;
+    const store = createUserLogStore<typeof logs[number]>("image");
+    let local!: typeof logs[number];
+    await store.iterate((log) => { local = log; });
+    logs[0].items.push({ id: "other-page-completed" });
+    await store.iterate(() => {}, { readOnly: true }); // 删除回执核对，不更新本页 local。
+    await store.setItem("A", { ...local, items: [...local.items, { id: "local-new" }] });
+    expect(patches[0].base.items.map((item: any) => item.id)).toEqual(["initial"]);
+    expect(patches[0].log.items.map((item: any) => item.id)).toEqual(["initial", "local-new"]);
+});

@@ -43,8 +43,91 @@ export const videoRatioOptions = [
     { value: "auto", width: 0, height: 0 },
 ] as const;
 
-export const VIDEO_SECONDS_MIN = 4;
+export const VIDEO_SECONDS_MIN = 1;
 export const VIDEO_SECONDS_MAX = 30;
+
+// 与 Go NormalizeMiniMaxVideoTiers 一一对应；Settings、请求和预估共用同一份预设。
+export const miniMaxSizes: Record<string, Record<string, string>> = {
+    "16:9": { "480": "864x480", "768": "1376x768", "1080": "1920x1088" },
+    "9:16": { "480": "480x864", "768": "768x1376", "1080": "1088x1920" },
+    "1:1": { "480": "640x640", "768": "1024x1024", "1080": "1440x1440" },
+    "2:3": { "480": "544x800", "768": "832x1248", "1080": "1184x1760" },
+    "3:2": { "480": "800x544", "768": "1248x832", "1080": "1760x1184" },
+    "3:4": { "480": "576x736", "768": "896x1184", "1080": "1248x1664" },
+    "4:3": { "480": "736x576", "768": "1184x896", "1080": "1664x1248" },
+    "21:9": { "480": "992x416", "768": "1568x672", "1080": "2208x960" },
+};
+
+export function miniMaxModelResolution(model: string | undefined) {
+    const matched = String(model || "").match(/(?:^|[^a-z0-9])(480|768|1080)p?(?:$|[^a-z0-9])|(?:^|[^a-z0-9])(2k|4k)(?:$|[^a-z0-9])/i);
+    if (!matched) return undefined;
+    return (matched[1] || matched[2]).toUpperCase();
+}
+
+/** 清晰度在面板、预估和请求入口共用；跨协议切换时不把 2K 写成 2Kp。 */
+export function normalizeVideoResolutionValue(value: string) {
+    if (value === "480p" || value === "low") return "480";
+    if (value === "720p" || value === "auto" || value === "high" || value === "medium") return "720";
+    return value.replace(/p$/i, "") || "720";
+}
+
+export function clampVideoQuality(value: string | undefined, apiFormat: string | undefined) {
+    const resolution = normalizeVideoResolutionValue(value || "").trim().toUpperCase();
+    if (apiFormat === "minimax") return ["480", "768", "1080", "2K", "4K"].includes(resolution) ? resolution : "768";
+    if (resolution === "768") return "720";
+    if (resolution === "2K" || resolution === "4K") return "1080";
+    return resolution;
+}
+
+export function videoTier(format: string | undefined, size: string, quality: string, model?: string) {
+    if (format !== "minimax") return clampVideoQuality(quality, format);
+    const selected = miniMaxModelResolution(model) || quality.toUpperCase().replace(/P$/, "");
+    if (selected === "2K" || selected === "4K") return selected;
+    if (/^\d+x\d+$/i.test(size)) {
+        for (const sizes of Object.values(miniMaxSizes)) {
+            const match = Object.entries(sizes).find(([, pixels]) => pixels === size.toLowerCase());
+            if (match) return match[0];
+        }
+        // 自定义像素沿用服务端 NormalizePriceQuality 的短边规则，尺寸本身仍原样提交。
+        const pixels = parsePixelSize(size);
+        const edge = Math.min(pixels!.width, pixels!.height);
+        return edge === 1440 ? "2K" : edge === 2160 ? "4K" : String(edge);
+    }
+    return selected === "480" || selected === "1080" ? selected : "768";
+}
+
+// SD 只有三种比例。画布的宽屏、竖长预设分别接近 16:9、9:16；其它自定义像素必须匹配支持的比例。
+export function sdVideoRatio(value: string) {
+    if (!value || value === "auto") return "16:9";
+    const pixels = parsePixelSize(value);
+    if (!pixels) return value;
+    const { width, height } = pixels;
+    if (!width || !height) return "";
+    if (width === height) return "1:1";
+    if (width * 9 === height * 16 || width * 4 === height * 7) return "16:9";
+    if (width * 16 === height * 9 || width * 7 === height * 4) return "9:16";
+    return "";
+}
+
+export function miniMaxVideoRatio(value: string) {
+    if (miniMaxSizes[value]) return value;
+    const pixels = parsePixelSize(value);
+    if (!pixels || !pixels.width || !pixels.height) return "16:9";
+    const target = pixels.width / pixels.height;
+    const distance = (key: string) => {
+        const [w, h] = key.split(":").map(Number);
+        return Math.abs(w / h - target);
+    };
+    return Object.keys(miniMaxSizes).reduce((best, key) => distance(key) < distance(best) ? key : best);
+}
+
+export function supportsVideoRatio(format: string | undefined, ratio: string) {
+    if (format === "sd") return ["1:1", "16:9", "9:16"].includes(sdVideoRatio(ratio));
+    if (ratio === "auto" || !parseAspectRatio(ratio)) return true;
+    if (format === "minimax") return Boolean(miniMaxSizes[ratio]);
+    if (format === "gemini") return videoRatioOptions.some((item) => item.value === ratio);
+    return true;
+}
 
 export function normalizeMediaScale(value: string | undefined) {
     const scale = String(value || "").trim().toLowerCase();

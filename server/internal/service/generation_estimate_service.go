@@ -9,6 +9,7 @@ import (
 // EstimateMidjourneyInput 是 Midjourney II 文生图费用预估的入参。
 // 只支持文生图（imagine）；动作任务沿用源任务档位，不在预估范围内。
 type EstimateMidjourneyInput struct {
+	PricingVersion string
 	UserID         string
 	UserRole       string
 	UserModelID    string
@@ -61,6 +62,8 @@ func (s *GenerationJobService) EstimateMidjourneyImage(input EstimateMidjourneyI
 		qualities = MidjourneyNativeBillingCandidates(input.Prompt)
 	}
 	cost, pricedModel, err := s.credits.QuoteForGeneration(ChargeForGenerationInput{
+		PricingVersion: input.PricingVersion,
+		Capability:     "image",
 		UserID:         input.UserID,
 		Role:           input.UserRole,
 		CredentialID:   credentialID,

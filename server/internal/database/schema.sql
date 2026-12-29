@@ -91,7 +91,7 @@ CREATE TABLE public.channel_credentials (
     api_key_cipher text DEFAULT ''::text NOT NULL,
     api_format text DEFAULT 'openai'::text NOT NULL,
     api_format_mode text DEFAULT 'auto'::text NOT NULL,
-    image_response_format text DEFAULT 'url'::text NOT NULL,
+    image_response_format text DEFAULT ''::text NOT NULL,
     reference_image_request_format text DEFAULT 'url'::text NOT NULL,
     enabled boolean DEFAULT true NOT NULL,
     sort_order bigint DEFAULT 0 NOT NULL,

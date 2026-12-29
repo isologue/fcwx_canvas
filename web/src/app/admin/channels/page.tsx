@@ -94,6 +94,7 @@ const API_FORMAT_OPTIONS = [
     { value: "midjourney", label: "Midjourney" },
     { value: "midjourney_ii", label: "Midjourney II" },
     { value: "midjourney_native", label: "Midjourney 原生（AnyModelX）" },
+    { value: "grok", label: "Grok 图像（比例+分辨率）" },
 ];
 
 const capabilityLabel = (value: string) => CAPABILITY_OPTIONS.find((item) => item.value === value)?.label || value;
@@ -276,7 +277,7 @@ export default function AdminChannelsPage() {
                       apiKey: "",
                       apiFormat: credential.apiFormat,
                       apiFormatMode: credential.apiFormatMode,
-					imageResponseFormat: credential.imageResponseFormat,
+					imageResponseFormat: credential.imageResponseFormat || "",
 					referenceImageRequestFormat: credential.referenceImageRequestFormat,
 					enabled: credential.enabled,
                       sortOrder: credential.sortOrder,
@@ -287,7 +288,7 @@ export default function AdminChannelsPage() {
                       apiKey: "",
                       apiFormat: "openai",
                       apiFormatMode: "auto",
-					imageResponseFormat: "url",
+					imageResponseFormat: "",
 					referenceImageRequestFormat: "url",
 					enabled: true,
                       sortOrder: 0,
@@ -304,7 +305,7 @@ export default function AdminChannelsPage() {
             const payload = (await fetch("/go-api/admin/channels/credentials", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ...values, id: editingCredential?.credential?.id, channelId: editingCredential?.credential?.channelId || editingCredential?.channelId }),
+                body: JSON.stringify({ ...values, imageResponseFormat: values.imageResponseFormat || "", id: editingCredential?.credential?.id, channelId: editingCredential?.credential?.channelId || editingCredential?.channelId }),
             }).then((res) => res.json())) as { code: number; msg?: string };
             if (payload.code !== 0) throw new Error(payload.msg || "保存失败");
             message.success(editingCredential?.credential ? "密钥已更新" : "密钥已添加");
@@ -775,8 +776,8 @@ export default function AdminChannelsPage() {
                                 <Select
                                     options={API_FORMAT_OPTIONS}
                                     onChange={(value) => {
-                                        // Midjourney II / 原生协议与旧 midjourney 的模型名重名，必须手动指定协议。
-                                        if (value === "midjourney_ii" || value === "midjourney_native") credentialForm.setFieldValue("apiFormatMode", "manual");
+                                        // Midjourney II / 原生协议与旧 midjourney 的模型名重名，Grok 图像也不能按模型名猜成 OpenAI，必须手动指定协议。
+                                        if (value === "midjourney_ii" || value === "midjourney_native" || value === "grok") credentialForm.setFieldValue("apiFormatMode", "manual");
                                     }}
                                 />
                             </Form.Item>
@@ -788,12 +789,14 @@ export default function AdminChannelsPage() {
                                     ]}
                                 />
                             </Form.Item>
-                            <Form.Item name="imageResponseFormat" label="图片返回格式">
+                            <Form.Item name="imageResponseFormat" label="图片返回格式" extra="不指定时请求不传 response_format 参数；Grok 协议固定使用 URL，不受此项影响。">
                                 <Select
                                     options={[
+                                        { value: "", label: "不指定" },
                                         { value: "url", label: "URL" },
                                         { value: "b64_json", label: "Base64" },
                                     ]}
+                                    placeholder="不指定"
                                 />
                             </Form.Item>
                             <Form.Item name="referenceImageRequestFormat" label="参考图传参方式">

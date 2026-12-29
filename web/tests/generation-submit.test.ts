@@ -115,6 +115,78 @@ test("保存待提交快照期间停止：不触发 onPostStarted、不发出 PO
     }
 });
 
+test("onBeforePost 阶段钩子未完成前不发 POST；钩子内取消要清快照且不触发 onPostStarted", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    let postStarted = 0;
+    globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        throw new Error("阶段钩子未完成/取消后不应发出 POST");
+    }) as unknown as typeof fetch;
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const submitId = createSubmitId();
+    const removed: string[] = [];
+    try {
+        const pending = createGenerationJob(
+            { kind: "image", model: "m", url: "https://example.test", body: { prompt: "cat" }, submitId },
+            {
+                signal: controller.signal,
+                savePending: async () => undefined,
+                removePending: async (id) => { removed.push(id); },
+                onBeforePost: async () => {
+                    entered.resolve();
+                    await gate.promise;
+                },
+                onPostStarted: () => { postStarted += 1; },
+            },
+        );
+        await entered.promise;
+        expect(postStarted).toBe(0);
+        expect(fetchCalls).toBe(0);
+        controller.abort();
+        gate.resolve();
+        const error = await pending.catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toContain("生成已取消");
+        expect(postStarted).toBe(0);
+        expect(fetchCalls).toBe(0);
+        expect(removed).toEqual([submitId]);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test("onBeforePost 阶段保存失败：清掉已存快照、不发 POST", async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    let postStarted = 0;
+    globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        throw new Error("阶段保存失败后不应发出 POST");
+    }) as unknown as typeof fetch;
+    const submitId = createSubmitId();
+    const removed: string[] = [];
+    try {
+        const error = await createGenerationJob(
+            { kind: "image", model: "m", url: "https://example.test", body: { prompt: "cat" }, submitId },
+            {
+                savePending: async () => undefined,
+                removePending: async (id) => { removed.push(id); },
+                onBeforePost: async () => { throw new Error("生成记录保存失败：HTTP 503"); },
+                onPostStarted: () => { postStarted += 1; },
+            },
+        ).catch((caught: unknown) => caught);
+        expect((error as Error).message).toContain("生成记录保存失败");
+        expect(postStarted).toBe(0);
+        expect(fetchCalls).toBe(0);
+        expect(removed).toEqual([submitId]);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
 test("createGenerationJob 带 submitId 收到 2xx 但响应 JSON 损坏：按 uncertain 核对，不当成确定未创建", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => new Response("<html>truncated", { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch;
@@ -130,6 +202,33 @@ test("createGenerationJob 带 submitId 收到 2xx 但响应 JSON 损坏：按 un
         }
         expect(caught).toBeInstanceOf(GenerationSubmissionError);
         expect((caught as GenerationSubmissionError).kind).toBe("uncertain");
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test("2xx 任务缺少有效 ID：创建不确认、不清快照，按提交号核对直到有效任务返回", async () => {
+    const originalFetch = globalThis.fetch;
+    const input = { kind: "image" as const, model: "m", url: "https://example.test", body: {}, submitId: createSubmitId() };
+    const removed: string[] = [];
+    let submitted = false;
+    try {
+        for (const data of [{}, { id: "" }, { id: "  " }, { id: 123 }]) {
+            globalThis.fetch = (async () => Response.json({ code: 0, data })) as typeof fetch;
+            const controller = new AbortController();
+            const error = await runGenerationJob({
+                ...input, signal: controller.signal,
+                onSubmitted: () => { submitted = true; controller.abort(); },
+            }, { removePending: async (id) => { removed.push(id); } }).catch((err) => err);
+            expect(error).toMatchObject({ kind: "uncertain" });
+            expect(submitted).toBe(false);
+            expect(removed).toEqual([]);
+            expect(await getGenerationJobBySubmitId(input.submitId).catch((err) => err)).toMatchObject({ kind: "uncertain" });
+        }
+        let reads = 0;
+        globalThis.fetch = (async () => Response.json({ code: 0, data: ++reads === 1 ? {} : { id: "found" } })) as typeof fetch;
+        expect(await pollGenerationBySubmitId(input.submitId, { intervalMs: 1, timeoutMs: 500 })).toMatchObject({ status: "found", job: { id: "found" } });
+        expect(reads).toBe(2);
     } finally {
         globalThis.fetch = originalFetch;
     }
@@ -235,4 +334,40 @@ test("按 submitId 核对 helper：取消后不停止，继续查找到 jobId �
     } finally {
         globalThis.fetch = originalFetch;
     }
+});
+
+
+for (const label of ["测试模型", "模型🐟", "MJ"]) test(`88-P1-1 ${label}确认头白名单裁剪服务端额外展示字段`, async () => {
+    const base = globalThis.fetch; let started = 0, saved = 0;
+    globalThis.fetch = (async (url, options) => {
+        const request = new Request(new URL(String(url), "http://test"), options);
+        expect(JSON.parse(request.headers.get("X-Canvas-Billing-Confirmation")!)).toEqual({ byok: false, points: 5 });
+        return Response.json({ code: 0, data: { id: "job-chinese" } });
+    }) as typeof fetch;
+    try {
+        const job = await createGenerationJob({ kind: "image", model: "ascii-model", url: "https://example.test", submitId: "chinese", billingConfirmation: { byok: false, points: 5, model: label } as any }, { savePending: async () => { saved++; }, removePending: async () => {}, onPostStarted: () => { started++; } });
+        expect(job.id).toBe("job-chinese"); expect(saved).toBe(1); expect(started).toBe(1);
+    } finally { globalThis.fetch = base; }
+});
+
+test("88-P1-1 已知非法请求头在保存与已发标记前拒绝，不进入提交核对", async () => {
+    const base = globalThis.fetch; let saved = 0, started = 0, beforePost = 0, posts = 0;
+    globalThis.fetch = (async () => { posts++; throw new Error("must not fetch"); }) as typeof fetch;
+    try {
+        await expect(createGenerationJob({ kind: "image", model: "ascii", url: "https://test", submitId: "invalid-header", headers: { "X-Invalid": "中文" } }, {
+            savePending: async () => { saved++; }, onBeforePost: () => { beforePost++; }, onPostStarted: () => { started++; },
+        })).rejects.toMatchObject({ kind: "rejected", status: 400 });
+        expect([saved, beforePost, started, posts]).toEqual([0, 0, 0, 0]);
+    } finally { globalThis.fetch = base; }
+});
+
+test("88-P1-1 真正fetch断网仍保留原submitId为uncertain，不误判本地拒绝", async () => {
+    const base = globalThis.fetch; let saved = "", removed = 0, started = 0;
+    globalThis.fetch = (async (url, options) => { new Request(new URL(String(url), "http://test"), options); throw new TypeError("network lost after sending"); }) as typeof fetch;
+    try {
+        await expect(createGenerationJob({ kind: "image", model: "ascii", url: "https://test", submitId: "network-original", body: { prompt: "cat" } }, {
+            savePending: async (input) => { saved = input.submitId!; }, removePending: async () => { removed++; }, onPostStarted: () => { started++; },
+        })).rejects.toMatchObject({ kind: "uncertain" });
+        expect(saved).toBe("network-original"); expect(started).toBe(1); expect(removed).toBe(0);
+    } finally { globalThis.fetch = base; }
 });

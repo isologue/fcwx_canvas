@@ -180,7 +180,9 @@ func applyAuth(header http.Header, apiKey, apiFormat string) {
 }
 
 var blockedRequestHeaders = map[string]bool{
-	"accept-encoding": true, "connection": true, "content-length": true,
+	"x-canvas-pricing-version":      true,
+	"x-canvas-billing-confirmation": true,
+	"accept-encoding":               true, "connection": true, "content-length": true,
 	"cookie": true, "host": true, "origin": true, "priority": true,
 	"referer": true, "transfer-encoding": true,
 }

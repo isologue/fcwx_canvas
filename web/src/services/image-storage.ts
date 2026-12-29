@@ -109,13 +109,17 @@ export async function setImageBlob(storageKey: string, blob: Blob, options?: Res
     });
 }
 
-export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
-    const url = await resolveImageUrl(image.storageKey, image.dataUrl || image.url || "");
+export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string; dataUrlPrepared?: true }) {
+    // 已准备的本次输入优先复用，不能因 storageKey 再下载一遍产生不同内容。
+    if (image.dataUrlPrepared && image.dataUrl?.startsWith("data:")) return normalizeImageDataUrlMimeType(image.dataUrl);
+    const url = image.storageKey ? objectUrls.get(image.storageKey) || storageFileUrl(image.storageKey) : image.dataUrl || image.url || "";
     if (!url) return url;
     if (url.startsWith("data:")) return normalizeImageDataUrlMimeType(url);
     const response = await fetch(url);
     if (!response.ok) throw new Error(`读取参考图失败（HTTP ${response.status}）`);
-    return blobToDataUrl(await normalizeImageBlobMimeType(await response.blob()));
+    const blob = await response.blob();
+    if (!blob.size) throw new Error("参考图内容为空，请重新选择");
+    return blobToDataUrl(await normalizeImageBlobMimeType(blob));
 }
 
 export async function ensurePublicImageUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {

@@ -172,7 +172,7 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 			return
 		}
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
-			if authErr := h.authorizeGenerationWrite(session, credentialID, modelName, userModelID); authErr != nil {
+			if authErr := h.authorizeGenerationWrite(session, credentialID, modelName, userModelID, service.GenerationCapability(targetURL, imageEndpoint, rawBody)); authErr != nil {
 				if isUserModelAuthorizationError(authErr) {
 					response.Abort(c, 403, 403, authErr.Error())
 				} else {
@@ -224,9 +224,14 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		qualities = multipartQualities
 		imageContext = imageEndpoint
 	}
+	service.NormalizeMiniMaxVideoTiers(apiFormat, imageContext, qualities)
 	billableWrite := c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead
-	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, imageContext, qualities, billableWrite)
+	charge, err := h.chargeBeforeGenerate(session, credentialID, modelName, userModelID, seconds, imageContext, service.IsVideoGenerationURL(targetURL), qualities, billableWrite, c.GetHeader("X-Canvas-Pricing-Version"), service.GenerationCapability(targetURL, imageContext, rawBody))
 	if err != nil {
+		if errors.Is(err, service.ErrPricingChanged) {
+			response.Abort(c, 412, 412, err.Error())
+			return
+		}
 		if errors.Is(err, service.ErrInsufficientCredit) {
 			// 代理入口同样用真实 402，避免前端把"余额不足"当成普通失败重试。
 			response.Abort(c, 402, 402, err.Error())
@@ -285,6 +290,10 @@ func (h *ProxyHandler) Forward(c *gin.Context) {
 		}
 	}
 
+	c.Header("X-Canvas-Platform-Charged", "0")
+	if !charge.Skipped && charge.Cost > 0 && result.Status >= 200 && result.Status < 300 {
+		c.Header("X-Canvas-Platform-Charged", "1")
+	}
 	c.Status(result.Status)
 	// 用 io.Copy 逐块转发，流式响应不会被整体缓冲，文本模型的逐字输出可以正常呈现。
 	if _, err := io.Copy(c.Writer, result.Body); err != nil {
@@ -372,6 +381,7 @@ func (h *ProxyHandler) forwardBYOK(c *gin.Context, session *auth.Session, route 
 			}
 		}
 		c.Writer.Header().Set("X-Canvas-BYOK", "1")
+		c.Header("X-Canvas-Platform-Charged", "0")
 		c.Status(lastStatus)
 		_, _ = c.Writer.Write(lastBody)
 		return
@@ -394,6 +404,7 @@ func (h *ProxyHandler) writeBYOKResponse(c *gin.Context, status int, header http
 		}
 	}
 	c.Writer.Header().Set("X-Canvas-BYOK", "1")
+	c.Header("X-Canvas-Platform-Charged", "0")
 	if group != "" {
 		c.Writer.Header().Set("X-Canvas-Relay-Group", group)
 	}
@@ -467,8 +478,9 @@ func isUserModelAuthorizationError(err error) bool {
 
 // authorizeGenerationWrite 校验 BYOK 写请求的用户模型授权（不扣点）。
 // 与生成任务共用 CreditService.AuthorizeGenerationWrite，避免「BYOK 免扣点就跳过候选校验」。
-func (h *ProxyHandler) authorizeGenerationWrite(session *auth.Session, credentialID, modelName, userModelID string) error {
+func (h *ProxyHandler) authorizeGenerationWrite(session *auth.Session, credentialID, modelName, userModelID, capability string) error {
 	return h.credits.AuthorizeGenerationWrite(service.ChargeForGenerationInput{
+		Capability:    capability,
 		UserID:        session.ID,
 		Role:          session.Role,
 		CredentialID:  credentialID,
@@ -480,47 +492,12 @@ func (h *ProxyHandler) authorizeGenerationWrite(session *auth.Session, credentia
 }
 
 // chargeBeforeGenerate 按用户模型扣点。管理员切到渠道模型调试时允许免费，普通用户必须带有效 um。
-func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, imageContext bool, qualities []string, billableWrite bool) (service.ChargeResult, error) {
-	if !billableWrite {
-		return service.ChargeResult{Skipped: true}, nil
-	}
-	/*
-	 * 只有「创建生成任务」的请求才扣点：轮询任务状态（GET，无 body）也走这个代理，
-	 * 之前按 um 分支直接扣了，导致生成一张图会被扣两次。
-	 */
-	if modelName == "" && !billableWrite {
-		return service.ChargeResult{Skipped: true}, nil
-	}
-	// 没有托管密钥的请求不走平台计费，只可能是外部地址直连/调试。
-	if credentialID == "" {
-		return service.ChargeResult{Skipped: true}, nil
-	}
-	if userModelID == "" {
-		// 管理员切到「渠道」模式调试时不扣点；普通用户不允许绕过用户模型直接白嫖托管渠道。
-		if session.Role == "admin" {
-			return service.ChargeResult{Skipped: true}, nil
-		}
-		return service.ChargeResult{}, service.ErrUserModelRequired
-	}
-	cost, displayName, err := h.credits.UserModelCost(userModelID, seconds, imageContext, qualities...)
-	if err != nil {
-		return service.ChargeResult{}, service.ErrUserModelUnavailable
-	}
-	// 防止拿便宜的 um 搭配更贵的渠道模型：写请求必须能识别出模型，并校验「密钥 + 模型」候选。
-	if billableWrite {
-		if modelName == "" {
-			return service.ChargeResult{}, service.ErrModelUnidentifiable
-		}
-		if !h.credits.UserModelAllowsCandidate(userModelID, credentialID, modelName) {
-			return service.ChargeResult{}, service.ErrUserModelMismatch
-		}
-	}
-	if displayName != "" {
-		modelName = displayName
-	}
-	// 管理员同样按用户模型扣点，方便测试点数消耗与对账。
-	// 代理链路没有前端登记的 requestId，结算与退款按金额直接进行。
-	return h.credits.Charge(session.ID, credentialID, userModelID, cost, modelName, "")
+func (h *ProxyHandler) chargeBeforeGenerate(session *auth.Session, credentialID, modelName, userModelID string, seconds int64, imageContext, videoContext bool, qualities []string, billableWrite bool, pricingVersion, capability string) (service.ChargeResult, error) {
+	return h.credits.ChargeForGeneration(service.ChargeForGenerationInput{
+		UserID: session.ID, Role: session.Role, CredentialID: credentialID, ModelName: modelName,
+		UserModelID: userModelID, Seconds: seconds, ImageContext: imageContext, VideoContext: videoContext,
+		Qualities: qualities, BillableWrite: billableWrite, PricingVersion: pricingVersion, Capability: capability,
+	})
 }
 
 var errMultipartBodyTooLarge = errors.New("multipart body too large")

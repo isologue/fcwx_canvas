@@ -14,6 +14,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
+import { useCreditStore } from "@/stores/use-credit-store";
 
 type UserStatusActionsProps = {
       variant?: "default" | "canvas";
@@ -29,26 +30,24 @@ export function UserStatusActions({ variant = "default", onOpenShortcuts, onOpen
     const user = useUserStore((state) => state.user);
     const clearSession = useUserStore((state) => state.clearSession);
     const canvasTheme = canvasThemes[theme];
-    const [balance, setBalance] = useState<number | null>(null);
+    const balance = useCreditStore((state) => state.userId === user?.id ? state.balance : null);
     // 管理员也按模型扣点，余额对所有登录用户展示，点进去是钱包。
     const showBalance = Boolean(user);
 
     useEffect(() => {
-        if (!showBalance) {
-            setBalance(null);
-            return;
-        }
-        let cancelled = false;
-        void fetch("/go-api/credits/balance", { cache: "no-store" })
-            .then((res) => res.json() as Promise<{ code: number; data?: { balance?: number } }>)
-            .then((payload) => {
-                if (!cancelled && payload.code === 0) setBalance(payload.data?.balance ?? 0);
-            })
-            .catch(() => null);
+        if (!user?.id) return;
+        const refresh = () => { void useCreditStore.getState().refresh(user.id); };
+        const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+        refresh();
+        window.addEventListener("focus", refresh);
+        window.addEventListener("online", refresh);
+        document.addEventListener("visibilitychange", onVisible);
         return () => {
-            cancelled = true;
+            window.removeEventListener("focus", refresh);
+            window.removeEventListener("online", refresh);
+            document.removeEventListener("visibilitychange", onVisible);
         };
-    }, [showBalance, user?.id]);
+    }, [user?.id]);
     const naturalIconClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted transition hover:bg-surface-hover hover:text-fg [&_svg]:size-4";
     const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
 

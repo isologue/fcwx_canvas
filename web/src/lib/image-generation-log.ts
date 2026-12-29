@@ -6,10 +6,16 @@ import type { AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
 import type { GeneratedImage, GenerationLog, GenerationLogConfig, ImageGenerationLogItem, ItemRequestMeta } from "@/types/image-generation";
 
-// 仅压缩诊断字段，图片本身和恢复轮询所需的任务参数保持原样。
+/** 历史只保存恢复所需参数，不能携带运行配置中的凭据或其它草稿报价。 */
+export function imageLogConfig(config: GenerationLogConfig): GenerationLogConfig {
+    return { model: config.model, imageModel: config.imageModel, quality: config.quality, resolution: config.resolution, size: config.size, count: config.count };
+}
+
+// 压缩诊断字段并限制历史配置，图片本身和恢复轮询所需的任务参数保持原样。
 export function compactImageLogTraces(log: GenerationLog): GenerationLog {
     return {
         ...log,
+        config: imageLogConfig(log.config),
         items: (log.items || []).map((item) => {
             // base64 图片体积太大，不能落本地记录；转存成功后会用站内地址覆盖。
             const image = item.image && item.image.dataUrl.startsWith("data:") && !item.image.storageKey ? { ...item.image, dataUrl: "" } : item.image;
@@ -26,7 +32,7 @@ export function compactImageLogTraces(log: GenerationLog): GenerationLog {
 
 export const PAGE_SWITCH_PAUSE_NOTICE = "页面已切换，返回后自动继续";
 
-/** Midjourney II 一次提交固定 1 个任务（单次出图是一组候选图），隐藏的数量选择器不能再生效；其它协议按用户设置的数量。 */
+/** Midjourney II / 原生一次提交固定 1 个任务（单次出图是一组候选图）；其它协议（含 Grok）按用户设置的数量逐任务生成。 */
 export function effectiveImageCount(apiFormat: string | undefined, count: number) {
     return apiFormat === "midjourney_ii" || apiFormat === "midjourney_native" ? 1 : count;
 }
@@ -141,14 +147,7 @@ export function buildImageGenerationLog({
     items?: ImageGenerationLogItem[];
     agentTaskId?: string;
 }): GenerationLog {
-    const logConfig: GenerationLogConfig = {
-        model: config.model,
-        imageModel: config.imageModel,
-        quality: config.quality,
-        resolution: config.resolution,
-        size: config.size,
-        count: config.count,
-    };
+    const logConfig = imageLogConfig(config);
     return {
         id: nanoid(),
         createdAt: Date.now(),

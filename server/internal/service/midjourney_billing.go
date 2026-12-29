@@ -237,6 +237,10 @@ func validateGenerationProtocolTarget(apiFormat, targetURL string) error {
 		return fmt.Errorf("%w: 渠道协议 %s 与目标接口不匹配", ErrJobInvalid, format)
 	}
 	switch format {
+	case GrokAPIFormat:
+		if !IsGrokImageGenerationURL(targetURL) && !IsGrokImageEditURL(targetURL) {
+			return mismatch()
+		}
 	case MidjourneyNativeAPIFormat:
 		if !mjNative || !(IsMidjourneyNativeImagineURL(targetURL) || isMidjourneyNativeActionURL(targetURL)) {
 			return mismatch()

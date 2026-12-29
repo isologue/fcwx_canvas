@@ -1,17 +1,24 @@
 import { assertModelAvailable } from "@/stores/use-config-store";
-import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
+import { readModelProtocol, resolvePricedGenerationModels } from "@/hooks/use-model-protocol";
+import { assertMidjourneyPricing } from "@/services/api/midjourney-estimate";
+import { isUserModelValue, resolveUserModelCandidates, userModelIdOf } from "@/stores/use-user-model-store";
+import { inferMediaScale } from "@/lib/media-size";
+import { useUserStore } from "@/stores/use-user-store";
+import { useCreditStore } from "@/stores/use-credit-store";
+import { parseImageDimensions, parseImageRatio, parseRatioValue, resolveRequestSize } from "@/lib/image-request-size";
 import axios from "axios";
 
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
+import { GROK_DEFAULT_EDIT_PROMPT, GROK_MAX_REFERENCE_IMAGES, resolveGrokRequestParams } from "@/lib/grok-image";
 import { dataUrlToFile, normalizeImageSource } from "@/lib/image-utils";
 import { createPublicImageUrlResolver, imageToDataUrl } from "@/services/image-storage";
 import { buildAiErrorResponseResult, buildReferenceAssetLogParams, generationDurationSeconds, prepareAiLogValue, reportAiCall, type AiCallLogKind } from "@/services/ai-call-log";
 import { formDataToCurl } from "@/lib/formdata-curl";
 import { withSystemPrompt as withPromptSystem } from "@/lib/generation-prompt";
 import type { ReferenceImage } from "@/types/image";
-import { GenerationSubmissionError, runGenerationJob, jobAuthHeaders, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
+import { GenerationJobTerminalError, GenerationSubmissionError, runGenerationJob, jobAuthHeaders, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
 
 /** 后端任务返回的产物与任务信息。 */
 export type GenerationJobOutcome = { job: GenerationJobView; items: GenerationJobItem[] };
@@ -103,16 +110,10 @@ type GeminiPayload = {
     promptFeedback?: { blockReason?: string };
 };
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
-type RequestOptions = { signal?: AbortSignal; deferChargeSettlement?: boolean };
+type RequestOptions = { signal?: AbortSignal; deferChargeSettlement?: boolean; onBeforePost?: () => void; onPostStarted?: () => void; onBilling?: (platformCharged: boolean) => void };
 type OpenAiImagePollPath = "/images/edits" | "/images/generations";
 
 const IMAGE_QUALITY_VALUES = ["low", "medium", "high", "xhigh", "max", "standard", "hd"];
-const DEFAULT_IMAGE_SHORT_SIDE = 1024;
-const IMAGE_SIZE_STEP = 16;
-const IMAGE_MIN_PIXELS = 655360;
-const IMAGE_MAX_PIXELS = 8294400;
-const IMAGE_MAX_EDGE = 3840;
-const IMAGE_MAX_RATIO = 3;
 const IMAGE_OUTPUT_FORMAT = "png";
 const IMAGE_REQUEST_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_TASK_POLL_INTERVAL_MS = 2500;
@@ -134,66 +135,8 @@ function normalizeBackground(background: string | undefined) {
 }
 
 function normalizeImageResponseFormat(value: AiConfig["imageResponseFormat"]) {
-    return value === "b64_json" ? "b64_json" : "url";
-}
-
-/** Resolution and aspect ratio determine dimensions independently of quality. */
-function resolveSize(resolution: string | undefined, ratio: string): string {
-    const parsedRatio = parseImageRatio(ratio);
-    const preset = imageSizePresets[resolution?.toLowerCase() || ""]?.[ratio];
-    if (preset) return preset;
-    const isLandscape = parsedRatio.width >= parsedRatio.height;
-    const longRatio = isLandscape ? parsedRatio.width / parsedRatio.height : parsedRatio.height / parsedRatio.width;
-    const shortSide = DEFAULT_IMAGE_SHORT_SIDE;
-    const longSide = Math.round((shortSide * longRatio) / IMAGE_SIZE_STEP) * IMAGE_SIZE_STEP;
-
-    const width = isLandscape ? longSide : shortSide;
-    const height = isLandscape ? shortSide : longSide;
-    validateImageSize(width, height);
-    return `${width}x${height}`;
-}
-
-function parseRatioValue(value: string) {
-    const parts = value.split(":");
-    if (parts.length !== 2) throw new Error("图像尺寸格式不支持，请使用 auto、9:16 或 1024x1024");
-    const w = Number(parts[0]);
-    const h = Number(parts[1]);
-    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) throw new Error("图像比例必须是正数，例如 9:16");
-    return { width: w, height: h };
-}
-
-function parseImageRatio(value: string) {
-    const ratio = parseRatioValue(value);
-    if (Math.max(ratio.width, ratio.height) / Math.min(ratio.width, ratio.height) > IMAGE_MAX_RATIO) throw new Error("图像宽高比不能超过 3:1，请调整尺寸");
-    return ratio;
-}
-
-function parseImageDimensions(value: string) {
-    const match = value.match(/^(\d+)x(\d+)$/i);
-    if (!match) return null;
-    return { width: Number(match[1]), height: Number(match[2]) };
-}
-
-function validateImageSize(width: number, height: number) {
-    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error("图像尺寸必须是正整数，例如 1024x1024");
-    if (width % IMAGE_SIZE_STEP !== 0 || height % IMAGE_SIZE_STEP !== 0) throw new Error("图像尺寸的宽高必须是 16 的倍数，请调整尺寸");
-    if (Math.max(width, height) > IMAGE_MAX_EDGE) throw new Error("图像尺寸最长边不能超过 3840px，请调整尺寸");
-    if (Math.max(width, height) / Math.min(width, height) > IMAGE_MAX_RATIO) throw new Error("图像宽高比不能超过 3:1，请调整尺寸");
-    const pixels = width * height;
-    if (pixels < IMAGE_MIN_PIXELS || pixels > IMAGE_MAX_PIXELS) throw new Error("图像总像素需在 655360 到 8294400 之间，请调整尺寸");
-}
-
-function resolveRequestSize(size: string, resolution?: string) {
-    const value = size.trim();
-    const scale = resolution?.toLowerCase();
-    if (!value || value.toLowerCase() === "auto") return scale && scale !== "auto" ? resolveSize(scale, "1:1") : undefined;
-    const dimensions = parseImageDimensions(value);
-    if (dimensions) {
-        validateImageSize(dimensions.width, dimensions.height);
-        return `${dimensions.width}x${dimensions.height}`;
-    }
-    if (value.includes(":")) return resolveSize(scale, value);
-    throw new Error("图像尺寸格式不支持，请使用 auto、9:16 或 1024x1024");
+    // 不指定（空串/旧配置缺失）时不传 response_format；仅显式选择 URL/Base64 才带该参数。
+    return value === "b64_json" || value === "url" ? value : undefined;
 }
 
 function resolveGeminiImageConfig(config: AiConfig) {
@@ -253,8 +196,8 @@ function readAxiosError(error: unknown, fallback: string) {
 }
 
 function requestError(error: unknown, fallback: string) {
-  // 提交阶段的错误分类必须原样透传：5xx/断网是否「可能已建任务」决定了要不要核对而不是重发。
-  if (error instanceof GenerationSubmissionError) return error;
+  // 提交分类与任务终态原样透传，不能包装后丢失核对/取消依据。
+  if (error instanceof GenerationSubmissionError || error instanceof GenerationJobTerminalError) return error;
   return new Error(readAxiosError(error, fallback), { cause: error });
 }
 
@@ -281,6 +224,7 @@ function aiApiUrl(config: AiConfig, path: string) {
 // 文本流式生成（/responses SSE）仍走这条链路，需要给上游带上渠道密钥头。
 function aiHeaders(config: AiConfig, contentType?: string): Record<string, string> {
     return {
+        ...(config.pricingVersion ? { "X-Canvas-Pricing-Version": config.pricingVersion } : {}),
         Authorization: `Bearer ${config.apiKey}`,
         ...(contentType ? { "Content-Type": contentType } : {}),
     };
@@ -353,14 +297,15 @@ function geminiModelName(model: string) {
     return model.trim().replace(/^models\//, "");
 }
 
-function geminiApiUrl(config: Pick<AiConfig, "baseUrl" | "model" | "managedKey" | "channelId">, action?: "generateContent" | "streamGenerateContent", search = "") {
+function geminiApiUrl(config: Pick<AiConfig, "baseUrl" | "model" | "managedKey" | "channelId" | "userModelId">, action?: "generateContent" | "streamGenerateContent", search = "") {
     const baseUrl = geminiBaseUrl(config);
     const targetUrl = action ? `${baseUrl}/models/${encodeURIComponent(geminiModelName(config.model))}:${action}${search}` : `${baseUrl}/models${search}`;
-    return buildAiProxyUrl(targetUrl, proxyChannelId(config));
+    return buildAiProxyUrl(targetUrl, proxyChannelId(config), proxyUserModelId(config));
 }
 
-function geminiHeaders(config: Pick<AiConfig, "apiKey">) {
+function geminiHeaders(config: Pick<AiConfig, "apiKey" | "pricingVersion">) {
     return {
+        ...(config.pricingVersion ? { "X-Canvas-Pricing-Version": config.pricingVersion } : {}),
         Authorization: `Bearer ${config.apiKey}`,
         "x-goog-api-key": config.apiKey,
         "Content-Type": "application/json",
@@ -483,34 +428,44 @@ function consumeResponseStreamText(state: ResponseStreamState, text: string, onD
 }
 
 async function requestStreamingResponse(config: AiConfig, body: Record<string, unknown>, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
-    const response = await fetch(aiApiUrl(config, "/responses"), {
-        method: "POST",
-        headers: { ...aiHeaders(config, "application/json"), Accept: "text/event-stream" },
-        body: JSON.stringify({ ...body, stream: true }),
-        signal: options?.signal,
-    });
-    if (!response.ok) throw new Error(await readFetchError(response, "Request failed"));
-    if (!response.body) {
-        const payload = (await response.json()) as ResponseApiPayload;
-        validateResponsePayload(payload);
-        return parseToolResponse(payload);
-    }
+    options?.onBeforePost?.();
+    options?.signal?.throwIfAborted();
+    options?.onPostStarted?.();
+    const ownerUserId = useUserStore.getState().user?.id;
+    try {
+        const response = await fetch(aiApiUrl(config, "/responses"), {
+            method: "POST",
+            headers: { ...aiHeaders(config, "application/json"), Accept: "text/event-stream" },
+            body: JSON.stringify({ ...body, stream: true }),
+            signal: options?.signal,
+        });
+        if (!response.ok) throw new Error(await readFetchError(response, "Request failed"));
+        options?.onBilling?.(response.headers.get("x-canvas-platform-charged") === "1");
+        if (ownerUserId) void useCreditStore.getState().refresh(ownerUserId);
+        if (!response.body) {
+            const payload = (await response.json()) as ResponseApiPayload;
+            validateResponsePayload(payload);
+            return parseToolResponse(payload);
+        }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const state: ResponseStreamState = { buffer: "", text: "" };
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        consumeResponseStreamText(state, decoder.decode(value, { stream: true }), onDelta);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const state: ResponseStreamState = { buffer: "", text: "" };
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            consumeResponseStreamText(state, decoder.decode(value, { stream: true }), onDelta);
+            if (state.error) throw new Error(state.error);
+        }
+        consumeResponseStreamText(state, decoder.decode(), onDelta, true);
         if (state.error) throw new Error(state.error);
+        if (!state.payload) return { content: state.text, toolCalls: [] };
+        validateResponsePayload(state.payload);
+        const result = parseToolResponse(state.payload);
+        return { ...result, content: state.text || result.content };
+    } finally {
+        if (ownerUserId) void useCreditStore.getState().refresh(ownerUserId);
     }
-    consumeResponseStreamText(state, decoder.decode(), onDelta, true);
-    if (state.error) throw new Error(state.error);
-    if (!state.payload) return { content: state.text, toolCalls: [] };
-    validateResponsePayload(state.payload);
-    const result = parseToolResponse(state.payload);
-    return { ...result, content: state.text || result.content };
 }
 
 function toGeminiBody(config: AiConfig, messages: ResponseInputMessage[], extra?: Record<string, unknown>) {
@@ -573,30 +528,40 @@ function jsonValue(value: string): unknown {
 }
 
 async function requestGeminiStreamingResponse(config: AiConfig, body: Record<string, unknown>, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
-    const response = await fetch(geminiApiUrl(config, "streamGenerateContent", "?alt=sse"), {
-        method: "POST",
-        headers: geminiHeaders(config),
-        body: JSON.stringify(body),
-        signal: options?.signal,
-    });
-    if (!response.ok) throw new Error(await readFetchError(response, "Request failed"));
-    if (!response.body) {
-        const payload = (await response.json()) as GeminiPayload;
-        return parseGeminiToolResponse(payload);
-    }
+    options?.onBeforePost?.();
+    options?.signal?.throwIfAborted();
+    options?.onPostStarted?.();
+    const ownerUserId = useUserStore.getState().user?.id;
+    try {
+        const response = await fetch(geminiApiUrl(config, "streamGenerateContent", "?alt=sse"), {
+            method: "POST",
+            headers: geminiHeaders(config),
+            body: JSON.stringify(body),
+            signal: options?.signal,
+        });
+        if (!response.ok) throw new Error(await readFetchError(response, "Request failed"));
+        options?.onBilling?.(response.headers.get("x-canvas-platform-charged") === "1");
+        if (ownerUserId) void useCreditStore.getState().refresh(ownerUserId);
+        if (!response.body) {
+            const payload = (await response.json()) as GeminiPayload;
+            return parseGeminiToolResponse(payload);
+        }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const state: GeminiStreamState = { buffer: "", text: "", toolCalls: [] };
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        consumeGeminiStreamText(state, decoder.decode(value, { stream: true }), onDelta);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        const state: GeminiStreamState = { buffer: "", text: "", toolCalls: [] };
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            consumeGeminiStreamText(state, decoder.decode(value, { stream: true }), onDelta);
+            if (state.error) throw new Error(state.error);
+        }
+        consumeGeminiStreamText(state, decoder.decode(), onDelta, true);
         if (state.error) throw new Error(state.error);
+        return { content: state.text, toolCalls: state.toolCalls };
+    } finally {
+        if (ownerUserId) void useCreditStore.getState().refresh(ownerUserId);
     }
-    consumeGeminiStreamText(state, decoder.decode(), onDelta, true);
-    if (state.error) throw new Error(state.error);
-    return { content: state.text, toolCalls: state.toolCalls };
 }
 
 function consumeGeminiStreamText(state: GeminiStreamState, text: string, onDelta?: (text: string) => void, flush = false) {
@@ -660,12 +625,14 @@ export async function requestImageJob(
     prompt: string,
     references: ReferenceImage[] = [],
     mask?: ReferenceImage,
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; onBeforePost?: () => void | Promise<void>; submitId?: string; logId?: string; itemId?: string; taskCreatedAt?: number },
 ): Promise<GenerationJobOutcome> {
     const model = config.model || config.imageModel;
     assertModelAvailable(config, model);
     const requestConfig = { ...resolveModelRequestConfig(config, model), count: "1" };
     try {
+        const billingConfirmation = await assertMidjourneyPricing(config, prompt, model, options?.signal);
+        options?.signal?.throwIfAborted();
         const request = await buildImageJobRequest(requestConfig, prompt, references, mask);
         const speed = midjourneyRequestSpeed(requestConfig);
         const outcome = await runGenerationJob({
@@ -677,13 +644,19 @@ export async function requestImageJob(
             headers: jobAuthHeaders(requestConfig),
             credentialId: proxyChannelId(requestConfig),
             userModelId: proxyUserModelId(requestConfig),
+            pricingVersion: requestConfig.pricingVersion,
+            billingConfirmation,
             requestParams: request.requestParams,
-                speed,
-                submitId: options?.submitId,
-                signal: options?.signal,
+              speed,
+              submitId: options?.submitId,
+              logId: options?.logId,
+              itemId: options?.itemId,
+              taskCreatedAt: options?.taskCreatedAt,
+              signal: options?.signal,
                 onProgress: options?.onProgress,
                 onSubmitted: options?.onSubmitted,
                 onPostStarted: options?.onPostStarted,
+                onBeforePost: options?.onBeforePost,
         });
         return outcome;
     } catch (error) {
@@ -707,7 +680,7 @@ export async function requestMidjourneyActionJob(
     config: AiConfig,
     taskId: string,
     customId: string,
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
+    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; onBeforePost?: () => void | Promise<void>; submitId?: string; logId?: string; itemId?: string; taskCreatedAt?: number },
 ): Promise<GenerationJobOutcome> {
     const model = config.model || config.imageModel;
     assertModelAvailable(config, model);
@@ -728,10 +701,14 @@ export async function requestMidjourneyActionJob(
             userModelId: proxyUserModelId(requestConfig),
             requestParams: body,
             submitId: options?.submitId,
+              logId: options?.logId,
+              itemId: options?.itemId,
+              taskCreatedAt: options?.taskCreatedAt,
               signal: options?.signal,
               onProgress: options?.onProgress,
               onSubmitted: options?.onSubmitted,
               onPostStarted: options?.onPostStarted,
+              onBeforePost: options?.onBeforePost,
         });
         return outcome;
     } catch (error) {
@@ -785,8 +762,65 @@ export async function buildMidjourneyNativeRequest(
     return { url: buildApiUrl(config.baseUrl, "/midjourney/tasks"), body, requestParams };
 }
 
+/**
+ * Grok 图像协议（xAI 文档）：
+ * - 文生图 POST {base}/v1/images/generations：aspect_ratio + resolution + quality + n=1 + response_format=url；
+ * - 图生图 POST {base}/v1/images/edits（JSON，不是 multipart）：1 张用 image:{url}，2~5 张用 images:[{url}]，
+ *   参考图以 data URI 发送；日志参数用占位符避免写入大段 base64。
+ * 蒙版未在 xAI 图像接口中提供，直接拒绝；n 固定 1，response_format 固定 url。
+ */
+export async function buildGrokImageRequest(
+    config: AiConfig,
+    prompt: string,
+    references: ReferenceImage[],
+    mask?: ReferenceImage,
+): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+    if (mask) throw new Error("Grok 协议暂不支持蒙版局部重绘");
+    const forEdit = references.length > 0;
+    validateImageJobConfig(config, forEdit, references.length);
+    const { aspectRatio, resolution, quality } = resolveGrokRequestParams(config, forEdit);
+    // 画布/快速创作有参考图即可生成，不强制填写提示词；空提示词沿用统一补充文案。
+    const text = withSystemPrompt(config, prompt.trim() ? prompt : forEdit ? GROK_DEFAULT_EDIT_PROMPT : prompt);
+    const common = {
+        model: config.model,
+        prompt: text,
+        ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+        resolution,
+        quality,
+        response_format: "url",
+    };
+    if (!forEdit) {
+        const body = { ...common, n: 1 };
+        return { url: buildApiUrl(config.baseUrl, "/images/generations"), body, requestParams: body };
+    }
+    const images = await Promise.all(references.map((image) => imageToDataUrl(image)));
+    const body = {
+        ...common,
+        ...(images.length === 1 ? { image: { url: images[0] } } : { images: images.map((url) => ({ url })) }),
+    };
+    const requestParams = {
+        ...common,
+        ...(images.length === 1
+            ? { image: { url: "[参考图 1]" } }
+            : { images: images.map((_, index) => ({ url: `[参考图 ${index + 1}]` })) }),
+    };
+    return { url: buildApiUrl(config.baseUrl, "/images/edits"), body, requestParams };
+}
+
 /** 按渠道协议拼出「本来要发给上游」的图片请求体。 */
+export function validateImageJobConfig(config: AiConfig, forEdit: boolean, referenceCount = forEdit ? 1 : 0) {
+    if (config.apiFormat === "grok") {
+        if (referenceCount > GROK_MAX_REFERENCE_IMAGES) throw new Error(`Grok 协议最多支持 ${GROK_MAX_REFERENCE_IMAGES} 张参考图`);
+        resolveGrokRequestParams(config, forEdit);
+    }
+    else if (!["gemini", "midjourney", "midjourney_ii", "midjourney_native"].includes(config.apiFormat)) resolveRequestSize(config.size, config.resolution);
+}
+
 async function buildImageJobRequest(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+    validateImageJobConfig(config, references.length > 0, references.length);
+    if (config.apiFormat === "grok") {
+        return buildGrokImageRequest(config, prompt, references, mask);
+    }
     if (config.apiFormat === "midjourney_native") {
         return buildMidjourneyNativeRequest(config, prompt, references, mask);
     }
@@ -883,8 +917,16 @@ function countMessageReferenceImages(messages: ResponseInputMessage[]) {
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: RequestOptions) {
-    const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
-    return withGenerationLog({ ...config, model: config.model || config.textModel, count: "1" }, "text generation", async () => {
+    const selected = config.model || config.textModel;
+    config = { ...config };
+    // 文本同样先把用户模型展开为真实候选；只提交一次，流开始后绝不换渠道重发。
+    const model = isUserModelValue(selected) ? (await resolvePricedGenerationModels(config, "text", readModelProtocol(selected, config.channels, "text"), options?.signal))[0] : selected;
+    if (!model) throw new Error("这个模型暂时没有可用渠道，请联系管理员");
+    assertModelAvailable(config, model);
+    if (options?.signal?.aborted) throw new DOMException("生成已取消", "AbortError");
+    const concreteConfig = { ...config, model, userModelId: isUserModelValue(selected) ? userModelIdOf(selected) : config.userModelId ?? "" };
+    const requestConfig = resolveModelRequestConfig(concreteConfig, model);
+    return withGenerationLog({ ...concreteConfig, count: "1" }, "text generation", async () => {
         try {
             if (requestConfig.apiFormat === "gemini") {
                 const answer = (await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages), onDelta, options)).content || "没有返回内容";

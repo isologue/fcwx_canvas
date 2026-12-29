@@ -30,6 +30,7 @@ function runEstimateHook(input: { enabled: boolean; model: string; prompt: strin
     let fetchCalls = 0;
     const env = {
         console,
+        AbortController,
         Promise,
         JSON,
         Error,
@@ -40,6 +41,11 @@ function runEstimateHook(input: { enabled: boolean; model: string; prompt: strin
             effect();
         },
         useEffectiveConfig: () => ({ systemPrompt: "--hd" }),
+        useUserModelStore: () => undefined,
+        useUserStore: () => undefined,
+        useMidjourneyQuoteRevision: (select: Function) => select({ revision: 0 }),
+        readMidjourneyQuoteOffer: () => undefined, showMidjourneyQuote: () => undefined, invalidateMidjourneyQuotes: () => undefined,
+        loadMidjourneyQuote: async (input: unknown) => (await (await env.fetch("/go-api/generation/estimate", { body: JSON.stringify(input) })).json()).data,
         isUserModelValue: (value: string) => value.startsWith("um:"),
         userModelIdOf: (value: string) => value.replace(/^um:/, ""),
         resolveUserModelCandidates: async () => [{ channelId: "cred", modelName: "mj_imagine", modelId: "one::mj", apiFormat: "midjourney_ii" }],

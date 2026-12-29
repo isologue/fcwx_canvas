@@ -10,9 +10,12 @@ import { Repeat2 } from "lucide-react";
 import { ModelPicker } from "@/components/model-picker";
 import { MidjourneyParamsButton } from "@/components/midjourney-params";
 import { useMidjourneyEstimate } from "@/hooks/use-midjourney-estimate";
-import { useModelProtocol } from "@/hooks/use-model-protocol";
+import { loadUserModelProtocol, modelProtocolPendingText, useModelProtocol } from "@/hooks/use-model-protocol";
+import { clampVideoSeconds, videoTier } from "@/lib/media-size";
 import { useUserModelPicker } from "@/hooks/use-user-model-picker";
-import { isUserModelValue, userModelMjFastMultiplier } from "@/stores/use-user-model-store";
+import { effectiveImageCount } from "@/lib/image-generation-log";
+import { getTextGenerationCount } from "@/lib/canvas/canvas-generation-helpers";
+import { estimateUserModelCost, isUserModelValue, userModelIdOf, userModelMjFastMultiplier } from "@/stores/use-user-model-store";
 import { selectableModelsByCapability } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -23,7 +26,7 @@ import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
-import { buildNodeGenerationContext } from "./canvas-node-generation";
+import { buildNodeGenerationContext, resolveCanvasImageReferences } from "./canvas-node-generation";
 import type { CanvasConnection, CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 type CanvasConfigNodePanelProps = {
@@ -63,14 +66,14 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
     };
     const config = buildNodeConfig(globalConfig, node, mode);
     const channelModels = useMemo(() => selectableModelsByCapability(config, mode), [config, mode]);
-    // 预估本次生成点数：按次看数量、按秒看时长。
+    // 当前模式选中的用户模型；图片预估按实际协议、有效数量与档位单价计算。
     const activeUserModel = activePicker.items.find((item) => `um:${item.id}` === config.model);
-    const estimateUnits = mode === "video" ? Math.max(1, Math.round(Number(config.videoSeconds) || 1)) : Math.max(1, Math.round(Number(config.count) || 1));
-    const estimatedCost =
-        !activeUserModel || activeUserModel.creditCost <= 0
-            ? 0
-            : activeUserModel.creditCost * (activeUserModel.billingMode === "per_second" ? estimateUnits : Math.max(1, mode === "image" ? estimateUnits : 1));
-    const imageProtocol = useModelProtocol(mode === "image" ? config.model : undefined);
+    const imageProtocol = useModelProtocol(mode === "image" ? config.model : undefined, "image");
+    const videoProtocol = useModelProtocol(mode === "video" ? config.model : undefined, "video");
+    const videoPricingPending = mode === "video" && (!videoProtocol.apiFormat || videoProtocol.mixed);
+    const imagePricingPending = mode === "image" && isUserModelValue(config.model) && (!imageProtocol.apiFormat || imageProtocol.mixed);
+    const pricingPending = imagePricingPending || videoPricingPending;
+    const pendingProtocol = mode === "image" ? imageProtocol : videoProtocol;
     const isMidjourneyIIImage = mode === "image" && (imageProtocol.apiFormat === "midjourney_ii" || imageProtocol.apiFormat === "midjourney_native");
     const isNativeMidjourneyImage = mode === "image" && imageProtocol.apiFormat === "midjourney_native";
     const mjSpeed: "relax" | "fast" = isNativeMidjourneyImage && config.mjSpeed === "fast" ? "fast" : "relax";
@@ -81,9 +84,32 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
         [isMidjourneyIIImage, node.id, node.metadata?.composerContent, node.metadata?.prompt, nodes, connections],
     );
     const mjEstimate = useMidjourneyEstimate({ enabled: isMidjourneyIIImage && Boolean(activeUserModel), model: config.model, prompt: estimatePrompt, speed: isNativeMidjourneyImage ? mjSpeed : undefined });
+    const isGeminiImage = imageProtocol.apiFormat === "gemini";
+    const isGrokImage = imageProtocol.apiFormat === "grok";
+    // 与实际生成（配置节点 composer/prompt 经 buildNodeGenerationContext + resolveCanvasImageReferences）共用参考图选择：
+    // 只有 @ 引用文字节点时不算图生图；即使连了图片节点但没被引用，也与真实请求一致按文生图估价。
+    const grokEstimateForEdit = useMemo(() => {
+        if (!isGrokImage || mode !== "image") return false;
+        const estimateText = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
+        const connectedReferenceImages = buildNodeGenerationContext(node.id, nodes, connections, estimateText).referenceImages;
+        return resolveCanvasImageReferences({ sourceNode: node, connectedReferenceImages, nodeRegenerateBehavior: config.nodeRegenerateBehavior }).referenceImages.length > 0;
+    }, [isGrokImage, mode, node, nodes, connections, config.nodeRegenerateBehavior]);
+    const requestedImageCount = Math.max(1, Math.round(Number(config.count) || 1));
+    const effectiveImageCountValue = effectiveImageCount(imageProtocol.apiFormat, requestedImageCount);
+    const estimatedCost = useMemo(() => {
+        if (!activeUserModel) return 0;
+        if (mode === "image") return estimateUserModelCost(activeUserModel, { capability: "image", count: effectiveImageCountValue, resolution: config.resolution, size: config.size, quality: isGeminiImage ? undefined : config.quality, apiFormat: imageProtocol.apiFormat, forEdit: grokEstimateForEdit });
+        if (mode === "video") return estimateUserModelCost(activeUserModel, {
+            capability: "video",
+            seconds: Number(clampVideoSeconds(config.videoSeconds)),
+            quality: videoTier(videoProtocol.apiFormat, config.size, config.vquality, videoProtocol.modelName),
+        });
+        if (mode === "text") return Math.round(estimateUserModelCost(activeUserModel) * Number(config.count) * 100) / 100;
+        return estimateUserModelCost(activeUserModel, { capability: mode });
+    }, [activeUserModel, mode, effectiveImageCountValue, isGeminiImage, grokEstimateForEdit, imageProtocol.apiFormat, config.resolution, config.quality, videoProtocol, config.size, config.vquality, config.videoSeconds, config.count]);
     const fastSuffix = isNativeMidjourneyImage && mjSpeed === "fast" ? `（Fast ×${Number.isInteger(mjFastMultiplier) ? mjFastMultiplier : mjFastMultiplier.toFixed(2)}）` : "";
     const estimateLabel =
-        isMidjourneyIIImage && activeUserModel
+        pricingPending ? modelProtocolPendingText(pendingProtocol) : isMidjourneyIIImage && activeUserModel
             ? mjEstimate.estimate
                 ? mjEstimate.estimate.byok
                     ? "使用 MOAI 余额"
@@ -96,16 +122,20 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
               : "";
     // 普通用户拿着渠道模型（或没选模型）时，自动切到第一个用户模型。
     useEffect(() => {
-        if (channelModelMode || !activePicker.groups[0]) return;
+        if (!activePicker.loaded || channelModelMode || !activePicker.groups[0]) return;
+        const resolved = activePicker.items.some((item) => `um:${item.id}` === config.model);
         const needsUserModel = !config.model || (!isAdmin && !isUserModelValue(config.model));
-        if (!needsUserModel) return;
-        onConfigChange(node.id, { model: activePicker.groups[0].options[0].value });
+        if (resolved && node.metadata?.model !== config.model) {
+            onConfigChange(node.id, { model: config.model });
+        } else if (needsUserModel) {
+            const preferred = globalConfig[`${mode}Model`];
+            onConfigChange(node.id, { model: activePicker.items.some((item) => `um:${item.id}` === preferred) ? preferred : activePicker.groups[0].options[0].value });
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [channelModelMode, config.model, node.id, activePicker.groups, isAdmin]);
+    }, [channelModelMode, config.model, node.id, node.metadata?.model, activePicker.groups, activePicker.items, activePicker.loaded, globalConfig, mode, isAdmin]);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
-    const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean(node.metadata?.composerContent?.trim());
-    const canGenerate = hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
+    const canGenerate = hasComposerContent || inputSummary.textCount > 0 || (mode === "image" ? inputSummary.imageCount > 0 : mode === "video" ? Boolean(inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount) : false);
 
     return (
         <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-7 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
@@ -203,7 +233,7 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
                 ) : mode === "audio" ? (
                     <CanvasAudioSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                 ) : (
-                    <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
+                    <CanvasTextSettingsPopover config={config} count={getTextGenerationCount(node.metadata?.textCount)} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} />
                 )}
             </div>
 
@@ -211,9 +241,9 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
                 type="primary"
                 className="mt-auto !h-9 !w-full !cursor-pointer !rounded-lg"
                 danger={isRunning}
-                disabled={!isRunning && !canGenerate}
+                disabled={!isRunning && (!canGenerate || pricingPending || (isMidjourneyIIImage && Boolean(activeUserModel) && mjEstimate.loading) || (!activePicker.loaded && isUserModelValue(config.model)))}
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => (isRunning ? onStop(node.id) : onGenerate(node.id))}
+                onClick={() => (isRunning ? onStop(node.id) : isMidjourneyIIImage && activeUserModel && !mjEstimate.estimate ? mjEstimate.retry() : onGenerate(node.id))}
                 aria-busy={isRunning}
             >
                 <span className="inline-flex items-center gap-1.5">
@@ -234,6 +264,11 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
                     )}
                 </span>
             </Button>
+            {pricingPending && (pendingProtocol.status === "error" || pendingProtocol.status === "empty") ? (
+                <button type="button" onClick={() => void loadUserModelProtocol(userModelIdOf(config.model), mode)}>
+                    <span className="text-xs text-fg-muted">重试加载协议</span>
+                </button>
+            ) : null}
         </div>
     );
 }
@@ -267,7 +302,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node.metadata?.audioInstructions || globalConfig.audioInstructions || defaultConfig.audioInstructions,
-        count: String(node.metadata?.count || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
+        count: mode === "text" ? String(getTextGenerationCount(node.metadata?.textCount)) : String(node.metadata?.count || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
     };
 }
 

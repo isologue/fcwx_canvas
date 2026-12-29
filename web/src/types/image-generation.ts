@@ -1,7 +1,10 @@
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ImageGenerationTask } from "@/services/api/image";
 import type { GenerationJobMidjourneyActions } from "@/services/api/generation-jobs";
+import type { MidjourneyQuoteConfirmation } from "@/services/api/midjourney-estimate";
 import type { ReferenceImage } from "@/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
+import type { EditableFileKind } from "@/types/file-generation";
 
 export type GeneratedImage = {
     id: string;
@@ -42,6 +45,7 @@ export type ItemRequestMeta = {
     kind?: string;
     /** 这次生成是否走了用户自己的 MOAI 余额（BYOK）。 */
     byok?: boolean;
+    platformCharged?: boolean;
     /** Midjourney 结果：真正生效的是最终提示词里的 --ar / --hd / --v / --q，而不是通用清晰度/尺寸偏好。 */
     midjourney?: boolean;
 		/** Midjourney 本次实际提交的最终提示词（含系统提示词），用于结果下方展示真实参数；旧记录没有该字段时回退日志 prompt。 */
@@ -62,9 +66,17 @@ export type MidjourneyActionSource = {
 };
 
 export type ImageGenerationLogItem = {
+    midjourneyQuote?: MidjourneyQuoteConfirmation;
     id: string;
     status: "creating" | "waiting" | "rendering" | "success" | "failed";
+    /** 持久化的提交阶段：preparing=尚未真正发出 POST；submitting=可能已发出，刷新后必须按 submitId 核对。 */
+    submissionPhase?: "preparing" | "submitting";
     requestMeta?: ItemRequestMeta;
+    /** 同一会话可追加多次生成。重试沿用本条输入，模型与档位另按本次选择计算。 */
+    retryContext?: { prompt: string; references: ReferenceImage[] } & (
+        | { kind: "image"; mask?: never }
+        | { kind: "mask"; mask: ReferenceImage }
+    );
     /** 后端生成任务 ID：服务端持有任务，刷新/切页后按它继续读取结果。 */
     jobId?: string;
     /** 旧链路的图片异步任务，历史记录里仍可能保留。 */
@@ -97,9 +109,22 @@ export type ImageGenerationLogItem = {
     mjAction?: MidjourneyActionSource;
 };
 
+// 只记录生成输入，不保存整份配置（含渠道凭据）或临时 blob / data URL。
+export type MediaRetryContext = {
+    prompt: string;
+    references: ReferenceImage[];
+    videoRefs: ReferenceVideo[];
+    audioRefs: ReferenceAudio[];
+    fileKind?: EditableFileKind;
+    videoProtocol?: { apiFormat?: string; modelName?: string; supportsWorkflowId: boolean; mixed: boolean };
+    params: Partial<Pick<AiConfig, "size" | "videoSeconds" | "vquality" | "videoWorkflowId" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions">>;
+};
+
 /** 视频 / 文件 / 音频这类非图片结果，和图片 item 一起存进同一条会话记录。 */
 export type LogMediaResult = {
     id: string;
+    retryContext?: MediaRetryContext;
+    submissionPhase?: "preparing" | "submitting";
     status: "pending" | "success" | "failed";
     url?: string;
     name?: string;

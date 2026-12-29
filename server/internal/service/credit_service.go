@@ -1,7 +1,9 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ var (
 	// ErrInsufficientCredit 余额不足，调用方应回 402 并提示充值。
 	ErrInsufficientCredit = errors.New("点数不足，请先充值")
 	ErrUnknownModel       = errors.New("模型不存在或已停用")
+	ErrPricingChanged     = errors.New("模型价格已变化，请确认最新预估后重试，本次未扣点")
 )
 
 // CreditService 负责点数扣减与流水记录。
@@ -55,11 +58,11 @@ func (s *CreditService) UserModelAllowsCandidate(userModelID, credentialID, mode
 	return userModelAllowsCandidateInTx(s.db, userModelID, credentialID, modelName)
 }
 
-func userModelAllowsCandidateInTx(tx *gorm.DB, userModelID, credentialID, modelName string) bool {
+func userModelAllowsCandidateInTx(tx *gorm.DB, userModelID, credentialID, modelName string, capabilities ...string) bool {
 	if userModelID == "" || credentialID == "" || modelName == "" {
 		return false
 	}
-	var count int64
+	var rows []struct{ Capabilities string }
 	err := tx.Table("user_model_candidates AS umc").
 		Joins("JOIN channel_models cm ON cm.id = umc.channel_model_id").
 		Joins("JOIN channel_credentials cr ON cr.id = cm.credential_id").
@@ -68,17 +71,29 @@ func userModelAllowsCandidateInTx(tx *gorm.DB, userModelID, credentialID, modelN
 		Joins("JOIN user_model_groups g ON g.id = um.group_id").
 		Where("umc.user_model_id = ? AND cr.id = ? AND cm.model_name = ?", userModelID, credentialID, modelName).
 		Where("cm.enabled = ? AND cr.enabled = ? AND c.enabled = ? AND g.enabled = ?", true, true, true, true).
-		Count(&count).Error
-	return err == nil && count > 0
+		Select("cm.capabilities").Scan(&rows).Error
+	if err != nil {
+		return false
+	}
+	for _, row := range rows {
+		if len(capabilities) == 0 || capabilities[0] == "" {
+			return true
+		}
+		var supported []string
+		if json.Unmarshal([]byte(row.Capabilities), &supported) == nil && slices.Contains(supported, capabilities[0]) {
+			return true
+		}
+	}
+	return false
 }
 
 // UserModelCost 按用户模型算一次调用的点数；按秒计费时乘以实际秒数。
 // qualities 是请求里识别到的清晰度候选，按档位价取最高的一档。
-func (s *CreditService) UserModelCost(userModelID string, seconds int64, imageContext bool, qualities ...string) (int64, string, error) {
-	return userModelCostInTx(s.db, userModelID, seconds, imageContext, "", qualities...)
+func (s *CreditService) UserModelCost(userModelID string, seconds int64, imageContext, videoContext bool, qualities ...string) (int64, string, error) {
+	return userModelCostInTx(s.db, userModelID, seconds, imageContext, videoContext, "", "", qualities...)
 }
 
-func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageContext bool, midjourneyMode string, qualities ...string) (int64, string, error) {
+func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageContext, videoContext bool, midjourneyMode, pricingVersion string, qualities ...string) (int64, string, error) {
 	var item model.UserModel
 	if err := tx.Model(&model.UserModel{}).
 		Joins("JOIN user_model_groups g ON g.id = user_models.group_id").
@@ -86,7 +101,13 @@ func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageCont
 		First(&item).Error; err != nil {
 		return 0, "", ErrUnknownModel
 	}
-	cost, _ := UserModelUnitPrice(item, qualities, imageContext)
+	if pricingVersion != "" && pricingVersion != UserModelPricingVersion(item) {
+		return 0, "", ErrPricingChanged
+	}
+	cost := item.CreditCost
+	if imageContext || videoContext {
+		cost, _ = UserModelUnitPrice(item, qualities, imageContext)
+	}
 	if item.BillingMode == "per_second" {
 		if seconds <= 0 {
 			seconds = 1
@@ -177,16 +198,19 @@ func chargeInTx(tx *gorm.DB, userID, credentialID, modelName string, cost int64,
 // 代理转发和后端生成任务共用这段规则：否则任务系统可以拿便宜的 um 调更贵的渠道模型，
 // 或者跳过候选校验白嫖托管密钥。
 type ChargeForGenerationInput struct {
-	UserID        string
-	Role          string
-	CredentialID  string
-	ModelName     string
-	UserModelID   string
-	Seconds       int64
-	ImageContext  bool
-	Qualities     []string
-	RequestID     string
-	BillableWrite bool
+	Capability     string
+	PricingVersion string
+	UserID         string
+	Role           string
+	CredentialID   string
+	ModelName      string
+	UserModelID    string
+	Seconds        int64
+	ImageContext   bool
+	VideoContext   bool
+	Qualities      []string
+	RequestID      string
+	BillableWrite  bool
 	// MidjourneyMode 仅原生 MJ 的 Fast 模式传 "fast"；其它协议/Relax 为空或 "relax"。
 	MidjourneyMode string
 	// SkipCharge 仅跳过平台扣点，仍须通过用户模型与候选校验（BYOK）。
@@ -260,15 +284,22 @@ func (s *CreditService) quoteForGeneration(tx *gorm.DB, input ChargeForGeneratio
 		}
 		return 0, "", false, ErrUserModelRequired
 	}
-	cost, displayName, err := userModelCostInTx(tx, input.UserModelID, input.Seconds, input.ImageContext, input.MidjourneyMode, input.Qualities...)
+	version := input.PricingVersion
+	if input.SkipCharge {
+		version = ""
+	}
+	cost, displayName, err := userModelCostInTx(tx, input.UserModelID, input.Seconds, input.ImageContext, input.VideoContext, input.MidjourneyMode, version, input.Qualities...)
 	if err != nil {
+		if errors.Is(err, ErrPricingChanged) {
+			return 0, "", false, err
+		}
 		return 0, "", false, ErrUserModelUnavailable
 	}
 	// 防止拿便宜的 um 搭配更贵的渠道模型：写请求必须能识别出模型，并校验「密钥 + 模型」候选。
 	if input.ModelName == "" {
 		return 0, "", false, ErrModelUnidentifiable
 	}
-	if !userModelAllowsCandidateInTx(tx, input.UserModelID, input.CredentialID, input.ModelName) {
+	if !userModelAllowsCandidateInTx(tx, input.UserModelID, input.CredentialID, input.ModelName, input.Capability) {
 		return 0, "", false, ErrUserModelMismatch
 	}
 	if displayName != "" {

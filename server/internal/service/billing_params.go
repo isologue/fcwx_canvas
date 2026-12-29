@@ -23,6 +23,7 @@ type BillingParams struct {
 	Seconds      int64
 	HasSeconds   bool
 	ImageContext bool
+	VideoContext bool
 	Qualities    []string
 }
 
@@ -241,7 +242,13 @@ func canonicalBillingJSONValue(path string, token any) string {
 // 兜底成 1 秒会让上游按 30 秒出片却只扣 1 秒，采信请求体模型会让
 // 用户模型候选校验与实际调用的模型脱节。调用方应据此拒绝请求。
 func ParseBillingParams(targetURL, contentType, apiFormat string, body []byte) (BillingParams, error) {
-	params := BillingParams{ImageContext: isImageEndpoint(targetURL)}
+	params := BillingParams{ImageContext: isImageEndpoint(targetURL), VideoContext: IsVideoGenerationURL(targetURL)}
+	// Grok 的 resolution/quality 省略或 auto 时，上游按文档默认档位执行
+	// （1k；生成 low、编辑 medium）；计费解析使用归一化副本，保证与上游实际档位一致。
+	billingBody := body
+	if IsGrokFormat(apiFormat) {
+		billingBody = normalizeGrokBillingBody(body, IsGrokImageEditURL(targetURL))
+	}
 	// 地址上的模型才是上游实际路由的模型（Gemini 把它放在路径里）。
 	urlModel := modelFromURL(targetURL)
 
@@ -251,11 +258,12 @@ func ParseBillingParams(targetURL, contentType, apiFormat string, body []byte) (
 			return params, multiErr
 		}
 	} else {
+		// 重复字段冲突校验仍用原始请求体，避免归一化副本合并重复 key 后掩盖冲突。
 		if err := ValidateBillingJSON(body, apiFormat); err != nil {
 			return params, err
 		}
 		var candidateErr error
-		params.Qualities, params.ImageContext, candidateErr = jsonBillingCandidates(body, apiFormat, params.ImageContext)
+		params.Qualities, params.ImageContext, candidateErr = jsonBillingCandidates(billingBody, apiFormat, params.ImageContext)
 		if candidateErr != nil {
 			return params, candidateErr
 		}
@@ -294,7 +302,81 @@ func ParseBillingParams(targetURL, contentType, apiFormat string, body []byte) (
 		seconds, hasSeconds = multiSeconds, true
 	}
 	params.Seconds, params.HasSeconds = seconds, hasSeconds
+	NormalizeMiniMaxVideoTiers(apiFormat, params.ImageContext, params.Qualities)
 	return params, nil
+}
+
+// NormalizeMiniMaxVideoTiers 只替换 MiniMax 视频预设尺寸。短边不等于档位：
+// 例如 1440x1440 是 1080p 而非 2K。保留其余候选，仍由 UserModelUnitPrice 统一选价。
+func NormalizeMiniMaxVideoTiers(apiFormat string, imageContext bool, qualities []string) {
+	if imageContext || !strings.EqualFold(apiFormat, "minimax") {
+		return
+	}
+	for i, raw := range qualities {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "864x480", "480x864", "640x640", "544x800", "800x544", "576x736", "736x576", "992x416":
+			qualities[i] = "480p"
+		case "1376x768", "768x1376", "1024x1024", "832x1248", "1248x832", "896x1184", "1184x896", "1568x672":
+			qualities[i] = "768p"
+		case "1920x1088", "1088x1920", "1440x1440", "1184x1760", "1760x1184", "1248x1664", "1664x1248", "2208x960":
+			qualities[i] = "1080p"
+		}
+	}
+}
+
+// GenerationCapability 按真实接口及 Gemini 响应模态识别能力，不采信客户端任务 kind。
+func GenerationCapability(targetURL string, imageContext bool, bodies ...[]byte) string {
+	if imageContext || isImageEndpoint(targetURL) {
+		return "image"
+	}
+	if IsVideoGenerationURL(targetURL) {
+		return "video"
+	}
+	parsed, err := url.Parse(targetURL)
+	if err != nil {
+		return ""
+	}
+	path := strings.ToLower(strings.TrimRight(parsed.Path, "/"))
+	if len(bodies) > 0 && (strings.HasSuffix(path, ":generatecontent") || strings.HasSuffix(path, ":streamgeneratecontent")) {
+		var payload struct {
+			GenerationConfig struct {
+				ImageConfig        json.RawMessage `json:"imageConfig"`
+				ResponseModalities []string        `json:"responseModalities"`
+			} `json:"generationConfig"`
+		}
+		if json.Unmarshal(bodies[0], &payload) == nil {
+			if len(payload.GenerationConfig.ImageConfig) > 0 && string(payload.GenerationConfig.ImageConfig) != "null" {
+				return "image"
+			}
+			for _, modality := range payload.GenerationConfig.ResponseModalities {
+				if strings.EqualFold(modality, "IMAGE") {
+					return "image"
+				}
+			}
+		}
+	}
+	if strings.HasSuffix(path, "/audio/speech") {
+		return "audio"
+	}
+	for _, kind := range []string{"ppt", "psd", "svg"} {
+		if strings.HasSuffix(path, "/"+kind+"/generations") {
+			return "file"
+		}
+	}
+	if strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/chat/completions") || strings.HasSuffix(path, ":generatecontent") || strings.HasSuffix(path, ":streamgeneratecontent") {
+		return "text"
+	}
+	return ""
+}
+
+// IsVideoGenerationURL 只按真实路由识别视频，不采信客户端的任务类型或质量字段。
+func IsVideoGenerationURL(targetURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(targetURL))
+	if err != nil {
+		return false
+	}
+	path := strings.TrimRight(strings.ToLower(parsed.Path), "/")
+	return strings.HasSuffix(path, "/videos") || (modelFromURL(targetURL) != "" && strings.HasSuffix(path, ":predictlongrunning"))
 }
 
 // isImageEndpoint 只认真正的图片接口，避免由请求体字段猜测上下文。

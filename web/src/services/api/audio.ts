@@ -4,7 +4,7 @@ import axios from "axios";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { generationDurationSeconds, reportAiCall } from "@/services/ai-call-log";
-import { jobAuthHeaders, runGenerationJob, type GenerationJobView } from "@/services/api/generation-jobs";
+import { jobAuthHeaders, runGenerationJob, type MediaJobOptions } from "@/services/api/generation-jobs";
 import type { GenerationJobOutcome } from "@/services/api/video";
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 
@@ -48,7 +48,7 @@ function buildAudioRequest(config: AiConfig, prompt: string) {
 export async function requestAudioJob(
     config: AiConfig,
     prompt: string,
-    options?: { signal?: AbortSignal; onProgress?: (job: GenerationJobView) => void; onSubmitted?: (job: GenerationJobView) => void; onPostStarted?: () => void; submitId?: string },
+    options?: MediaJobOptions,
 ): Promise<GenerationJobOutcome> {
     const { requestConfig, model, url, body, logParams } = buildAudioRequest(config, prompt);
     return runGenerationJob({
@@ -61,9 +61,14 @@ export async function requestAudioJob(
         // credentialId 让服务端注入托管密钥；userModelId 决定按哪个定价扣点。
         credentialId: proxyChannelId(requestConfig),
         userModelId: proxyUserModelId(config),
+        pricingVersion: config.pricingVersion,
         // 仅用于调用日志；计费参数由服务端从请求体里自己解析。
-          requestParams: logParams,
-          submitId: options?.submitId,
+        requestParams: logParams,
+        submitId: options?.submitId,
+        logId: options?.logId,
+        itemId: options?.itemId,
+        taskCreatedAt: options?.taskCreatedAt,
+        onBeforePost: options?.onBeforePost,
         signal: options?.signal,
         onProgress: options?.onProgress,
         onSubmitted: options?.onSubmitted,

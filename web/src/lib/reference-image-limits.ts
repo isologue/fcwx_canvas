@@ -16,17 +16,23 @@ export function referenceImageFileError(file: Pick<Blob, "size"> & { name?: stri
 
 export async function referenceImageBytes(image: ReferenceImage) {
     if (Number.isFinite(image.bytes) && Number(image.bytes) > 0) return Number(image.bytes);
-    if (image.dataUrl?.startsWith("data:")) return dataUrlByteSize(image.dataUrl);
-    if (!image.dataUrl) return 0;
-    try {
-        return (await fetch(image.dataUrl)).blob().then((blob) => blob.size);
-    } catch {
-        return 0;
+    if (image.dataUrl?.startsWith("data:")) {
+        const bytes = dataUrlByteSize(image.dataUrl);
+        if (!bytes) throw new Error("参考图内容为空，请重新选择");
+        return bytes;
     }
+    if (!image.dataUrl) throw new Error("参考图内容为空，请重新选择");
+    const response = await fetch(image.dataUrl);
+    if (!response.ok) throw new Error(`读取参考图失败（HTTP ${response.status}）`);
+    const blob = await response.blob();
+    if (!blob.size) throw new Error("参考图内容为空，请重新选择");
+    return blob.size;
 }
 
 export async function referenceImagesError(images: ReferenceImage[]) {
-    const sizes = await Promise.all(images.map(async (image) => ({ image, bytes: await referenceImageBytes(image) })));
+    let sizes: Array<{ image: ReferenceImage; bytes: number }>;
+    try { sizes = await Promise.all(images.map(async (image) => ({ image, bytes: await referenceImageBytes(image) }))); }
+    catch (error) { return error instanceof Error ? error.message : "读取参考图失败，请重新选择"; }
     const oversized = sizes.find(({ bytes }) => bytes > MAX_REFERENCE_IMAGE_BYTES);
     if (oversized) return `${oversized.image.name || "参考图"} 为 ${formatReferenceImageBytes(oversized.bytes)}，超过单张 15MB 限制`;
     const total = sizes.reduce((sum, item) => sum + item.bytes, 0);

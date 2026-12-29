@@ -23,7 +23,7 @@ export type CanvasProjectSummary = Pick<CanvasProject, "id" | "title" | "created
 };
 
 type ApiPayload<T> = { code: number; data?: T; msg?: string };
-type SaveState = { timer: ReturnType<typeof setTimeout> | null; queued: CanvasProject | null; active: Promise<void> | null };
+type SaveState = { timer: ReturnType<typeof setTimeout> | null; queued: CanvasProject | null; active: Promise<void> | null; onSaved?: () => void };
 
 const saveStates = new Map<string, SaveState>();
 
@@ -61,11 +61,12 @@ export async function deleteCanvasProjects(ids: string[]) {
     ids.forEach((id) => saveStates.delete(id));
 }
 
-export function queueCanvasProjectSave(project: CanvasProject) {
+export function queueCanvasProjectSave(project: CanvasProject, onSaved?: () => void) {
     // 防御：nodes 还没加载好时不要保存，否则会把整张画布覆盖成空节点。
     if (!Array.isArray(project.nodes) || !Array.isArray(project.connections)) return;
-    const state = saveStates.get(project.id) || { timer: null, queued: null, active: null };
+    const state: SaveState = saveStates.get(project.id) || { timer: null, queued: null, active: null };
     state.queued = sanitizeCanvasProject({ ...project, updatedAt: new Date().toISOString() });
+    state.onSaved = onSaved;
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => {
         state.timer = null;
@@ -94,13 +95,18 @@ export function sanitizeCanvasProject(project: CanvasProject) {
 function runSave(id: string, state: SaveState) {
     if (state.active || !state.queued) return state.active || Promise.resolve();
     const project = state.queued;
+    const onSaved = state.onSaved;
+    state.onSaved = undefined;
     let failed = false;
     state.queued = null;
     state.active = apiRequest(`/go-api/user/projects/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ project }) })
-        .then(() => undefined)
+        .then((payload) => {
+            if (payload?.code !== 0) throw new Error(payload?.msg || "保存画布失败");
+            onSaved?.();
+        })
         .catch((error) => {
             failed = true;
-            if (!state.queued) state.queued = project;
+            if (!state.queued) { state.queued = project; state.onSaved = onSaved; }
             throw error;
         })
         .finally(() => {

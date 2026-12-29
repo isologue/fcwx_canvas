@@ -1,3 +1,4 @@
+import type { MidjourneyPricingSnapshot } from "@/services/api/midjourney-estimate";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
@@ -7,9 +8,10 @@ import i18n from "@/i18n";
 import { useUserStore } from "@/stores/use-user-store";
 import { findUserModel, isUserModelValue, userModelIdOf, useUserModelStore } from "@/stores/use-user-model-store";
 
-export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd" | "midjourney" | "midjourney_ii" | "midjourney_native";
+export type ApiCallFormat = "openai" | "gemini" | "minimax" | "sd" | "midjourney" | "midjourney_ii" | "midjourney_native" | "grok";
 export type ApiFormatMode = "auto" | "manual";
-export type ImageResponseFormat = "url" | "b64_json";
+/** 空字符串表示「不指定」：请求里不传 response_format。 */
+export type ImageResponseFormat = "" | "url" | "b64_json";
 /** 参考素材请求格式：form-data 直接上传文件；url 传公网地址（需要 WebDAV 公网前缀）。 */
 export type ReferenceImageRequestFormat = "form-data" | "url";
 export type ModelCapability = "image" | "video" | "text" | "audio" | "file";
@@ -51,6 +53,10 @@ export type AiConfig = {
     model: string;
     /** 画布等场景显式带上用户模型 ID，供代理按用户模型定价；为空表示用渠道模型价。 */
     userModelId?: string;
+    /** 本次点击确认的计价版本；不能在提交时从全局价表补写。 */
+    pricingVersion?: string;
+    /** 仅本次点击的报价快照及组预检结果，不保存进全局配置。 */
+    midjourneyPricing?: MidjourneyPricingSnapshot;
     imageModel: string;
     videoModel: string;
     textModel: string;
@@ -119,6 +125,8 @@ const MIDJOURNEY_BASE_URL = "https://direct-iav.moai.wiki";
 const MIDJOURNEY_II_BASE_URL = "https://api2.duolapi.cn";
 // Midjourney 原生异步协议（AnyModelX）：/v1/midjourney/tasks + /v1/midjourney/tasks/<id>。
 const MIDJOURNEY_NATIVE_BASE_URL = "https://anymodelx.com";
+// Grok 图像协议（xAI）：/v1/images/generations + /v1/images/edits，aspect_ratio/resolution/quality。
+const GROK_BASE_URL = "https://api.grok.com";
 
 /*
  * 前端初始值。渠道与默认模型一律留空：真实渠道来自 channels 表，
@@ -130,7 +138,7 @@ export const defaultConfig: AiConfig = {
     baseUrl: "",
     apiKey: "",
     apiFormat: "openai",
-    imageResponseFormat: "url",
+    imageResponseFormat: "",
     referenceImageRequestFormat: "url",
     channels: [],
     model: "",
@@ -219,6 +227,7 @@ function findChannelModel(config: AiConfig, value: string): { channel: ModelChan
 }
 
 export function modelCapabilitiesOf(config: AiConfig, value: string): ModelCapability[] {
+    if (isUserModelValue(value)) return (findUserModel(useUserModelStore.getState().groups, value)?.capabilities || []) as ModelCapability[];
     return findChannelModel(config, value)?.model.capabilities || [];
 }
 
@@ -378,6 +387,7 @@ const OPENAI_MODEL_NAME_PATTERN = /(^|[/:._-])(?:openai|gpt|dall[-_]?e|dalle|gro
 const MINIMAX_MODEL_NAME_PATTERN = /(^|[/:._-])minimax(?:$|[/:._-])/i;
 const SD_MODEL_NAME_PATTERN = /(^|[/:._-])(?:sd-2|seedance)(?:$|[/:._-])/i;
 const MIDJOURNEY_MODEL_NAME_PATTERN = /midjourney|(^|[/:._-])mj(?:$|[/:._-])/i;
+const GROK_IMAGE_MODEL_NAME_PATTERN = /(^|[/:._-])grok[-_]?imagine[-_]?image(?:$|[/:._-])/i;
 
 export function inferModelApiFormat(modelName: string): ApiCallFormat | undefined {
     const value = modelName.trim();
@@ -386,6 +396,7 @@ export function inferModelApiFormat(modelName: string): ApiCallFormat | undefine
     if (MINIMAX_MODEL_NAME_PATTERN.test(value)) return "minimax";
     if (SD_MODEL_NAME_PATTERN.test(value)) return "sd";
     if (MIDJOURNEY_MODEL_NAME_PATTERN.test(value)) return "midjourney";
+    if (GROK_IMAGE_MODEL_NAME_PATTERN.test(value)) return "grok";
     if (OPENAI_MODEL_NAME_PATTERN.test(value)) return "openai";
     return undefined;
 }
@@ -410,7 +421,7 @@ export function incompatibleModelNames(models: ChannelModel[], apiFormat: ApiCal
 }
 
 function normalizeImageResponseFormat(value: unknown): ImageResponseFormat {
-    return value === "b64_json" ? "b64_json" : "url";
+    return value === "b64_json" || value === "url" ? value : "";
 }
 
 function normalizeReferenceImageRequestFormat(value: unknown): ReferenceImageRequestFormat {
@@ -423,8 +434,13 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
     const hasMode = Boolean(channel && Object.prototype.hasOwnProperty.call(channel, "apiFormatMode"));
     const apiFormatMode: ApiFormatMode = channel?.apiFormatMode === "manual" || (!hasMode && Boolean(channel?.id)) ? "manual" : "auto";
     const configuredFormat = normalizeApiFormat(channel?.apiFormat);
-    // Midjourney II / 原生协议与旧 midjourney 的模型名重名，自动推断会选错协议，只能手动指定。
-    const apiFormat = apiFormatMode === "auto" && configuredFormat !== "midjourney_ii" && configuredFormat !== "midjourney_native" ? inferChannelApiFormat(models) || configuredFormat : configuredFormat;
+    const hasExplicitFormat = typeof channel?.apiFormat === "string" && channel.apiFormat.trim() !== "";
+    // 渠道已显式配置协议（后台托管渠道始终显式，服务端路由也按同一值执行）时，即使选择「自动」也不能
+    // 再按模型名覆盖协议：否则 OpenAI 兼容的 grok-imagine-* 会被前端切成 grok 而服务端仍按 openai 转发。
+    // 只有完全缺少协议字段的历史配置才回落到模型名推断；Midjourney II / 原生 / Grok 始终手动指定。
+    const keepConfiguredFormat =
+        hasExplicitFormat || channel?.managedKey === true || apiFormatMode === "manual" || configuredFormat === "midjourney_ii" || configuredFormat === "midjourney_native" || configuredFormat === "grok";
+    const apiFormat = keepConfiguredFormat ? configuredFormat : inferChannelApiFormat(models) || configuredFormat;
     return {
         id: channel?.id?.trim() || nanoid(),
         name: channel?.name?.trim() || i18n.t("config.channels.newName"),
@@ -641,11 +657,12 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "midjourney") return MIDJOURNEY_BASE_URL;
     if (apiFormat === "midjourney_ii") return MIDJOURNEY_II_BASE_URL;
     if (apiFormat === "midjourney_native") return MIDJOURNEY_NATIVE_BASE_URL;
+    if (apiFormat === "grok") return GROK_BASE_URL;
     return OPENAI_BASE_URL;
 }
 
 function normalizeApiFormat(apiFormat: unknown): ApiCallFormat {
-    return apiFormat === "gemini" || apiFormat === "minimax" || apiFormat === "sd" || apiFormat === "midjourney" || apiFormat === "midjourney_ii" || apiFormat === "midjourney_native" ? apiFormat : "openai";
+    return apiFormat === "gemini" || apiFormat === "minimax" || apiFormat === "sd" || apiFormat === "midjourney" || apiFormat === "midjourney_ii" || apiFormat === "midjourney_native" || apiFormat === "grok" ? apiFormat : "openai";
 }
 
 function uniqueModelOptions(models: string[]) {

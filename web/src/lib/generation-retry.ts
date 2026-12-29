@@ -19,10 +19,10 @@ export function isNonRetryableGenerationError(error: unknown): boolean {
         record.response?.status ??
         ((record.cause as { response?: { status?: number } } | undefined)?.response?.status);
     // 402 是我们代理层返回的「点数不足」。
-    if (status === 402) return true;
+    if (status === 402 || status === 412) return true;
 
     const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-    return /点数不足|余额不足|请先登录|未登录|内容拒绝|拒绝生成|违反|违规|审核未通过/.test(message);
+    return /点数不足|余额不足|请先登录|未登录|内容拒绝|拒绝生成|违反|违规|审核未通过|模型价格已变化/.test(message);
 }
 
 /** 从失败原因里提取一段适合展示的短文案。 */

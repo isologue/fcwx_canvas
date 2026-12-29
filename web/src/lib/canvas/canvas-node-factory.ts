@@ -54,7 +54,7 @@ export function videoMetadata(video: UploadedFile): CanvasNodeMetadata {
 }
 
 export function audioMetadata(audio: UploadedFile): CanvasNodeMetadata {
-    return { content: audio.url, storageKey: audio.storageKey, status: "success", bytes: audio.bytes, mimeType: audio.mimeType || "audio/mpeg", durationMs: audio.durationMs };
+    return { content: audio.url, storageKey: audio.storageKey, status: "success", bytes: audio.bytes, mimeType: audio.mimeType || "audio/mpeg", durationMs: audio.durationMs, generationTask: undefined, generationSubmissionPending: false, generationCancellationPending: false };
 }
 
 export function referenceUrl(image: ReferenceImage) {
@@ -64,6 +64,7 @@ export function referenceUrl(image: ReferenceImage) {
 export function buildImageGenerationMetadata(type: CanvasImageGenerationType, config: AiConfig, count: number, references: ReferenceImage[]): CanvasNodeMetadata {
     return {
         generationType: type,
+        maskStorageKey: undefined,
         model: config.model,
         size: config.size,
 		quality: config.quality,

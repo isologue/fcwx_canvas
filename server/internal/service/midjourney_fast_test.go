@@ -255,8 +255,11 @@ func TestCreateMidjourneyNativeStripsSpeedFlagsAndIgnoresBodyMode(t *testing.T) 
 		t.Fatalf("应忽略 body mode 并剥离 prompt 速度参数，实际 %v", body)
 	}
 	var params map[string]any
-	if err := json.Unmarshal(job.RequestParams, &params); err != nil || params["prompt"] != "a cat --ar 9:16" {
-		t.Fatalf("调用日志 prompt 不应带速度参数: %s err=%v", string(job.RequestParams), err)
+	if err := json.Unmarshal(job.RequestParams, &params); err != nil {
+		t.Fatalf("解析调用日志参数失败: %s err=%v", string(job.RequestParams), err)
+	}
+	if params["model"] != "midjourney" || params["mode"] != "relax" || params["prompt"] != "a cat --ar 9:16" {
+		t.Fatalf("Relax 调用日志应记录 model/mode 且 prompt 不带速度参数: %s", string(job.RequestParams))
 	}
 	// 按 Relax 基础价 100 扣；余额 1000 → 900。
 	if balance := readBalance(t, db, "u-atomic"); balance != 900 {
@@ -280,6 +283,13 @@ func TestCreateMidjourneyNativeStripsSpeedFlagsAndIgnoresBodyMode(t *testing.T) 
 	_ = json.Unmarshal(fastJob.BodyBytes, &fastBody)
 	if fastBody["mode"] != "fast" || fastBody["prompt"] != "a cat --ar 9:16" {
 		t.Fatalf("Fast 应写入 mode=fast 并剥离 --relax，实际 %v", fastBody)
+	}
+	var fastParams map[string]any
+	if err := json.Unmarshal(fastJob.RequestParams, &fastParams); err != nil {
+		t.Fatalf("解析 Fast 调用日志参数失败: %s err=%v", string(fastJob.RequestParams), err)
+	}
+	if fastParams["model"] != "midjourney" || fastParams["mode"] != "fast" || fastParams["prompt"] != "a cat --ar 9:16" {
+		t.Fatalf("Fast 调用日志应记录 model/mode 且 prompt 不带速度参数: %s", string(fastJob.RequestParams))
 	}
 	// 100 × 2 = 200；余额 900 → 700。
 	if balance := readBalance(t, db, "u-atomic"); balance != 700 {

@@ -34,6 +34,8 @@
 - [Changelog](/docs/progress/changelog)
 - [Pending Tests](/docs/progress/pending-test)
 - [TODO](/docs/progress/todo)
+- [审查清单、变更与修复汇总](../review.md)
+- [缺陷记录、复现步骤与验证结果](../review-bug.md)
 
 ## Notes
 

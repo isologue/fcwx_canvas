@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -60,21 +61,30 @@ func (h *GenerationJobHandler) Create(c *gin.Context) {
 		response.Abort(c, 400, 400, "Idempotency-Key 与 submitId 不一致")
 		return
 	}
+	var confirmation *service.GenerationEstimateView
+	if raw := c.GetHeader("X-Canvas-Billing-Confirmation"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &confirmation); err != nil || confirmation == nil || confirmation.Points < 0 {
+			response.Abort(c, 400, 400, "付款确认格式错误")
+			return
+		}
+	}
 	job, err := h.service.Create(service.CreateGenerationJobInput{
-		UserID:         session.ID,
-		UserRole:       session.Role,
-		Kind:           c.Query("kind"),
-		Model:          c.Query("model"),
-		TargetURL:      targetURL,
-		Method:         c.Query("method"),
-		Header:         filterJobHeaders(c.Request.Header),
-		Body:           body,
-		ContentType:    contentType,
-		CredentialID:   c.Query("credential"),
-		UserModelID:    c.Query("um"),
-		RequestParams:  strings.TrimSpace(c.Query("requestParams")),
-		MidjourneyMode: strings.TrimSpace(c.Query("speed")),
-		SubmitID:       submitID,
+		BillingConfirmation: confirmation,
+		PricingVersion:      strings.TrimSpace(c.GetHeader("X-Canvas-Pricing-Version")),
+		UserID:              session.ID,
+		UserRole:            session.Role,
+		Kind:                c.Query("kind"),
+		Model:               c.Query("model"),
+		TargetURL:           targetURL,
+		Method:              c.Query("method"),
+		Header:              filterJobHeaders(c.Request.Header),
+		Body:                body,
+		ContentType:         contentType,
+		CredentialID:        c.Query("credential"),
+		UserModelID:         c.Query("um"),
+		RequestParams:       strings.TrimSpace(c.Query("requestParams")),
+		MidjourneyMode:      strings.TrimSpace(c.Query("speed")),
+		SubmitID:            submitID,
 	})
 	if err != nil {
 		abortJobError(c, err)
@@ -162,6 +172,7 @@ func (h *GenerationJobHandler) Estimate(c *gin.Context) {
 		return
 	}
 	view, err := h.service.EstimateMidjourneyImage(service.EstimateMidjourneyInput{
+		PricingVersion: strings.TrimSpace(c.GetHeader("X-Canvas-Pricing-Version")),
 		UserID:         session.ID,
 		UserRole:       session.Role,
 		UserModelID:    input.UserModelID,
@@ -226,6 +237,8 @@ func filterJobHeaders(source http.Header) http.Header {
 // abortJobError 把业务错误翻译成对应状态码。
 func abortJobError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, service.ErrPricingChanged), errors.Is(err, service.ErrBillingChanged):
+		response.Abort(c, 412, 412, err.Error())
 	case errors.Is(err, service.ErrInsufficientCredit):
 		response.Abort(c, 402, 402, err.Error())
 	case errors.Is(err, service.ErrUserModelRequired),

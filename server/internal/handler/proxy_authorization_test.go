@@ -69,7 +69,7 @@ func newProxyAuthHarnessWithFormat(t *testing.T, apiFormat string) *proxyAuthHar
 	rows := []any{
 		&model.Channel{ID: "ch-byok", Name: "MOAI", BaseURL: "https://direct-iav.moai.wiki", Enabled: true},
 		&model.ChannelCredential{ID: "cred-byok", ChannelID: "ch-byok", Name: "主密钥", APIKeyCipher: credentialKey, APIFormat: apiFormat, Enabled: true},
-		&model.ChannelModel{ID: "cm-byok", CredentialID: "cred-byok", ModelName: "img-model", RelayGroup: "mj-test", Enabled: true},
+		&model.ChannelModel{ID: "cm-byok", CredentialID: "cred-byok", ModelName: "img-model", Capabilities: []string{"image", "video", "audio", "text", "file"}, RelayGroup: "mj-test", Enabled: true},
 		&model.UserModelGroup{ID: "g-byok", Name: "分组", Enabled: true},
 		&model.UserModel{ID: "um-byok", GroupID: "g-byok", Name: "测试图片模型", Enabled: true, CreditCost: 100, BillingMode: "per_call"},
 		&model.UserModelCandidate{ID: "umc-byok", UserModelID: "um-byok", ChannelModelID: "cm-byok"},

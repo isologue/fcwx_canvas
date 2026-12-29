@@ -181,8 +181,9 @@ function runImageWorkbench(input: SiteToolInput, navigate: NavigateFunction) {
     }
     const prompt = typeof input.prompt === "string" ? input.prompt : undefined;
     const run = input.run !== false;
+    const { imageModel, quality, resolution, size, count } = useConfigStore.getState().config;
+    const taskId = useWorkbenchAgentStore.getState().dispatchImage({ prompt, run, settings: { imageModel, quality, resolution, size, count } });
     navigate("/create");
-    const taskId = useWorkbenchAgentStore.getState().dispatchImage({ prompt, run });
     return { ok: true, navigated: "/create", prompt, run, taskId, applied, note: run ? "已跳转快速创作（图片模式）并触发生成，可用 generation_get_status 查询任务" : "已跳转快速创作（图片模式）并填入参数，未触发生成" };
 }
 
@@ -246,8 +247,11 @@ function runVideoWorkbench(input: SiteToolInput, navigate: NavigateFunction) {
     }
     const prompt = typeof input.prompt === "string" ? input.prompt : undefined;
     const run = input.run !== false;
+    const { videoModel, size, videoSeconds, vquality, videoGenerateAudio, videoWatermark, videoMode, videoWorkflowId } = useConfigStore.getState().config;
+    const taskId = useWorkbenchAgentStore.getState().dispatchVideo({
+        prompt, run, settings: { videoModel, size, videoSeconds, vquality, videoGenerateAudio, videoWatermark, videoMode, videoWorkflowId },
+    });
     navigate("/create");
-    const taskId = useWorkbenchAgentStore.getState().dispatchVideo({ prompt, run });
     return { ok: true, navigated: "/create", prompt, run, taskId, applied, note: run ? "已跳转快速创作（视频模式）并触发生成，可用 generation_get_status 查询任务" : "已跳转快速创作（视频模式）并填入参数，未触发生成" };
 }
 

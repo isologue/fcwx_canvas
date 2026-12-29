@@ -91,7 +91,7 @@ function ImagePendingCard({ item }: { item?: ImageGenerationLogItem }) {
     const renderMs = item?.status === "rendering" && item.resultReceivedAt ? Math.max(item.renderDurationMs || 0, now - item.resultReceivedAt) : 0;
     const waitingOnly = item?.status === "rendering" ? Math.max(0, waitingMs - renderMs) : waitingMs;
     const progress = typeof item?.progress === "number" && item.progress > 0 ? item.progress : undefined;
-    const label = item?.notice || item?.status === "creating" ? "正在创建任务" : item?.status === "rendering" ? "正在保存并渲染图片" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
+    const label = item?.notice || (item?.status === "creating" ? "正在创建任务" : item?.status === "rendering" ? "正在保存并渲染图片" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度");
     return (
         <DotMatrixLoader label={label} detail={`等待结果 ${formatElapsed(waitingOnly)}${item?.status === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
@@ -107,7 +107,7 @@ function VideoPendingCard({ video }: { video?: QuickVideoResult }) {
     const progress = typeof video?.progress === "number" && video.progress > 0 ? video.progress : undefined;
     const label = video?.cancelPending ? "取消待确认，正在核对任务…" : video?.phase === "rendering" ? "上游已完成，正在转存并渲染视频" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
     return (
-        <DotMatrixLoader label={label} detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} onDark />
+        <DotMatrixLoader label={video?.error || label} detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} onDark />
     );
 }
 
@@ -118,7 +118,7 @@ function FilePendingCard({ file }: { file?: QuickFileResult }) {
     const renderMs = file?.phase === "rendering" && file.resultReceivedAt ? Math.max(0, now - file.resultReceivedAt) : 0;
     const waitingMs = file?.taskCreatedAt ? Math.max(0, now - file.taskCreatedAt - renderMs) : 0;
     return (
-            <DotMatrixLoader label={file?.cancelPending ? "取消待确认，正在核对任务…" : file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟"} detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
+        <DotMatrixLoader label={file?.error || (file?.cancelPending ? "取消待确认，正在核对任务…" : file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟")} detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
 }
 
@@ -477,6 +477,33 @@ export function ResultCarousel({
     );
 }
 
+function MediaTaskActions({ active, onRetry, onRefresh, onCancel }: {
+    active?: LogMediaResult;
+    onRetry?: (item: LogMediaResult) => void;
+    onRefresh?: (item: LogMediaResult) => void;
+    onCancel?: (item: LogMediaResult) => void;
+}) {
+    if (!active || active.status === "success") return null;
+    return (
+        <div className="flex items-center gap-1">
+            {active.status === "failed" ? (
+                <button type="button" onClick={() => onRetry?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                    <span className={TEXT_MUTED}>重试</span>
+                </button>
+            ) : (
+                <>
+                    <button type="button" onClick={() => onRefresh?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                        <span className={TEXT_MUTED}>刷新</span>
+                    </button>
+                    <button type="button" onClick={() => onCancel?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
+                        <span className={TEXT_MUTED}>取消</span>
+                    </button>
+                </>
+            )}
+        </div>
+    );
+}
+
 /** 视频结果。 */
 export function VideoCarousel({ videos, onDownload, onRetry, onCancel, onRefresh }: { videos: QuickVideoResult[]; onDownload: (url: string) => void; onRetry?: (video: QuickVideoResult) => void; onCancel?: (video: QuickVideoResult) => void; onRefresh?: (video: QuickVideoResult) => void }) {
     const [index, setIndex] = useFollowTail(videos.length);
@@ -504,24 +531,7 @@ export function VideoCarousel({ videos, onDownload, onRetry, onCancel, onRefresh
             footer={
                 <div className="flex flex-col items-center gap-1">
                     <MetaLine meta={active?.meta} />
-                    {active && active.status !== "success" ? (
-                        <div className="flex items-center gap-1">
-                            {active.status === "failed" ? (
-                                <button type="button" onClick={() => onRetry?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                                    <span className={TEXT_MUTED}>重试</span>
-                                </button>
-                            ) : (
-                                <>
-                                    <button type="button" onClick={() => onRefresh?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                                        <span className={TEXT_MUTED}>刷新</span>
-                                    </button>
-                                    <button type="button" onClick={() => onCancel?.(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
-                                        <span className={TEXT_MUTED}>取消</span>
-                                    </button>
-                                </>
-                            )}
-                        </div>
-                    ) : null}
+                    <MediaTaskActions active={active} onRetry={onRetry} onRefresh={onRefresh} onCancel={onCancel} />
                     {active?.status === "success" && active.url ? (
                         <div className="flex items-center gap-1">
                             <button type="button" onClick={() => onDownload(active.url!)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">
@@ -566,6 +576,7 @@ export function FileCarousel({ files, onDownload, onDownloadZip, onRetry, onCanc
             footer={
                 <div className="flex flex-col items-center gap-1">
                     <MetaLine meta={active?.meta} />
+                    <MediaTaskActions active={active} onRetry={onRetry} onRefresh={onRefresh} onCancel={onCancel} />
                     {active?.status === "success" ? (
                         <div className="flex items-center gap-1">
                             <button type="button" onClick={() => onDownload(active)} className="rounded px-1.5 py-1 text-xs transition hover:bg-surface-hover">

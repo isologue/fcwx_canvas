@@ -19,7 +19,7 @@ test("画布用户模型候选首次查询失败：直接报错停止，不按�
     expect(lookups).toBe(2);
 });
 
-test("画布普通协议按用户数量，MJ II 固定 1；管理员渠道模型按渠道协议判断", async () => {
+test("画布普通协议与 Grok 按用户数量，MJ II 固定 1；管理员渠道模型按渠道协议判断", async () => {
     const normal = await resolveCanvasImagePlan({
         model: "um:gpt",
         requestedCount: 4,
@@ -27,6 +27,14 @@ test("画布普通协议按用户数量，MJ II 固定 1；管理员渠道模型
         resolveCandidates: async () => [{ modelId: "one::gpt", apiFormat: "openai" }],
     });
     expect(normal).toEqual({ models: ["one::gpt"], count: 4 });
+
+    const grok = await resolveCanvasImagePlan({
+        model: "um:grok",
+        requestedCount: 4,
+        channels: [],
+        resolveCandidates: async () => [{ modelId: "one::grok-imagine-image-2.0", apiFormat: "grok" }],
+    });
+    expect(grok).toEqual({ models: ["one::grok-imagine-image-2.0"], count: 4 });
 
     const channel = await resolveCanvasImagePlan({
         model: "cred::mj_imagine",

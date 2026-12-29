@@ -5,14 +5,18 @@ import { Check, ChevronRight, Group, Video, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { resolveGenerationModels } from "@/hooks/use-user-model-picker";
-import { requestImageJob, requestImageQuestion, requestMidjourneyActionJob } from "@/services/api/image";
+import { requestImageJob, requestImageQuestion, requestMidjourneyActionJob, validateImageJobConfig } from "@/services/api/image";
+import { assertMidjourneyPricing, captureMidjourneyPricing, matchesMidjourneyQuote, MidjourneyPricingConfirmationError, preferMidjourneyQuote, type MidjourneyQuoteConfirmation } from "@/services/api/midjourney-estimate";
 import { fetchCanvasProject, flushCanvasProjectSaves, queueCanvasProjectSave } from "@/services/api/canvas-projects";
 import { requestAudioJob } from "@/services/api/audio";
-import { requestVideoJob } from "@/services/api/video";
-import { cancelGenerationJob, generationJobFailure, generationJobItemUrl, generationJobItems, generationJobMidjourney, getGenerationJobBySubmitId, isGenerationUnfinishedError, isJobFinished, isSubmissionUncertain, pollGenerationBySubmitId, readGenerationJob, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
-import { defaultConfig, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { requestVideoJob, prepareVideoJobRequest, createVideoReferencePreparation, validateVideoJobConfig, type VideoJobRequest } from "@/services/api/video";
+import { planVideoCandidates } from "@/lib/video-config";
+import { clampVideoSeconds, videoTier } from "@/lib/media-size";
+import { assertImagePricingProtocol, loadUserModelProtocol, modelProtocolPendingText, readModelProtocol, resolvePricedGenerationModels, synchronizeImageCandidateChannels, type ModelProtocol } from "@/hooks/use-model-protocol";
+import { cancelGenerationJob, GenerationJobTerminalError, generationJobFailure, generationJobItemUrl, generationJobItems, generationJobMidjourney, getGenerationJobBySubmitId, isExpiredSubmissionError, isGenerationUnfinishedError, isJobFinished, isSubmissionUncertain, pollGenerationBySubmitId, readGenerationJob, type GenerationJobItem, type GenerationJobView } from "@/services/api/generation-jobs";
+import { defaultConfig, resolveModelForCapability, resolveModelRequestConfig, type AiConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
-import { createVideoThumbnail, resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
+import { createVideoThumbnail, getImageBlob, resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { storageFileUrl } from "@/services/storage-url";
 import { registerGeneratedTextResource } from "@/services/api/resources";
@@ -26,7 +30,7 @@ import { resolveCanvasImagePlan } from "@/lib/canvas/canvas-generation-plan";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { isUserModelValue, resolveUserModelCandidates, userModelIdOf } from "@/stores/use-user-model-store";
+import { estimateUserModelCost, findUserModel, isUserModelValue, resolveUserModelCandidates, userModelIdOf, useUserModelStore } from "@/stores/use-user-model-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
@@ -34,6 +38,7 @@ import { focusViewportForNode } from "@/lib/canvas/canvas-node-geometry";
 import { getGroupResourceNodes, isCanvasReferenceNode } from "@/lib/canvas/canvas-resource-references";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { useTranslation } from "react-i18next";
+import { useConfirmGenerationCancel } from "@/hooks/use-confirm-generation-cancel";
 import { createCanvasGroupAssetData, getCanvasGroupAssetCover, instantiateCanvasGroupAsset } from "@/lib/canvas/canvas-group-asset";
 import { App, Button, Input, Modal } from "antd";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
@@ -47,7 +52,7 @@ import { CanvasNodeCropDialog, type CanvasImageCropRect } from "@/components/can
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
-import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, hydrateNodeGenerationContext, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
+import { canvasNodePrompt, canvasNodeGenerationMode, buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, canRetryCanvasImageWithEmptyPrompt, hasNodeGenerationInput, hydrateNodeGenerationContext, restoreNodeGenerationContext, resolveCanvasImageReferences, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-hover-toolbar";
 import { InfiniteCanvas } from "@/components/canvas/infinite-canvas";
 import { Minimap } from "@/components/canvas/canvas-mini-map";
@@ -65,7 +70,7 @@ import { usePluginHost } from "@/views/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasNodes, exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { takeBufferedPasteFiles } from "@/lib/canvas/canvas-paste-buffer";
-import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
+import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, referenceUrl, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { findContainingGroupId, findGroupDropTarget, getConnectionTargetAnchor, isHiddenBatchChild, isHiddenBatchConnectionEndpoint, nodeBounds, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import {
     audioExtension,
@@ -75,6 +80,7 @@ import {
     findRetrySourceNode,
     generationReferenceUrls,
     getGenerationCount,
+    getTextGenerationCount,
     getInputSummary,
     hydrateAssistantImages,
     hydrateCanvasImages,
@@ -121,14 +127,36 @@ type BackgroundCanvasTaskOutcome =
     | { kind: "paused" };
 
 type CanvasTaskOwner = { nodeId: string; task: CanvasGenerationTaskMetadata; operationId?: string };
-type CanvasOperationHandoff = { owner?: CanvasTaskOwner; outcome?: BackgroundCanvasTaskOutcome; cancellationPending: boolean; requestStarted?: boolean; rejected?: string; submission?: AbortController };
+type CanvasOperationHandoff = { owner?: CanvasTaskOwner; outcome?: BackgroundCanvasTaskOutcome; cancellationPending: boolean; cancelInFlight?: boolean; requestStarted?: boolean; rejected?: string; quote?: MidjourneyQuoteConfirmation; submission?: AbortController };
 const backgroundCanvasTaskKeys = new Set<string>();
 const backgroundCanvasTaskKey = (projectId: string, { nodeId, task, operationId }: CanvasTaskOwner) => `${projectId}:${nodeId}:${task.id}:${operationId || ""}`;
 const canvasOperationHandoffs = new Map<string, CanvasOperationHandoff>();
 const canvasOperationKey = (projectId: string, nodeId: string, operationId: string) => `${projectId}:${nodeId}:${operationId}`;
+type CanvasTextHandoff = {
+    projectId: string; userId?: string; nodeId: string; metadata: CanvasNodeMetadata;
+    request: CanvasGenerationRequest; content: string;
+    progressFrame?: number;
+    outcome?: { status: "success" | "error"; errorDetails?: string };
+};
+const canvasTextHandoffs = new Map<string, CanvasTextHandoff>();
+
+function beginCanvasTextHandoff(projectId: string, userId: string | undefined, nodeId: string, metadata: CanvasNodeMetadata, request: CanvasGenerationRequest) {
+    const handoff: CanvasTextHandoff = { projectId, userId, nodeId, metadata, request, content: metadata.content || "" };
+    canvasTextHandoffs.set(JSON.stringify([userId, projectId, nodeId]), handoff);
+    return handoff;
+}
 
 function notifyCanvasHandoff(projectId: string, nodeId: string, operationId?: string) {
     window.dispatchEvent(new CustomEvent("fcwx:canvas-task-handoff", { detail: { projectId, nodeId, operationId } }));
+}
+
+function notifyCanvasTextProgress(handoff: CanvasTextHandoff) {
+    if (handoff.progressFrame !== undefined) return;
+    handoff.progressFrame = window.requestAnimationFrame(() => {
+        handoff.progressFrame = undefined;
+        if (canvasTextHandoffs.get(JSON.stringify([handoff.userId, handoff.projectId, handoff.nodeId])) === handoff)
+            notifyCanvasHandoff(handoff.projectId, handoff.nodeId, handoff.metadata.generationOperationId);
+    });
 }
 
 function ownsCanvasTask(node: CanvasNodeData | undefined, owner: CanvasTaskOwner) {
@@ -141,7 +169,7 @@ function bindCanvasTask(node: CanvasNodeData, owner: CanvasTaskOwner, cancelling
     if (node.id !== owner.nodeId || !md || md.generationOperationId !== owner.operationId) return node;
     if (md.generationTask ? md.generationTask.id !== owner.task.id : !md.generationSubmissionPending) return node;
     const task: CanvasGenerationTaskMetadata = { ...owner.task, phase: cancelling ? "cancelling" : "waiting" };
-    return { ...node, metadata: { ...md, status: cancelling ? NODE_STATUS_IDLE : NODE_STATUS_LOADING, generationTask: task, generationSubmissionPending: false, generationCancellationPending: cancelling, errorDetails: undefined } };
+    return { ...node, metadata: { ...md, status: cancelling ? NODE_STATUS_IDLE : NODE_STATUS_LOADING, generationTask: task, midjourneyQuote: undefined, generationSubmissionPending: false, generationSubmitPhase: undefined, generationCancellationPending: cancelling, errorDetails: undefined } };
 }
 
 type CanvasClipboard = {
@@ -155,6 +183,8 @@ type ConnectionDropTarget = {
 };
 
 type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> & {
+    /** 只用于历史回放：交付前占位首次合并产物时需要适配尺寸，随后清除此标记。 */
+    pendingNodeIds?: string[];
     chatSessions: CanvasAssistantSession[];
     activeChatId: string | null;
     backgroundMode: CanvasBackgroundMode;
@@ -170,6 +200,11 @@ type CanvasGenerationRequest = {
     controller: AbortController;
     operationId?: string;
     owner?: CanvasTaskOwner;
+    platformCharged?: boolean;
+    billingPending?: boolean;
+    invalidated?: boolean;
+    onSubmitted?: () => void;
+    validateSubmission?: () => void;
 };
 
 const VIDEO_NODE_MAX_WIDTH = 420;
@@ -201,6 +236,82 @@ function mediaFromJobItem(kind: "image" | "video" | "audio", item: GenerationJob
     return { url, storageKey: item.storageKey, bytes: item.bytes, mimeType: item.mimeType || "video/mp4", width: item.width, height: item.height };
 }
 
+function summarizeCanvasTextBatch(nodes: CanvasNodeData[], sourceId: string, batchId?: string) {
+    if (!batchId) return nodes;
+    const siblings = nodes.filter((node) => node.type === CanvasNodeType.Text && node.metadata?.generationSourceNodeId === sourceId && node.metadata.generationBatchId === batchId);
+    const failed = siblings.find((node) => node.metadata?.status === NODE_STATUS_ERROR);
+    const status = failed ? NODE_STATUS_ERROR : siblings.some((node) => node.metadata?.status === NODE_STATUS_LOADING) ? NODE_STATUS_LOADING
+        : siblings.length && siblings.every((node) => node.metadata?.status === NODE_STATUS_SUCCESS) ? NODE_STATUS_SUCCESS : NODE_STATUS_IDLE;
+    return nodes.map((node) => node.id === sourceId && node.metadata?.generationOperationId === batchId
+        ? { ...node, metadata: { ...node.metadata, status, errorDetails: failed?.metadata?.errorDetails } } : node);
+}
+
+function ownsCanvasTextHandoff(node: CanvasNodeData, handoff: CanvasTextHandoff) {
+    const md = node.metadata, original = handoff.metadata;
+    return node.type === CanvasNodeType.Text && Boolean(md?.generationTextPending) && md?.generationOperationId === original.generationOperationId
+        && md?.generationBatchId === original.generationBatchId && md?.generationSourceNodeId === original.generationSourceNodeId
+        && md?.prompt === original.prompt && md?.generationPrompt === original.generationPrompt;
+}
+
+// 回收只能基于实际成功的保存快照；同节点的新登记不能被旧 PUT 回执删除。
+function canvasTextSaveReceipt(nodes: CanvasNodeData[], projectId: string, userId?: string) {
+    const completed = [...canvasTextHandoffs].filter(([, handoff]) => {
+        if (handoff.projectId !== projectId || handoff.userId !== userId || (!handoff.outcome && !handoff.request.invalidated && !handoff.request.controller.signal.aborted)) return false;
+        const node = nodes.find((item) => item.id === handoff.nodeId);
+        return !node || node.metadata?.generationOperationId !== handoff.metadata.generationOperationId || !node.metadata?.generationTextPending;
+    });
+    return () => completed.forEach(([key, handoff]) => { if (canvasTextHandoffs.get(key) === handoff) canvasTextHandoffs.delete(key); });
+}
+
+// 只把已发送文本交给仍持有原操作、原输入和已生成正文的目标，不回写旧页面整份项目。
+function applyCanvasTextHandoffs(nodes: CanvasNodeData[], projectId: string, userId?: string, stopping?: Set<CanvasGenerationRequest>) {
+    let next = nodes;
+    for (const handoff of canvasTextHandoffs.values()) {
+        if (handoff.projectId !== projectId || handoff.userId !== userId || handoff.request.invalidated
+            || (stopping ? !stopping.has(handoff.request) : handoff.request.controller.signal.aborted)) continue;
+        const target = next.find((node) => node.id === handoff.nodeId), md = target?.metadata;
+        if (!target || !md || !ownsCanvasTextHandoff(target, handoff)) continue;
+        const ownsContent = (md.content || "") === (md.generationTextContent ?? handoff.metadata.content ?? "");
+        const status = handoff.outcome?.status || NODE_STATUS_LOADING, errorDetails = handoff.outcome?.errorDetails;
+        const content = ownsContent ? handoff.content : md.content, generationTextPending = handoff.outcome ? undefined : true;
+        const generationTextContent = handoff.outcome ? undefined : ownsContent ? handoff.content : md.generationTextContent;
+        if (md.content === content && md.status === status && md.errorDetails === errorDetails
+            && md.generationTextPending === generationTextPending && md.generationTextContent === generationTextContent) continue;
+        next = next.map((node) => node === target ? { ...node, type: CanvasNodeType.Text, metadata: { ...md, content, status, errorDetails, generationTextPending, generationTextContent } } : node);
+        if (md.generationSourceNodeId) next = summarizeCanvasTextBatch(next, md.generationSourceNodeId, md.generationBatchId);
+    }
+    return next;
+}
+
+// 依据来源和批次汇总，不依赖受理后已清除的报价；转独立操作时传入替换前的结果。
+function clearCanvasOrphanedQuoteError(nodes: CanvasNodeData[], result: CanvasNodeData) {
+    const md = result.metadata;
+    if (result.type !== CanvasNodeType.Image || !md?.generationSourceNodeId || !md.generationBatchId) return nodes;
+    if (!nodes.some((node) => node.id === md.generationSourceNodeId && node.metadata?.generationQuotePendingBatchId === md.generationBatchId)) return nodes;
+    const siblings = nodes.filter((node) => node.metadata?.generationSourceNodeId === md.generationSourceNodeId && node.metadata?.generationBatchId === md.generationBatchId);
+    const failed = siblings.find((node) => node.metadata?.status === NODE_STATUS_ERROR);
+    const status = failed ? NODE_STATUS_ERROR : siblings.some((node) => node.metadata?.status === NODE_STATUS_LOADING || node.metadata?.generationTask || node.metadata?.generationSubmissionPending) ? NODE_STATUS_LOADING
+        : siblings.some((node) => node.metadata?.status === NODE_STATUS_SUCCESS) ? NODE_STATUS_SUCCESS : NODE_STATUS_IDLE;
+    return nodes.map((node) => node.id === md.generationSourceNodeId && node.type === CanvasNodeType.Config && node.metadata?.generationOperationId === md.generationBatchId
+        ? { ...node, metadata: { ...node.metadata, status, errorDetails: failed?.metadata?.errorDetails,
+            generationQuotePendingBatchId: node.metadata?.generationQuotePendingBatchId === md.generationBatchId || status === NODE_STATUS_LOADING || failed?.metadata?.midjourneyQuote ? md.generationBatchId : undefined } } : node);
+}
+
+const canvasGenerationVersion = (node?: CanvasNodeData) => node?.metadata?.generationOperationId || node?.metadata?.generationBatchId;
+const canvasGenerationBeforeDelivery = (node: CanvasNodeData) => Boolean(node.metadata?.status === NODE_STATUS_LOADING || node.metadata?.generationTask || node.metadata?.generationSubmissionPending || node.metadata?.generationCancellationPending);
+const CANVAS_GENERATION_RUNTIME_FIELDS = ["status", "errorDetails", "midjourneyQuote", "generationQuotePendingBatchId", "generationPreparationPending", "generationTextPending", "generationTextContent", "generationTask", "generationSubmissionPending", "generationSubmitPhase", "generationCancellationPending", "generationSubmitId", "waitingDurationMs", "renderDurationMs", "mj"] as const;
+const CANVAS_GENERATION_RESULT_FIELDS = ["content", "storageKey", "mimeType", "bytes", "naturalWidth", "naturalHeight", "durationMs", "originalStorageKey", "originalBytes", "originalMimeType", "videoCodec", "transcoded", "videoUnsupported", "images", "primaryImageId"] as const;
+
+// 配置节点只控制当前批次；旧批次由结果节点自己的停止入口独立控制。
+function canvasGenerationStopNodes(nodes: CanvasNodeData[], nodeId: string) {
+    const operationId = nodes.find((node) => node.id === nodeId)?.metadata?.generationOperationId;
+    return nodes.filter((node) => {
+        const md = node.metadata;
+        const inScope = node.id === nodeId || Boolean(operationId && md?.generationSourceNodeId === nodeId && md.generationBatchId === operationId);
+        return inScope && Boolean(md?.generationCancellationPending || md?.generationSubmissionPending || (md?.generationTask && md.status === NODE_STATUS_LOADING));
+    });
+}
+
 export default function CanvasPage() {
     const [mounted, setMounted] = useState(false);
 
@@ -226,6 +337,7 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
 
 function InfiniteCanvasPage() {
     const { message, modal } = App.useApp();
+    const confirmGenerationCancel = useConfirmGenerationCancel();
     // 画布内节点侧栏的展开状态，收起时在左边缘显示一个 hover 把手。
     const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const openSidePanel = useCanvasSidePanelStore((state) => state.openPanel);
@@ -316,6 +428,7 @@ function InfiniteCanvasPage() {
     const [pluginManagerOpen, setPluginManagerOpen] = useState(false);
     const [cropNodeId, setCropNodeId] = useState<string | null>(null);
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
+    const maskEditPreparationRef = useRef<{ key: string; controller: AbortController } | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
     const [upscaleNodeId, setUpscaleNodeId] = useState<string | null>(null);
     const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
@@ -352,6 +465,7 @@ function InfiniteCanvasPage() {
     const pendingConnectionCreateRef = useRef(pendingConnectionCreate);
     const generationRequestsRef = useRef(new Map<string, CanvasGenerationRequest>());
     const canvasUnmountedRef = useRef(false);
+    const [canvasHandoffVersion, setCanvasHandoffVersion] = useState(0);
     const canvasTaskTimersRef = useRef(new Map<string, number>());
     const activeCanvasTaskIdsRef = useRef(new Set<string>());
     // 当前实例正在 await 的 jobId：这些任务的完成由等待方处理，轮询只做兜底展示。
@@ -363,6 +477,8 @@ function InfiniteCanvasPage() {
     // 查询失败按任务与操作版本累计，达到上限只暂停续查。
     const canvasPollErrorsRef = useRef(new Map<string, number>());
     const resumedCanvasTaskIdsRef = useRef(new Set<string>());
+    // 刷新后的查号不属于本页提交准备；超时暂停后仍须保留原操作/提交号的归属。
+    const recoveringCanvasSubmissionsRef = useRef(new Map<string, { operationId?: string; submitId: string }>());
     const pollCanvasTaskRef = useRef<(nodeId: string, manual?: boolean) => Promise<void>>(async () => undefined);
     // 失败节点「重试」走原 MJ 动作：handleRetryNode 在 handleMjAction 之前定义，用 ref 转发。
     const mjActionRetryRef = useRef<((node: CanvasNodeData, button: { customId: string; label: string }) => Promise<void>) | null>(null);
@@ -370,6 +486,7 @@ function InfiniteCanvasPage() {
     const createHistoryEntry = useCallback(
         (): CanvasHistoryEntry => ({
             nodes: nodesRef.current,
+            pendingNodeIds: nodesRef.current.filter(canvasGenerationBeforeDelivery).map((node) => node.id),
             connections: connectionsRef.current,
             chatSessions,
             activeChatId,
@@ -390,27 +507,33 @@ function InfiniteCanvasPage() {
     );
 
     // 新节点和连线可能仍在 React 队列中，等项目保存 effect 取得同一次提交的完整快照。
-    const pendingIntentSaves = useRef(new Map<string, (saved: boolean) => void>());
-    const persistCanvasTaskIntent = useCallback(async (nodeId: string, operationId: string) => {
+    const pendingIntentSaves = useRef(new Map<string, { submitId: string; phase: "preparing" | "submitting"; resolve: (saved: boolean) => void }>());
+    const persistCanvasTaskIntent = useCallback(async (nodeId: string, operationId: string, submitId: string, phase: "preparing" | "submitting") => {
+        const request = generationRequestsRef.current.get(nodeId);
+        if (canvasUnmountedRef.current || request?.invalidated || request?.controller.signal.aborted || (request?.operationId && request.operationId !== operationId)) throw new Error("生成已取消");
         const key = canvasOperationKey(projectId, nodeId, operationId);
         let resolveSaved!: (saved: boolean) => void;
-        const queued = new Promise<boolean>((resolve) => { resolveSaved = resolve; pendingIntentSaves.current.set(key, resolve); });
+        const queued = new Promise<boolean>((resolve) => { resolveSaved = resolve; pendingIntentSaves.current.set(key, { submitId, phase, resolve }); });
         setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId
-            ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, generationTask: undefined, generationSubmissionPending: true, generationCancellationPending: false } }
+            ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, generationTask: undefined, generationSubmissionPending: true, generationSubmitId: submitId, generationSubmitPhase: phase, generationCancellationPending: false } }
             : node));
         try {
             if (!await queued) throw new Error("生成已取消");
             await flushCanvasProjectSaves(projectId);
         } catch (error) {
-            if (pendingIntentSaves.current.get(key) === resolveSaved) pendingIntentSaves.current.delete(key);
+            if (pendingIntentSaves.current.get(key)?.resolve === resolveSaved) pendingIntentSaves.current.delete(key);
+            // 保存失败可以确定本次尚未 POST；不能留下待提交标记阻止配置重试或刷新恢复。
+            if (!canvasUnmountedRef.current) setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && node.metadata?.generationSubmitId === submitId && node.metadata?.generationSubmitPhase === phase && !node.metadata.generationTask
+                ? { ...node, metadata: { ...node.metadata, generationSubmissionPending: false, generationSubmitPhase: undefined, generationCancellationPending: false } } : node));
             throw error;
         }
     }, [projectId]);
 
-    const startGenerationRequest = useCallback((targetNodeId: string, originNodeId: string, runningId = originNodeId, controller = new AbortController()) => {
+    const startGenerationRequest = useCallback((targetNodeId: string, originNodeId: string, runningId = originNodeId, controller = new AbortController(), onSubmitted?: () => void, validateSubmission?: () => void) => {
+        const inheritedSubmission = onSubmitted || generationRequestsRef.current.get(runningId)?.onSubmitted;
         const previous = generationRequestsRef.current.get(targetNodeId);
         if (previous?.controller !== controller) previous?.controller.abort();
-        generationRequestsRef.current.set(targetNodeId, { targetNodeId, originNodeId, runningNodeId: runningId, controller });
+        generationRequestsRef.current.set(targetNodeId, { targetNodeId, originNodeId, runningNodeId: runningId, controller, onSubmitted: inheritedSubmission, validateSubmission: validateSubmission || generationRequestsRef.current.get(runningId)?.validateSubmission });
         return controller;
     }, []);
 
@@ -455,7 +578,7 @@ function InfiniteCanvasPage() {
             const target = prev.find((node) => node.id === nodeId);
             if (!target || !ownsCanvasTask(target, owner)) return prev;
             const batchRootId = target.metadata?.batchRootId;
-            return prev.map((node) => {
+            const next = prev.map((node) => {
                 const batchCover = node.id === batchRootId && node.metadata?.generationOperationId === operationId && !node.metadata?.primaryImageId && !node.metadata?.generationTask;
                 if (node.id !== nodeId && !(batchCover && outcome.kind === "image")) return node;
                 // 取消确认中的节点原本是 idle；暂停后也要显示「刷新结果」，保留取消上下文直到确认终态。
@@ -467,7 +590,7 @@ function InfiniteCanvasPage() {
                     const video = outcome.video;
                     const size = fitNodeSize(video.width || node.width, video.height || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                     const position = { x: node.position.x + (node.width - size.width) / 2, y: node.position.y + (node.height - size.height) / 2 };
-                    return { ...node, ...size, position, metadata: { ...metadata, ...videoMetadata(video) } };
+                    return { ...node, ...size, position, metadata: { ...metadata, ...videoMetadata(video), generationOperationId: operationId } };
                 }
                 if (outcome.kind === "audio") {
                     return { ...node, metadata: { ...metadata, ...audioMetadata(outcome.audio) } };
@@ -477,8 +600,9 @@ function InfiniteCanvasPage() {
                 const bounds = center ? NODE_DEFAULT_SIZE[CanvasNodeType.Image] : node;
                 const size = fitNodeSize(image.width, image.height, bounds.width, bounds.height);
                 const position = center ? { x: node.position.x + (node.width - size.width) / 2, y: node.position.y + (node.height - size.height) / 2 } : node.position;
-                return { ...node, ...size, position, metadata: { ...metadata, ...imageMetadata(image), ...(batchCover ? { primaryImageId: nodeId } : {}) } };
+                return { ...node, ...size, position, metadata: { ...metadata, ...imageMetadata(image), generationOperationId: operationId, ...(batchCover ? { primaryImageId: nodeId } : {}) } };
             });
+            return clearCanvasOrphanedQuoteError(next, target);
         });
     }, []);
 
@@ -487,6 +611,8 @@ function InfiniteCanvasPage() {
         backgroundCanvasTaskKeys.delete(key);
         canvasPollErrorsRef.current.delete(key);
         const operationKey = canvasOperationKey(projectId, owner.nodeId, owner.operationId || "");
+        const current = canvasOperationHandoffs.get(operationKey);
+        if (current?.owner && current.owner.task.id !== owner.task.id) return;
         if (!canvasUnmountedRef.current) {
             applyCanvasOutcome(owner, outcome);
             canvasOperationHandoffs.delete(operationKey);
@@ -508,13 +634,26 @@ function InfiniteCanvasPage() {
             return;
         }
         if (rejected) {
+            const quote = handoff.quote;
             canvasOperationHandoffs.delete(operationKey);
             setNodes((prev) => prev.map((item) => item.id === nodeId && item.metadata?.generationOperationId === operationId && item.metadata.generationSubmissionPending && !item.metadata.generationTask
-                ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: rejected } } : item));
+                ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, generationSubmissionPending: false, generationSubmitPhase: undefined, generationCancellationPending: false, errorDetails: rejected, ...(quote ? { midjourneyQuote: quote } : {}) } } : item));
             return;
         }
-        if (!owner) return;
-        setNodes((prev) => prev.map((item) => bindCanvasTask(item, owner, cancellationPending)));
+        if (!owner) {
+            // 只有仍在等原 POST/查号的旧实例才能阻止接管；对象残留不代表还有等待者。
+            if (!handoff.submission) {
+                canvasOperationHandoffs.delete(operationKey);
+                resumedCanvasTaskIdsRef.current.delete(nodeId);
+                setCanvasHandoffVersion((version) => version + 1);
+            }
+            return;
+        }
+        setNodes((prev) => {
+            const next = prev.map((item) => bindCanvasTask(item, owner, cancellationPending));
+            const target = next.find((item) => ownsCanvasTask(item, owner));
+            return target ? clearCanvasOrphanedQuoteError(next, target) : next;
+        });
         if (outcome) {
             canvasOperationHandoffs.delete(operationKey);
             return applyCanvasOutcome(owner, outcome);
@@ -547,18 +686,41 @@ function InfiniteCanvasPage() {
             : { kind: "video", video: media as UploadedFile });
     }, [finishCanvasTask]);
 
+    // 创建等待、提交号核对与恢复轮询共用终态规则，并在响应到达时读取同任务的最新取消意图。
+    const settleCanvasJobTerminal = useCallback((owner: CanvasTaskOwner, job: GenerationJobView, cancellationPending = false) => {
+        if (job.id !== owner.task.id || !isJobFinished(job)) return;
+        if (job.status === "succeeded") {
+            applyCanvasJobMedia(owner, job);
+            return "succeeded";
+        }
+        const handoff = canvasOperationHandoffs.get(canvasOperationKey(projectId, owner.nodeId, owner.operationId || ""));
+        const node = nodesRef.current.find((item) => item.id === owner.nodeId);
+        const cancelling = cancellationPending || (handoff?.owner?.task.id === owner.task.id && handoff.cancellationPending)
+            || (ownsCanvasTask(node, owner) && node?.metadata?.generationCancellationPending);
+        const outcome: BackgroundCanvasTaskOutcome = job.status === "cancelled" && cancelling
+            ? { kind: "cancelled" } : { kind: "error", error: generationJobFailure(job) };
+        finishCanvasTask(owner, outcome);
+        return outcome.kind;
+    }, [applyCanvasJobMedia, finishCanvasTask, projectId]);
+
     // 已停止的节点只接受同一操作的取消响应；取消未确认时恢复原任务，而不是重建任务。
     const settleCanceledCanvasTask = useCallback((owner: CanvasTaskOwner) => {
         const { nodeId, task } = owner;
         const operationKey = canvasOperationKey(projectId, nodeId, owner.operationId || "");
-        const handoff = { owner, cancellationPending: true };
+        const previous = canvasOperationHandoffs.get(operationKey);
+        if (previous?.owner?.task.id === task.id) {
+            // 原等待者仍持有旧记录，让它也能识别跨页确认的停止；真实取消在途时复用，不并发发送。
+            previous.cancellationPending = true;
+            if (previous.cancelInFlight) return;
+        }
+        const handoff: CanvasOperationHandoff = { owner, cancellationPending: true, cancelInFlight: true };
         canvasOperationHandoffs.set(operationKey, handoff);
         const key = backgroundCanvasTaskKey(projectId, owner);
         backgroundCanvasTaskKeys.add(key);
         const stillCurrent = () => canvasOperationHandoffs.get(operationKey) === handoff;
         const stillCancelling = () => {
             const node = nodesRef.current.find((item) => item.id === nodeId);
-            return Boolean(node?.metadata?.generationCancellationPending && node.metadata.generationOperationId === owner.operationId);
+            return Boolean(ownsCanvasTask(node, owner) && node?.metadata?.generationCancellationPending);
         };
         const keepCancellingAndPoll = () => {
             if (!stillCurrent()) return;
@@ -570,12 +732,14 @@ function InfiniteCanvasPage() {
                 return notifyCanvasHandoff(projectId, nodeId, owner.operationId);
             }
             const node = nodesRef.current.find((item) => item.id === nodeId);
-            if (node?.metadata?.generationOperationId !== owner.operationId) {
+            // 查号取消后的绑定可能仍排在 React 更新队列中；只拒绝明确换操作/换任务。
+            if (!node || node.metadata?.generationOperationId !== owner.operationId || (node.metadata?.generationTask && !ownsCanvasTask(node, owner))) {
                 backgroundCanvasTaskKeys.delete(key);
                 canvasOperationHandoffs.delete(operationKey);
                 return;
             }
             setNodes((prev) => prev.map((item) => {
+                if (!ownsCanvasTask(item, owner)) return item;
                 const bound = bindCanvasTask(item, owner, false);
                 return { ...bound, metadata: { ...bound.metadata, generationCancellationPending: true } };
             }));
@@ -583,22 +747,9 @@ function InfiniteCanvasPage() {
         };
         const retryDelays = [1_000, 2_000, 4_000, 8_000];
         const applyCancelResult = (job: GenerationJobView) => {
-            if (job.id !== task.id) return false;
-            if (job.status === "succeeded") {
-                applyCanvasJobMedia(owner, job);
-                return true;
-            }
-            if (job.status === "cancelled") {
-                finishCanvasTask(owner, { kind: "cancelled" });
-                return true;
-            }
-            if (job.status === "failed") {
-                const error = generationJobFailure(job);
-                finishCanvasTask(owner, { kind: "error", error });
-                message.error(error);
-                return true;
-            }
-            return false;
+            if (!settleCanvasJobTerminal(owner, job, true)) return false;
+            if (job.status === "failed") message.error(generationJobFailure(job));
+            return true;
         };
         const scheduleRetry = (delayIndex: number) => {
             const delay = retryDelays[delayIndex];
@@ -608,13 +759,16 @@ function InfiniteCanvasPage() {
             }
             window.setTimeout(() => {
                 if (!stillCurrent() || !stillCancelling()) return;
+                handoff.cancelInFlight = true;
                 void cancelGenerationJob(task.id).then((job) => {
+                    handoff.cancelInFlight = false;
                     if (!stillCurrent()) return;
                     if (applyCancelResult(job)) return;
                     // queued/running：保留取消待确认，继续轮询并退避重试取消。
                     keepCancellingAndPoll();
                     scheduleRetry(delayIndex + 1);
                 }).catch(() => {
+                    handoff.cancelInFlight = false;
                     if (!stillCurrent()) return;
                     keepCancellingAndPoll();
                     scheduleRetry(delayIndex + 1);
@@ -622,18 +776,20 @@ function InfiniteCanvasPage() {
             }, delay);
         };
         void cancelGenerationJob(task.id).then((job) => {
+            handoff.cancelInFlight = false;
             if (!stillCurrent()) return;
             if (applyCancelResult(job)) return;
             // queued/running：保留取消意图并继续轮询，同时按 1/2/4/8 秒退避重试取消。
             keepCancellingAndPoll();
             scheduleRetry(0);
         }).catch(() => {
+            handoff.cancelInFlight = false;
             if (!stillCurrent()) return;
             keepCancellingAndPoll();
             message.warning("取消请求失败，任务可能仍在执行，正在重试取消");
             scheduleRetry(0);
         });
-    }, [applyCanvasJobMedia, finishCanvasTask, message, projectId, scheduleCanvasTaskPoll]);
+    }, [message, projectId, scheduleCanvasTaskPoll, settleCanvasJobTerminal]);
 
     // 续查后端任务：用于「刷新结果」按钮，以及刷新/重进画布后接管仍在执行的任务。
     const pollCanvasGenerationTask = useCallback(async (nodeId: string, manual = false) => {
@@ -657,6 +813,7 @@ function InfiniteCanvasPage() {
             canvasPollErrorsRef.current.delete(key);
             if (!isJobFinished(job)) {
                 if (metadata.generationCancellationPending) setNodes((prev) => prev.map((item) => {
+                    if (!ownsCanvasTask(item, owner)) return item;
                     const bound = bindCanvasTask(item, owner, false);
                     return { ...bound, metadata: { ...bound.metadata, generationCancellationPending: true } };
                 }));
@@ -667,9 +824,7 @@ function InfiniteCanvasPage() {
             if (!isJobFinished(job)) {
                 scheduleCanvasTaskPoll(nodeId, owner);
                 if (manual) message.info(job.progress ? `当前进度 ${job.progress}%` : "任务仍在处理中");
-            } else if (job.status === "succeeded") applyCanvasJobMedia(owner, job);
-            else if (job.status === "cancelled" && metadata.generationCancellationPending) finishCanvasTask(owner, { kind: "cancelled" });
-            else finishCanvasTask(owner, { kind: "error", error: job.status === "cancelled" ? "生成请求已取消，请重新生成" : generationJobFailure(job) });
+            } else settleCanvasJobTerminal(owner, job);
         } catch (error) {
             if (!stillCurrent()) return;
             if (!awaitedCanvasJobIdsRef.current.has(task.id)) {
@@ -686,7 +841,7 @@ function InfiniteCanvasPage() {
                 backgroundCanvasTaskKeys.delete(key);
             }
         }
-    }, [applyCanvasJobMedia, clearCanvasTaskTimer, finishCanvasTask, message, projectId, scheduleCanvasTaskPoll, updateCanvasJobProgress]);
+    }, [clearCanvasTaskTimer, finishCanvasTask, message, projectId, scheduleCanvasTaskPoll, settleCanvasJobTerminal, updateCanvasJobProgress]);
 
     useLayoutEffect(() => {
         pollCanvasTaskRef.current = pollCanvasGenerationTask;
@@ -696,9 +851,12 @@ function InfiniteCanvasPage() {
     const runCanvasMediaJob = useCallback(async (
         nodeId: string, operationId: string, parentSignal: AbortSignal, models: string[],
         details: Pick<CanvasGenerationTaskMetadata, "kind" | "referenceImageCount" | "hasMask">,
-        request: (model: string, options: { signal: AbortSignal; submitId?: string; onSubmitted: (job: GenerationJobView) => void; onProgress: (job: GenerationJobView) => void; onPostStarted?: () => void }) => Promise<{ job: GenerationJobView }>,
+        request: (model: string, options: { signal: AbortSignal; submitId?: string; onSubmitted: (job: GenerationJobView) => void; onProgress: (job: GenerationJobView) => void; onPostStarted?: () => void; onBeforePost?: () => Promise<void> }) => Promise<{ job: GenerationJobView }>,
     ) => {
         if (parentSignal.aborted || canvasUnmountedRef.current) throw new Error("生成已取消");
+        const requestEntry = generationRequestsRef.current.get(nodeId);
+        // 新结果可能尚在 React 队列，删除标记独立于 nodesRef 是否已经挂载。
+        if (requestEntry?.invalidated) throw new Error("生成已取消");
         if (!models.length) throw new Error("这个模型暂时没有可用渠道，请联系管理员");
         // 每次提交意图在第一次 POST 前分配 submitId，并随节点意图一起保存：
         // 整页重载后没有回调，仍能按这个键只读核对服务端是否已建任务。
@@ -714,21 +872,24 @@ function InfiniteCanvasPage() {
         const signal = AbortSignal.any([parentSignal, submission.signal]);
         const handoff: CanvasOperationHandoff = { cancellationPending: false, submission };
         canvasOperationHandoffs.set(operationKey, handoff);
-        const requestEntry = generationRequestsRef.current.get(nodeId);
         if (requestEntry?.controller.signal === parentSignal) requestEntry.operationId = operationId;
         try {
-            await persistCanvasTaskIntent(nodeId, operationId);
+            await persistCanvasTaskIntent(nodeId, operationId, baseSubmitId, "preparing");
             const current = nodesRef.current.find((node) => node.id === nodeId)?.metadata;
             if (signal.aborted || current?.generationOperationId !== operationId || !current.generationSubmissionPending) throw new Error("生成已取消");
         } catch (error) {
-            canvasOperationHandoffs.delete(operationKey);
+            if (canvasUnmountedRef.current) {
+                handoff.rejected = error instanceof Error ? error.message : "任务提交失败";
+                notifyCanvasHandoff(projectId, nodeId, operationId);
+            } else canvasOperationHandoffs.delete(operationKey);
             throw error;
         }
         const createdAt = Date.now();
         const bindSubmittedJob = (created: GenerationJobView, submitted: { owner?: CanvasTaskOwner }, model: string) => {
-            const task: CanvasGenerationTaskMetadata = { ...details, id: created.id, provider: "job", model: created.model || model, createdAt, phase: "waiting" };
+            const task: CanvasGenerationTaskMetadata = { ...details, id: created.id, provider: "job", model: created.model || model, createdAt, phase: "waiting", platformCharged: created.platformCharged };
             const owner = { nodeId, task, operationId };
             submitted.owner = owner;
+            requestEntry?.onSubmitted?.();
             handoff.owner = owner;
             handoff.submission = undefined;
             awaitedCanvasJobIdsRef.current.add(task.id);
@@ -739,21 +900,40 @@ function InfiniteCanvasPage() {
             const cancelling = signal.aborted || handoff.cancellationPending;
             if (cancelling) settleCanceledCanvasTask(owner);
             if (canvasUnmountedRef.current) notifyCanvasHandoff(projectId, nodeId, operationId);
-            else setNodes((prev) => prev.map((node) => bindCanvasTask(node, owner, cancelling)));
+            else setNodes((prev) => {
+                const next = prev.map((node) => bindCanvasTask(node, owner, cancelling));
+                const target = next.find((node) => ownsCanvasTask(node, owner));
+                return target ? clearCanvasOrphanedQuoteError(next, target) : next;
+            });
         };
         for (const [index, model] of models.entries()) {
+            handoff.submission = submission;
             const submitted: { owner?: CanvasTaskOwner } = {};
             const attemptSubmitId = index === 0 ? baseSubmitId : createSubmitId();
+            let savingIntent = false;
             try {
                 if (signal.aborted) throw new Error("生成已取消");
                 if (index > 0) {
-                    setNodes((prev) => prev.map((node) => node.id === nodeId ? { ...node, metadata: { ...node.metadata, generationSubmitId: attemptSubmitId } } : node));
-                    await flushCanvasProjectSaves(projectId);
+                    handoff.requestStarted = false;
+                    savingIntent = true;
+                    await persistCanvasTaskIntent(nodeId, operationId, attemptSubmitId, "preparing");
+                    savingIntent = false;
                     if (signal.aborted) throw new Error("生成已取消");
                 }
                 const { job } = await request(model, {
                     signal,
                     submitId: attemptSubmitId,
+                    onBeforePost: async () => {
+                        if (signal.aborted || canvasUnmountedRef.current || (requestEntry && (requestEntry.invalidated || generationRequestsRef.current.get(nodeId) !== requestEntry))) throw new Error("生成已取消");
+                        requestEntry?.validateSubmission?.();
+                        savingIntent = true;
+                        await persistCanvasTaskIntent(nodeId, operationId, attemptSubmitId, "submitting");
+                        savingIntent = false;
+                        if (signal.aborted || canvasUnmountedRef.current || (requestEntry && (requestEntry.invalidated || generationRequestsRef.current.get(nodeId) !== requestEntry))) throw new Error("生成已取消");
+                        const md = nodesRef.current.find((node) => node.id === nodeId)?.metadata;
+                        if (md?.generationOperationId !== operationId || md.generationSubmitId !== attemptSubmitId || md.generationSubmitPhase !== "submitting") throw new Error("生成已取消");
+                        requestEntry?.validateSubmission?.();
+                    },
                     // 只有真正执行 fetch POST 前才标记 requestStarted；异步准备参考图/请求体期间停止仍视为未发出。
                     onPostStarted: () => {
                         handoff.requestStarted = true;
@@ -767,7 +947,7 @@ function InfiniteCanvasPage() {
                 });
                 if (signal.aborted) throw new Error("生成已取消");
                 if (!submitted.owner) throw new Error("生成任务没有返回任务 ID");
-                applyCanvasJobMedia(submitted.owner, job);
+                settleCanvasJobTerminal(submitted.owner, job, handoff.cancellationPending);
                 return;
             } catch (error) {
                 const owner = submitted.owner;
@@ -799,7 +979,7 @@ function InfiniteCanvasPage() {
                                 recovered = await getGenerationJobBySubmitId(attemptSubmitId);
                                 if (recovered) break;
                             } catch (verifyError) {
-                                if (verifyError instanceof Error && /过期/.test(verifyError.message)) {
+                                if (isExpiredSubmissionError(verifyError)) {
                                     expired = true;
                                     break;
                                 }
@@ -809,12 +989,8 @@ function InfiniteCanvasPage() {
                         if (recovered) {
                             // 取消态时 bindSubmittedJob 会识别 signal.aborted/cancellationPending 并调用 settleCanceledCanvasTask 补取消。
                             bindSubmittedJob(recovered, submitted, model);
-                            if (submitted.owner && !cancelMode) {
-                                if (recovered.status === "succeeded") applyCanvasJobMedia(submitted.owner, recovered);
-                                else if (recovered.status === "cancelled") finishCanvasTask(submitted.owner, { kind: "cancelled" });
-                                else if (recovered.status === "failed") finishCanvasTask(submitted.owner, { kind: "error", error: generationJobFailure(recovered) });
-                                else if (!canvasUnmountedRef.current) scheduleCanvasTaskPoll(nodeId, submitted.owner, 100);
-                            }
+                            if (submitted.owner && !settleCanvasJobTerminal(submitted.owner, recovered, handoff.cancellationPending)
+                                && !signal.aborted && !handoff.cancellationPending && !canvasUnmountedRef.current) scheduleCanvasTaskPoll(nodeId, submitted.owner, 100);
                             return;
                         }
                         if (cancelMode) {
@@ -842,18 +1018,24 @@ function InfiniteCanvasPage() {
                             return;
                         }
                         finalError = new Error("原提交已过期，请重新发起");
-                    } else if (!signal.aborted && index + 1 < models.length && !isNonRetryableGenerationError(error)) {
+                    } else if (!canvasUnmountedRef.current && !savingIntent && !signal.aborted && index + 1 < models.length && !isNonRetryableGenerationError(error)) {
                         continue;
                     }
                     if (canvasUnmountedRef.current) {
                         handoff.rejected = finalError instanceof Error ? finalError.message : "任务提交失败";
+                        if (finalError instanceof MidjourneyPricingConfirmationError) handoff.quote = finalError.confirmation;
                         notifyCanvasHandoff(projectId, nodeId, operationId);
                     } else {
                         canvasOperationHandoffs.delete(operationKey);
                         setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask
-                            ? { ...node, metadata: { ...node.metadata, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: finalError instanceof Error ? finalError.message : "任务提交失败" } } : node));
+                            ? { ...node, metadata: { ...node.metadata, generationSubmissionPending: false, generationSubmitPhase: undefined, generationCancellationPending: false, errorDetails: finalError instanceof Error ? finalError.message : "任务提交失败",
+                                ...(finalError instanceof MidjourneyPricingConfirmationError && !signal.aborted ? { midjourneyQuote: finalError.confirmation } : {}) } } : node));
                     }
                     throw finalError;
+                }
+                if (error instanceof GenerationJobTerminalError && error.job.id === owner.task.id) {
+                    if (settleCanvasJobTerminal(owner, error.job, handoff.cancellationPending) === "cancelled") return;
+                    throw error;
                 }
                 if (signal.aborted) throw new Error("生成已取消");
                 if (isGenerationUnfinishedError(error)) {
@@ -867,34 +1049,91 @@ function InfiniteCanvasPage() {
                 throw error;
             } finally {
                 if (submitted.owner) awaitedCanvasJobIdsRef.current.delete(submitted.owner.task.id);
+                if (canvasOperationHandoffs.get(operationKey) === handoff) {
+                    handoff.submission = undefined;
+                    if (canvasUnmountedRef.current) {
+                        // 查号找回的非终态没有 request 内的等待循环；交出前释放无人持有的后台标记。
+                        // 已由取消流程接管时 handoff 已替换，不得释放它的在途标记。
+                        if (submitted.owner) backgroundCanvasTaskKeys.delete(backgroundCanvasTaskKey(projectId, submitted.owner));
+                        notifyCanvasHandoff(projectId, nodeId, operationId);
+                    }
+                }
             }
         }
-    }, [applyCanvasJobMedia, finishCanvasTask, persistCanvasTaskIntent, projectId, scheduleCanvasTaskPoll, settleCanceledCanvasTask, updateCanvasJobProgress]);
+    }, [finishCanvasTask, persistCanvasTaskIntent, projectId, scheduleCanvasTaskPoll, settleCanceledCanvasTask, settleCanvasJobTerminal, updateCanvasJobProgress]);
 
     const runCanvasImageGeneration = useCallback(
-        async (params: { targetNodeId: string; originNodeId: string; config: AiConfig; prompt: string; references?: ReferenceImage[]; mask?: ReferenceImage; signal: AbortSignal; resolvedModels?: string[]; operationId: string }) => {
-            const models = params.resolvedModels ?? await resolveGenerationModels(params.config.model);
+        async (params: { targetNodeId: string; originNodeId: string; config: AiConfig; prompt: string; references?: ReferenceImage[]; mask?: ReferenceImage; signal: AbortSignal; resolvedModels?: string[]; operationId: string; pricingProtocol?: ModelProtocol }) => {
+            const config = { ...params.config, midjourneyPricing: params.config.midjourneyPricing || captureMidjourneyPricing() };
+            let models = params.resolvedModels;
+            if (!params.resolvedModels && isUserModelValue(params.config.model)) {
+                const protocol = params.pricingProtocol || readModelProtocol(params.config.model, params.config.channels, "image");
+                if (!protocol.apiFormat || protocol.mixed) {
+                    const loaded = await loadUserModelProtocol(userModelIdOf(params.config.model), "image");
+                    throw new Error(loaded.apiFormat && !loaded.mixed
+                        ? "图片计价信息已加载，请确认预估后再次生成或重试，本次未提交任务"
+                        : modelProtocolPendingText(loaded));
+                }
+                const userModelId = userModelIdOf(params.config.model);
+                const candidates = await resolveUserModelCandidates(userModelId, { capability: "image" });
+                config.pricingVersion = assertImagePricingProtocol(userModelId, protocol, candidates);
+                config.channels = await synchronizeImageCandidateChannels(config.channels, candidates);
+                models = candidates.map((candidate) => candidate.modelId);
+            }
+            models = preferMidjourneyQuote(config, params.prompt, models ?? [params.config.model]);
             const userModelId = isUserModelValue(params.config.model) ? userModelIdOf(params.config.model) : "";
             return runCanvasMediaJob(params.targetNodeId, params.operationId, params.signal, models,
                 { kind: "image", referenceImageCount: params.references?.length || 0, hasMask: Boolean(params.mask) },
-                (model, options) => requestImageJob({ ...params.config, userModelId, model }, params.prompt, params.references || [], params.mask, options));
+                (model, options) => requestImageJob({ ...config, userModelId, model }, params.prompt, params.references || [], params.mask, options));
         }, [runCanvasMediaJob],
     );
+
+    // 快捷入口不能依赖面板挂载。首次只读加载并展示预估，下一次明确点击才允许提交。
+    const loadCanvasImagePricing = useCallback(async (config: AiConfig) => {
+        const protocol = await loadUserModelProtocol(userModelIdOf(config.model), "image");
+        message.warning(protocol.apiFormat && !protocol.mixed
+            ? "图片计价信息已加载，请确认预估后再次点击生成，本次未提交任务"
+            : modelProtocolPendingText(protocol));
+    }, [message]);
+
+    const loadCanvasVideoPricing = useCallback(async (config: AiConfig) => {
+        const protocol = isUserModelValue(config.model)
+            ? await loadUserModelProtocol(userModelIdOf(config.model), "video")
+            : readModelProtocol(config.model, config.channels, "video");
+        if (!protocol.apiFormat || protocol.mixed) {
+            message.warning(modelProtocolPendingText(protocol));
+            return;
+        }
+        const quality = videoTier(protocol.apiFormat, config.size, config.vquality, protocol.modelName);
+        const seconds = clampVideoSeconds(config.videoSeconds);
+        const model = findUserModel(useUserModelStore.getState().groups, config.model);
+        const price = model ? `，预估 ${estimateUserModelCost(model, { capability: "video", quality, seconds: Number(seconds) })} 点` : "";
+        message.warning(`视频计价信息已加载：${quality}，${seconds} 秒${price}。请确认后再次点击生成或重试，本次未提交任务`);
+    }, [message]);
 
     const runCanvasVideoGeneration = useCallback(
-        async (params: { targetNodeId: string; config: AiConfig; prompt: string; references: ReferenceImage[]; videoReferences: ReferenceVideo[]; audioReferences: ReferenceAudio[]; signal: AbortSignal; operationId: string }) => {
-            const models = await resolveGenerationModels(params.config.model);
+        async (params: { targetNodeId: string; config: AiConfig; prompt: string; references: ReferenceImage[]; videoReferences: ReferenceVideo[]; audioReferences: ReferenceAudio[]; signal: AbortSignal; operationId: string; pricingProtocol: ModelProtocol; resolvedModels?: string[]; preparedRequests?: Map<string, VideoJobRequest> }) => {
+            const { pricingProtocol } = params;
+            if (!pricingProtocol.apiFormat || pricingProtocol.mixed) throw new Error("视频计价信息尚未就绪，请等待模型协议加载后再生成");
+            const candidates = params.resolvedModels ?? await resolvePricedGenerationModels(params.config, "video", pricingProtocol, params.signal);
+            if (params.signal.aborted) throw new Error("生成已取消");
+            const { models, config } = planVideoCandidates(params.config, candidates, pricingProtocol);
             const userModelId = isUserModelValue(params.config.model) ? userModelIdOf(params.config.model) : "";
+            const preparation = createVideoReferencePreparation();
             return runCanvasMediaJob(params.targetNodeId, params.operationId, params.signal, models, { kind: "video" },
-                (model, options) => requestVideoJob({ ...params.config, userModelId, model }, params.prompt, params.references, params.videoReferences, params.audioReferences, options));
+                (model, options) => requestVideoJob({ ...config, userModelId, model }, params.prompt, params.references, params.videoReferences, params.audioReferences, { ...options, preparation, preparedRequest: params.preparedRequests?.get(model) }));
         }, [runCanvasMediaJob],
     );
 
-    const stopGenerationByRunningId = useCallback((runningId: string) => {
+    const stopGenerationByRunningId = useCallback((runningId: string, expected?: CanvasGenerationRequest[]) => {
         const affectedNodeIds = new Set<string>();
         const cancelling = new Map<string, CanvasGenerationRequest>();
-        const affectedRequests = [...generationRequestsRef.current.values()].filter((request) => request.runningNodeId === runningId);
+        const affectedRequests = [...generationRequestsRef.current.values()].filter((request) => expected
+            ? expected.includes(request)
+            : request.runningNodeId === runningId);
+        if (!affectedRequests.length) return;
         affectedRequests.forEach((request) => {
+            if (generationRequestsRef.current.get(request.targetNodeId) !== request) return;
             // 主动停止要同时取消服务端任务，否则任务会照常跑完并按成功扣点。
             if (request.operationId) {
                 cancelling.set(request.targetNodeId, request);
@@ -908,7 +1147,7 @@ function InfiniteCanvasPage() {
                     if (handoff?.requestStarted) handoff.cancellationPending = true;
                     else {
                         canvasOperationHandoffs.delete(key);
-                        pendingIntentSaves.current.get(key)?.(false);
+                        pendingIntentSaves.current.get(key)?.resolve(false);
                         pendingIntentSaves.current.delete(key);
                     }
                 }
@@ -919,43 +1158,87 @@ function InfiniteCanvasPage() {
             }
             request.controller.abort();
             generationRequestsRef.current.delete(request.targetNodeId);
+            mjActionLocksRef.current.delete(request.runningNodeId);
             clearCanvasTaskTimer(request.targetNodeId);
             affectedNodeIds.add(request.targetNodeId);
             affectedNodeIds.add(request.originNodeId);
         });
-        setRunningNodeId((current) => (current === runningId ? null : current));
+        setRunningNodeId((current) => current === runningId || affectedRequests.some((request) => request.runningNodeId === current) ? null : current);
         if (!affectedNodeIds.size) return;
-        setNodes((prev) => prev.map((node) => {
-            if (!affectedNodeIds.has(node.id) || node.metadata?.status !== NODE_STATUS_LOADING) return node;
-            const pending = cancelling.get(node.id);
-            if (pending) {
-                if (pending.operationId !== node.metadata.generationOperationId) return node;
-                if (pending.owner) return bindCanvasTask(node, pending.owner, true);
-                const handoff = canvasOperationHandoffs.get(canvasOperationKey(projectId, node.id, pending.operationId || ""));
-                if (!handoff?.requestStarted) return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: false, generationCancellationPending: false } };
-                return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: true, generationCancellationPending: true } };
-            }
-            return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationTask: undefined, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: undefined } };
-        }));
+        setNodes((prev) => {
+            const latest = applyCanvasTextHandoffs(prev, projectId, useUserStore.getState().user?.id, new Set(affectedRequests));
+            let next = latest.map((node) => {
+                if (!affectedNodeIds.has(node.id) || node.metadata?.status !== NODE_STATUS_LOADING) return node;
+                const pending = cancelling.get(node.id);
+                if (pending) {
+                    if (pending.operationId !== node.metadata.generationOperationId) return node;
+                    if (pending.owner) return bindCanvasTask(node, pending.owner, true);
+                    const handoff = canvasOperationHandoffs.get(canvasOperationKey(projectId, node.id, pending.operationId || ""));
+                    if (!handoff?.requestStarted) return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: false, generationCancellationPending: false } };
+                    return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: true, generationCancellationPending: true } };
+                }
+                return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, generationPreparationPending: undefined, generationTextPending: undefined, generationTextContent: undefined, generationTask: undefined, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: undefined } };
+            });
+            for (const node of prev) if (affectedNodeIds.has(node.id)) next = clearCanvasOrphanedQuoteError(next, node);
+            return next;
+        });
     }, [clearCanvasTaskTimer, projectId, settleCanceledCanvasTask]);
 
     const confirmStopGeneration = useCallback(
         (nodeId: string) => {
-            modal.confirm({
-                title: "停止生成？",
-                content: "当前生成请求会被中断，已经生成完成的内容会保留。",
-                okText: "停止",
-                cancelText: "继续生成",
-                okButtonProps: { danger: true },
-                onOk: () => stopGenerationByRunningId(nodeId),
+            const activeTarget = generationRequestsRef.current.get(nodeId);
+            if (activeTarget && activeTarget.runningNodeId !== nodeId) {
+                message.warning("此结果正在批量生成，请从配置节点停止");
+                return;
+            }
+            const stoppableNodes = canvasGenerationStopNodes(nodesRef.current, nodeId);
+            const currentBatchId = nodesRef.current.find((node) => node.id === nodeId)?.metadata?.generationOperationId;
+            const requests = [...generationRequestsRef.current.values()].filter((request) => request.runningNodeId === nodeId
+                || stoppableNodes.some((node) => node.id === request.targetNodeId)
+                || Boolean(currentBatchId && request.originNodeId === nodeId && nodesRef.current.some((node) => node.id === request.targetNodeId && node.metadata?.generationSourceNodeId === nodeId && node.metadata.generationBatchId === currentBatchId)));
+            const restored = stoppableNodes
+                .filter((node) => !requests.some((request) => request.targetNodeId === node.id))
+                .map((node) => {
+                    const { generationTask: task, generationOperationId: operationId, generationSubmitId: submitId, generationBatchId: batchId, generationSourceNodeId: sourceId } = node.metadata!;
+                    let owner: CanvasTaskOwner | undefined = task ? { nodeId: node.id, task, operationId } : undefined;
+                    const isCurrent = () => canvasGenerationStopNodes(nodesRef.current, nodeId).some((item) => item.id === node.id
+                        && item.metadata?.generationOperationId === operationId && item.metadata?.generationSubmitId === submitId
+                        && item.metadata?.generationBatchId === batchId && item.metadata?.generationSourceNodeId === sourceId
+                        && (item.metadata?.generationTask?.id === owner?.task.id || (!task && !item.metadata?.generationTask)));
+                    return {
+                        jobId: task?.id,
+                        submitId: task ? undefined : submitId,
+                        platformCharged: task?.platformCharged,
+                        isCurrent,
+                        onJobRead: (job: GenerationJobView) => {
+                            if (!task) owner = { nodeId: node.id, operationId, task: { id: job.id, provider: "job", kind: node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image", model: job.model || "", createdAt: Date.now(), phase: "waiting", platformCharged: job.platformCharged } };
+                        },
+                        cancel: () => {
+                            if (!isCurrent() || !owner) return;
+                            const target = owner;
+                            setNodes((prev) => prev.map((item) => bindCanvasTask(item, target, true)));
+                            settleCanceledCanvasTask(target);
+                        },
+                    };
+                });
+            void confirmGenerationCancel(`canvas:${projectId}:${nodeId}`, [...requests.map((request) => ({
+                jobId: request.owner?.task.id,
+                submitId: request.owner ? undefined : (canvasOperationHandoffs.get(canvasOperationKey(projectId, request.targetNodeId, request.operationId || ""))?.requestStarted ? nodesRef.current.find((node) => node.id === request.targetNodeId)?.metadata?.generationSubmitId : undefined),
+                get platformCharged() { return request.owner?.task.platformCharged ?? request.platformCharged; },
+                get billingPending() { return request.billingPending; },
+                isCurrent: () => generationRequestsRef.current.get(request.targetNodeId) === request,
+            })), ...restored], () => {
+                stopGenerationByRunningId(nodeId, requests);
+                restored.forEach((target) => target.cancel());
             });
         },
-        [modal, stopGenerationByRunningId],
+        [confirmGenerationCancel, message, projectId, settleCanceledCanvasTask, stopGenerationByRunningId],
     );
 
     useEffect(() => {
         setProjectLoaded(false);
         resumedCanvasTaskIdsRef.current.clear();
+        recoveringCanvasSubmissionsRef.current.clear();
         /*
          * 进入画布到项目数据回来之间，页面显示的是骨架屏，但粘贴/拖入仍会创建节点。
          * 这里记录加载前的节点 id，恢复时只保留「加载期间新加」的那部分，
@@ -1002,6 +1285,7 @@ function InfiniteCanvasPage() {
             }
             lastHistoryRef.current = {
                 nodes: mergedNodes,
+                pendingNodeIds: mergedNodes.filter(canvasGenerationBeforeDelivery).map((node) => node.id),
                 connections: project.connections,
                 chatSessions: restoredSessions,
                 activeChatId: project.activeChatId || null,
@@ -1029,36 +1313,49 @@ function InfiniteCanvasPage() {
                 return;
             }
             if (!task) {
-                const wasCancelling = Boolean(node.metadata?.generationCancellationPending);
+                if (node.metadata.generationSubmissionPending && node.metadata.generationSubmitPhase === "preparing") {
+                    setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata && item.metadata.generationOperationId === operationId && item.metadata.generationSubmitId === node.metadata?.generationSubmitId && item.metadata.generationSubmitPhase === "preparing" && !item.metadata.generationTask
+                        ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: false, generationSubmitPhase: undefined, generationCancellationPending: false, errorDetails: undefined } } : item));
+                    return;
+                }
                 // 整页重载后不存在原 POST 的回调：有 submitId 就先只读核对，查到原任务则接上轮询，
                 // 查不到才允许重试；不能自动重发，也不能把“仍不确定”直接当失败。
                 if (node.metadata.generationSubmissionPending && node.metadata.generationSubmitId) {
                     const submitId = node.metadata.generationSubmitId;
+                    const recovery = { operationId, submitId };
+                    recoveringCanvasSubmissionsRef.current.set(node.id, recovery);
                     void (async () => {
                         const result = await pollGenerationBySubmitId(submitId, { timeoutMs: 30_000, intervalMs: 1_500 });
+                        const isPending = (item: CanvasNodeData | undefined) => item?.id === node.id && item.metadata?.generationOperationId === operationId
+                            && item.metadata?.generationSubmitId === submitId && item.metadata?.generationSubmissionPending && !item.metadata.generationTask;
+                        const current = nodesRef.current.find((item) => item.id === node.id);
+                        // 取消入口可能已接管并绑定同号任务；旧查号不能覆盖它的取消意图或重置重试。
+                        if (canvasUnmountedRef.current || recoveringCanvasSubmissionsRef.current.get(node.id) !== recovery) return;
+                        if (!isPending(current)) { recoveringCanvasSubmissionsRef.current.delete(node.id); return; }
+                        const cancelling = Boolean(current?.metadata?.generationCancellationPending);
                         if (result.status === "found") {
                             const job = result.job;
                             const kind = node.type === CanvasNodeType.Video ? ("video" as const) : node.type === CanvasNodeType.Audio ? ("audio" as const) : ("image" as const);
-                            const recoveredTask: CanvasGenerationTaskMetadata = { id: job.id, provider: "job", kind, model: job.model || "", createdAt: Date.now(), phase: "waiting" };
+                            const recoveredTask: CanvasGenerationTaskMetadata = { id: job.id, provider: "job", kind, model: job.model || "", createdAt: Date.now(), phase: "waiting", platformCharged: job.platformCharged };
                             const owner = { nodeId: node.id, task: recoveredTask, operationId };
-                            if (wasCancelling) {
+                            if (cancelling) {
                                 // 提交后立即停止再刷新：查到原任务时取消意图必须保留，立即补发取消并持续确认；
                                 // 不能只绑定任务后普通轮询，否则后台仍会跑完扣点。
-                                setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
+                                setNodes((prev) => prev.map((item) => isPending(item)
                                     ? bindCanvasTask(item, owner, true) : item));
                                 settleCanceledCanvasTask(owner);
                                 return;
                             }
-                            setNodes((prev) => prev.map((item) => bindCanvasTask(item, owner, false)));
+                            setNodes((prev) => prev.map((item) => isPending(item) ? bindCanvasTask(item, owner, false) : item));
                             scheduleCanvasTaskPoll(node.id, owner, 100);
                         } else if (result.status === "expired") {
-                            setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
-                                ? { ...item, metadata: { ...item.metadata, status: wasCancelling ? NODE_STATUS_IDLE : NODE_STATUS_ERROR, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: wasCancelling ? undefined : "原提交已过期，请重新发起" } } : item));
+                            setNodes((prev) => prev.map((item) => isPending(item)
+                                ? { ...item, metadata: { ...item.metadata, status: item.metadata?.generationCancellationPending ? NODE_STATUS_IDLE : NODE_STATUS_ERROR, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: item.metadata?.generationCancellationPending ? undefined : "原提交已过期，请重新发起" } } : item));
                           } else if (result.status === "timeout") {
                               // 30 秒核对窗口结束只表示前端暂停等待：保留 generationSubmissionPending + generationSubmitId，
                               // 以及取消意图 generationCancellationPending；避免旧任务稍后创建后无人取消或用户重试造成双重扣费。
-                              setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata?.generationTask
-                                  ? { ...item, metadata: { ...item.metadata, status: wasCancelling ? NODE_STATUS_IDLE : NODE_STATUS_LOADING, generationSubmissionPending: true, generationCancellationPending: wasCancelling, errorDetails: "提交结果待确认，稍后刷新继续核对" } } : item));
+                              setNodes((prev) => prev.map((item) => isPending(item)
+                                  ? { ...item, metadata: { ...item.metadata, status: item.metadata?.generationCancellationPending ? NODE_STATUS_IDLE : NODE_STATUS_LOADING, generationSubmissionPending: true, errorDetails: "提交结果待确认，稍后刷新继续核对" } } : item));
                           }
                     })();
                 } else if (node.metadata.generationSubmissionPending) {
@@ -1079,7 +1376,7 @@ function InfiniteCanvasPage() {
             if (backgroundCanvasTaskKeys.has(key)) return;
             scheduleCanvasTaskPoll(node.id, owner, 100);
         });
-      }, [projectId, projectLoaded, reconcileCanvasTaskHandoff, scheduleCanvasTaskPoll, settleCanceledCanvasTask]);
+      }, [canvasHandoffVersion, projectId, projectLoaded, reconcileCanvasTaskHandoff, scheduleCanvasTaskPoll, settleCanceledCanvasTask]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -1096,10 +1393,32 @@ function InfiniteCanvasPage() {
         canvasUnmountedRef.current = false;
         return () => {
             canvasUnmountedRef.current = true;
-            pendingIntentSaves.current.forEach((resolve) => resolve(false));
+            recoveringCanvasSubmissionsRef.current.clear();
+            resumedCanvasTaskIdsRef.current.clear();
+            pendingIntentSaves.current.forEach((pending) => pending.resolve(false));
             pendingIntentSaves.current.clear();
         };
     }, []);
+
+    // 文本跨页只交接原请求；已发流不因离页中断，未发请求仍由入口检查拦住。
+    useEffect(() => {
+        if (!projectLoaded) return;
+        const reconcile = () => {
+            const userId = useUserStore.getState().user?.id;
+            for (const handoff of canvasTextHandoffs.values()) {
+                const target = nodesRef.current.find((node) => node.id === handoff.nodeId);
+                if (handoff.projectId !== projectId || handoff.userId !== userId || !target || target.metadata?.generationOperationId !== handoff.metadata.generationOperationId) continue;
+                const current = generationRequestsRef.current.get(target.id);
+                if (handoff.outcome || handoff.request.invalidated || handoff.request.controller.signal.aborted) {
+                    if (current === handoff.request) generationRequestsRef.current.delete(target.id);
+                } else if (ownsCanvasTextHandoff(target, handoff) && !current) generationRequestsRef.current.set(target.id, handoff.request);
+            }
+            setNodes((prev) => applyCanvasTextHandoffs(prev, projectId, userId));
+        };
+        reconcile();
+        window.addEventListener("fcwx:canvas-task-handoff", reconcile);
+        return () => window.removeEventListener("fcwx:canvas-task-handoff", reconcile);
+    }, [nodes, projectId, projectLoaded]);
 
     useEffect(() => {
         if (!projectLoaded || !["new", "recent", "choose"].includes(searchParams.get("mode") || "")) return;
@@ -1110,6 +1429,8 @@ function InfiniteCanvasPage() {
         if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
         const next = createHistoryEntry();
         const previous = lastHistoryRef.current;
+        // 删除的前态已同步入栈；第一次渲染只登记后态，不能再由防抖重复入栈。
+        if (!previous) { lastHistoryRef.current = next; return; }
         if (
             previous?.nodes === next.nodes &&
             previous.connections === next.connections &&
@@ -1147,17 +1468,19 @@ function InfiniteCanvasPage() {
             return;
         }
         const now = new Date().toISOString();
-        queueCanvasProjectSave({ id: projectId, title: projectTitle, createdAt: projectCreatedAtRef.current || now, updatedAt: now, nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo, viewport });
+        queueCanvasProjectSave({ id: projectId, title: projectTitle, createdAt: projectCreatedAtRef.current || now, updatedAt: now, nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo, viewport }, canvasTextSaveReceipt(nodes, projectId, useUserStore.getState().user?.id));
         if (pendingIntentSaves.current.size) {
             for (const node of nodes) {
                 const op = node.metadata?.generationOperationId;
                 if (!op || !node.metadata?.generationSubmissionPending) continue;
                 const key = canvasOperationKey(projectId, node.id, op);
-                pendingIntentSaves.current.get(key)?.(true);
+                const pending = pendingIntentSaves.current.get(key);
+                if (!pending || pending.submitId !== node.metadata.generationSubmitId || pending.phase !== node.metadata.generationSubmitPhase) continue;
+                pending.resolve(true);
                 pendingIntentSaves.current.delete(key);
             }
         }
-    }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, projectTitle, showImageInfo, viewport]);
+    }, [activeChatId, backgroundMode, chatSessions, connections, isNodeDragging, nodes, projectId, projectLoaded, projectTitle, showImageInfo, viewport]);
 
     useEffect(() => () => {
         void flushCanvasProjectSaves(projectId);
@@ -1183,6 +1506,12 @@ function InfiniteCanvasPage() {
 
     useLayoutEffect(() => {
         nodesRef.current = nodes;
+        // 查号回执到达不等于 React 已提交绑定；提交前仍保护 pending，不能提前放行删除。
+        for (const [id, recovery] of recoveringCanvasSubmissionsRef.current) {
+            const md = nodes.find((node) => node.id === id)?.metadata;
+            if (!md?.generationSubmissionPending || md.generationTask || md.generationOperationId !== recovery.operationId || md.generationSubmitId !== recovery.submitId)
+                recoveringCanvasSubmissionsRef.current.delete(id);
+        }
         connectionsRef.current = connections;
         selectedNodeIdsRef.current = selectedNodeIds;
         selectedConnectionIdsRef.current = selectedConnectionIds;
@@ -1437,7 +1766,7 @@ function InfiniteCanvasPage() {
         const map = new Map<string, NodeGenerationInput[]>();
         nodes.forEach((node) => {
             if (node.type !== CanvasNodeType.Config) return;
-            map.set(node.id, buildNodeGenerationInputs(node.id, nodes, connections));
+            map.set(node.id, buildNodeGenerationInputs(node.id, nodes, connections, canvasNodePrompt(node)));
         });
         return map;
     }, [connections, nodes]);
@@ -1628,6 +1957,29 @@ function InfiniteCanvasPage() {
         [message],
     );
 
+    const invalidateCanvasGenerationRequests = useCallback((ids: Set<string>) => {
+        const retained = new Set([...generationRequestsRef.current.values()].filter((req) => !ids.has(req.targetNodeId)).map((req) => req.controller));
+        for (const nodeId of ids) {
+            const node = nodesRef.current.find((item) => item.id === nodeId);
+            const request = generationRequestsRef.current.get(nodeId);
+            if (request) request.invalidated = true;
+            // 候选解析阶段尚无提交记录。不能中断其它目标仍在使用的批量控制器。
+            if (request && !request.operationId && !retained.has(request.controller) &&
+                (node?.type === CanvasNodeType.Image || node?.type === CanvasNodeType.Video || node?.metadata?.mjAction)) {
+                request.controller.abort();
+            }
+            const operationId = request?.operationId ?? node?.metadata?.generationOperationId;
+            if (!operationId) continue;
+            const key = canvasOperationKey(projectId, nodeId, operationId);
+            const submission = canvasOperationHandoffs.get(key)?.submission;
+            if (!submission) continue; // 已收到 jobId 的任务不因删除节点而取消。
+            submission.abort();
+            pendingIntentSaves.current.get(key)?.resolve(false);
+            pendingIntentSaves.current.delete(key);
+            canvasOperationHandoffs.delete(key);
+        }
+    }, [projectId]);
+
     const deleteNodes = useCallback(
         (ids: Set<string>) => {
             if (!ids.size) return;
@@ -1635,28 +1987,41 @@ function InfiniteCanvasPage() {
             nodesRef.current.forEach((node) => {
                 if (ids.has(node.id)) node.metadata?.batchChildIds?.forEach((childId) => allIds.add(childId));
             });
-            const retained = new Set([...generationRequestsRef.current.values()].filter((req) => !allIds.has(req.targetNodeId)).map((req) => req.controller));
-            for (const node of nodesRef.current) {
-                if (!allIds.has(node.id)) continue;
-                const request = generationRequestsRef.current.get(node.id);
-                // 候选解析阶段尚无提交记录。不能中断其它目标仍在使用的批量控制器。
-                if (request && !request.operationId && !retained.has(request.controller) &&
-                    (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.metadata?.mjAction)) {
-                    request.controller.abort();
-                }
-                const operationId = request?.operationId ?? node.metadata?.generationOperationId;
-                if (!operationId) continue;
-                const key = canvasOperationKey(projectId, node.id, operationId);
-                const submission = canvasOperationHandoffs.get(key)?.submission;
-                if (!submission) continue; // 已收到 jobId 的任务不因删除节点而取消。
-                submission.abort();
-                pendingIntentSaves.current.get(key)?.(false);
-                pendingIntentSaves.current.delete(key);
-                canvasOperationHandoffs.delete(key);
+            // 删除不是停止。POST 已发、回执未知时先保留目标，避免 abort 被迟到回执解释为主动取消。
+            if ([...allIds].some((id) => {
+                const node = nodesRef.current.find((item) => item.id === id);
+                const operationId = generationRequestsRef.current.get(id)?.operationId ?? node?.metadata?.generationOperationId;
+                const handoff = operationId ? canvasOperationHandoffs.get(canvasOperationKey(projectId, id, operationId)) : undefined;
+                const recovery = recoveringCanvasSubmissionsRef.current.get(id);
+                return (handoff?.requestStarted && !handoff.owner) || (node?.metadata?.generationSubmissionPending && !node.metadata.generationTask && recovery
+                    && recovery.operationId === node.metadata.generationOperationId && recovery.submitId === node.metadata.generationSubmitId);
+            })) {
+                message.warning("正在等待任务回执，请稍后再删除");
+                return false;
             }
+            // 删除是独立的历史边界：先提交防抖中的最新快照，保留已交付结果和用户自己的编辑。
+            if (historyCommitTimerRef.current) {
+                clearTimeout(historyCommitTimerRef.current);
+                historyCommitTimerRef.current = null;
+            }
+            const snapshot = createHistoryEntry(), last = lastHistoryRef.current;
+            if (last && (last.nodes !== snapshot.nodes || last.connections !== snapshot.connections)) {
+                historyRef.current.past = [...historyRef.current.past.slice(-49), last];
+                historyRef.current.future = [];
+            }
+            // 回执可能已登记到请求，但 React 尚未提交绑定；快照也要接上同操作的已知任务号。
+            const beforeDeletion = { ...snapshot, nodes: snapshot.nodes.map((node) => {
+                const owner = allIds.has(node.id) ? generationRequestsRef.current.get(node.id)?.owner : undefined;
+                return owner ? bindCanvasTask(node, owner, Boolean(node.metadata?.generationCancellationPending)) : node;
+            }) };
+            historyRef.current.past = [...historyRef.current.past.slice(-49), beforeDeletion];
+            historyRef.current.future = [];
+            lastHistoryRef.current = null;
+            setHistoryState({ canUndo: true, canRedo: false });
+            invalidateCanvasGenerationRequests(allIds);
             setNodes((prev) => {
                 const next = prev.filter((node) => !allIds.has(node.id));
-                return next.map((node) => {
+                let updated = next.map((node) => {
                     const groupId = node.metadata?.groupId;
                     if (groupId && allIds.has(groupId)) return { ...node, metadata: { ...node.metadata, groupId: undefined } };
                     const childIds = node.metadata?.batchChildIds?.filter((childId) => !allIds.has(childId));
@@ -1675,6 +2040,12 @@ function InfiniteCanvasPage() {
                         },
                     };
                 });
+                for (const node of prev) {
+                    if (allIds.has(node.id) && node.type === CanvasNodeType.Text && node.metadata?.generationSourceNodeId)
+                        updated = summarizeCanvasTextBatch(updated, node.metadata.generationSourceNodeId, node.metadata.generationBatchId);
+                    if (allIds.has(node.id)) updated = clearCanvasOrphanedQuoteError(updated, node);
+                }
+                return updated;
             });
             setConnections((prev) => prev.filter((conn) => !allIds.has(conn.fromNodeId) && !allIds.has(conn.toNodeId)));
             setSelectedNodeIds(new Set());
@@ -1691,13 +2062,14 @@ function InfiniteCanvasPage() {
             setRunningNodeId((current) => (current && allIds.has(current) ? null : current));
             setContextMenu((current) => (current?.type === "node" && allIds.has(current.nodeId) ? null : current));
             cleanupCanvasFiles({ projectId, nodes: nodesRef.current.filter((node) => !allIds.has(node.id)), chatSessions });
+            return true;
         },
-        [chatSessions, cleanupCanvasFiles, projectId],
+        [chatSessions, cleanupCanvasFiles, createHistoryEntry, invalidateCanvasGenerationRequests, message, projectId],
     );
 
     const deleteSelection = useCallback(() => {
         const connectionIds = selectedConnectionIdsRef.current;
-        if (selectedNodeIdsRef.current.size) deleteNodes(new Set(selectedNodeIdsRef.current));
+        if (selectedNodeIdsRef.current.size && deleteNodes(new Set(selectedNodeIdsRef.current)) === false) return;
         if (connectionIds.size) setConnections((prev) => prev.filter((connection) => !connectionIds.has(connection.id)));
         setSelectedConnectionIds(new Set());
         setContextMenu(null);
@@ -1907,12 +2279,73 @@ function InfiniteCanvasPage() {
     );
 
     const applyHistory = useCallback((entry: CanvasHistoryEntry) => {
+        const current = new Map(nodesRef.current.map((node) => [node.id, node]));
+        const restored = new Map(entry.nodes.map((node) => [node.id, node]));
+        // 已发出的请求不靠历史回放撤回，也不能丢掉尚未交付的结果目标。
+        const removesSubmitted = nodesRef.current.some((node) => {
+            if (restored.has(node.id) && canvasGenerationVersion(node) === canvasGenerationVersion(restored.get(node.id))) return false;
+            const request = generationRequestsRef.current.get(node.id);
+            const version = canvasGenerationVersion(node);
+            const handoff = version ? canvasOperationHandoffs.get(canvasOperationKey(projectId, node.id, version)) : undefined;
+            return Boolean((request && (request.owner || request.billingPending || request.platformCharged !== undefined)) || handoff?.requestStarted || handoff?.cancellationPending ||
+                ((node.metadata?.status === NODE_STATUS_LOADING || node.metadata?.generationCancellationPending) && (node.metadata.generationTask || (!request && node.metadata.generationSubmissionPending) || (node.metadata.generationCancellationPending && node.metadata.generationSubmitId))));
+        });
+        if (removesSubmitted) {
+            message.warning("任务已提交，请等待完成后再撤销或重做");
+            return false;
+        }
         if (historyCommitTimerRef.current) {
             clearTimeout(historyCommitTimerRef.current);
             historyCommitTimerRef.current = null;
         }
+        const invalidIds = new Set([...generationRequestsRef.current.keys()].filter((id) => !restored.has(id) || canvasGenerationVersion(current.get(id)) !== canvasGenerationVersion(restored.get(id))));
+        invalidateCanvasGenerationRequests(invalidIds);
+        const reconcileHistoryNode = (node: CanvasNodeData, wasPending = false): CanvasNodeData => {
+            const live = current.get(node.id);
+            const version = canvasGenerationVersion(node);
+            let metadata = node.metadata;
+            const beforeDelivery = wasPending || canvasGenerationBeforeDelivery(node);
+            const sameOperation = Boolean(version && version === canvasGenerationVersion(live));
+            // 几何/编辑可以撤销，网络状态和已经交付的同一操作产物不能回滚到旧进度。
+            if (sameOperation) {
+                const fields = beforeDelivery || live?.metadata?.status === NODE_STATUS_LOADING || live?.metadata?.generationCancellationPending
+                    ? [...CANVAS_GENERATION_RUNTIME_FIELDS, ...CANVAS_GENERATION_RESULT_FIELDS] : CANVAS_GENERATION_RUNTIME_FIELDS;
+                metadata = { ...metadata, ...Object.fromEntries(fields.map((key) => [key, live?.metadata?.[key]])) };
+            }
+            const request = generationRequestsRef.current.get(node.id);
+            const handoff = version ? canvasOperationHandoffs.get(canvasOperationKey(projectId, node.id, version)) : undefined;
+            const active = request && !request.invalidated && !request.controller.signal.aborted;
+            const recovery = recoveringCanvasSubmissionsRef.current.get(node.id);
+            const recovering = recovery && metadata?.generationSubmissionPending && recovery.operationId === metadata.generationOperationId && recovery.submitId === metadata.generationSubmitId;
+            if ((metadata?.status === NODE_STATUS_LOADING || metadata?.generationSubmissionPending || metadata?.generationCancellationPending) && !active && !metadata.generationTask && !handoff?.requestStarted && !recovering && !(metadata.generationCancellationPending && metadata.generationSubmitId)) {
+                metadata = { ...metadata, status: NODE_STATUS_IDLE, generationSubmissionPending: false, generationCancellationPending: false, errorDetails: undefined };
+            }
+            // 未交付时不动历史几何；交付后按该快照自己的位置适配，不能复制 live 的绝对位置或用户缩放。
+            let geometry = {};
+            if (sameOperation && beforeDelivery && live?.metadata?.status === NODE_STATUS_SUCCESS && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video)) {
+                const video = node.type === CanvasNodeType.Video;
+                const center = video || Boolean(node.metadata?.batchRootId) || Boolean(node.metadata?.isBatchRoot) || node.metadata?.primaryImageId === node.id;
+                const bounds = video ? { width: VIDEO_NODE_MAX_WIDTH, height: VIDEO_NODE_MAX_HEIGHT } : center ? NODE_DEFAULT_SIZE[CanvasNodeType.Image] : node;
+                const size = fitNodeSize(live.metadata.naturalWidth || live.width, live.metadata.naturalHeight || live.height, bounds.width, bounds.height);
+                geometry = { ...size, position: center ? { x: node.position.x + (node.width - size.width) / 2, y: node.position.y + (node.height - size.height) / 2 } : node.position };
+            }
+            return { ...node, ...geometry, metadata };
+        };
+        const reconcileHistoryEntry = (snapshot: CanvasHistoryEntry): CanvasHistoryEntry => {
+            const nodes = snapshot.nodes.map((node) => reconcileHistoryNode(node, snapshot.pendingNodeIds?.includes(node.id)));
+            return { ...snapshot, nodes, pendingNodeIds: nodes.filter(canvasGenerationBeforeDelivery).map((node) => node.id) };
+        };
+        // 同步仍在撤销/重做栈中的同操作快照；整个结果被撤销后重做也不能复活旧提交态。
+        historyRef.current.past = historyRef.current.past.map(reconcileHistoryEntry);
+        historyRef.current.future = historyRef.current.future.map(reconcileHistoryEntry);
+        const historyEntry = reconcileHistoryEntry(entry);
+        let historyNodes = historyEntry.nodes;
+        for (const node of [...nodesRef.current, ...historyNodes]) {
+            if (node.type === CanvasNodeType.Text && node.metadata?.generationSourceNodeId)
+                historyNodes = summarizeCanvasTextBatch(historyNodes, node.metadata.generationSourceNodeId, node.metadata.generationBatchId);
+        }
         applyingHistoryRef.current = true;
-        setNodes(entry.nodes);
+        setNodes(historyNodes);
         setConnections(entry.connections);
         setChatSessions(entry.chatSessions);
         setActiveChatId(entry.activeChatId);
@@ -1922,27 +2355,39 @@ function InfiniteCanvasPage() {
         setSelectedConnectionIds(new Set());
         setContextMenu(null);
         setTimeout(() => {
-            lastHistoryRef.current = entry;
+            lastHistoryRef.current = { ...historyEntry, nodes: historyNodes };
             applyingHistoryRef.current = false;
             setHistoryState({ canUndo: historyRef.current.past.length > 0, canRedo: historyRef.current.future.length > 0 });
+            // 删除期间可能已完成；回放新恢复的任务只读续查，不依赖只在项目加载时运行的恢复 effect。
+            for (const node of historyNodes) {
+                const md = node.metadata, task = md?.generationTask;
+                if (!task || (md.status !== NODE_STATUS_LOADING && !md.generationCancellationPending)) continue;
+                const owner = { nodeId: node.id, task, operationId: md.generationOperationId };
+                if (ownsCanvasTask(current.get(node.id), owner) || !ownsCanvasTask(nodesRef.current.find((item) => item.id === node.id), owner)) continue;
+                const key = backgroundCanvasTaskKey(projectId, owner);
+                if (!awaitedCanvasJobIdsRef.current.has(task.id) && !activeCanvasTaskIdsRef.current.has(key) && !backgroundCanvasTaskKeys.has(key)) scheduleCanvasTaskPoll(node.id, owner, 100);
+            }
         });
-    }, []);
+        return true;
+    }, [invalidateCanvasGenerationRequests, message, projectId, scheduleCanvasTaskPoll]);
 
     const undoCanvas = useCallback(() => {
-        const previous = historyRef.current.past.pop();
-        const current = lastHistoryRef.current;
+        const previous = historyRef.current.past.at(-1);
+        const current = createHistoryEntry();
         if (!previous || !current) return;
+        if (!applyHistory(previous)) return;
+        historyRef.current.past.pop();
         historyRef.current.future.push(current);
-        applyHistory(previous);
-    }, [applyHistory]);
+    }, [applyHistory, createHistoryEntry]);
 
     const redoCanvas = useCallback(() => {
-        const next = historyRef.current.future.pop();
-        const current = lastHistoryRef.current;
+        const next = historyRef.current.future.at(-1);
+        const current = createHistoryEntry();
         if (!next || !current) return;
+        if (!applyHistory(next)) return;
+        historyRef.current.future.pop();
         historyRef.current.past.push(current);
-        applyHistory(next);
-    }, [applyHistory]);
+    }, [applyHistory, createHistoryEntry]);
 
     const handleBatchDownload = useCallback(() => {
         if (batchDownloadMode) {
@@ -2644,20 +3089,29 @@ function InfiniteCanvasPage() {
     }, []);
 
     const handleNodePromptChange = useCallback((nodeId: string, prompt: string) => {
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt } } : node)));
+        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata,
+            ...(node.type === CanvasNodeType.Text ? { composerContent: prompt,
+                ...(node.metadata?.generationPrompt === undefined && !generationRequestsRef.current.has(nodeId) ? { prompt } : {}) } : { prompt }) } } : node)));
     }, []);
 
     const handleConfigNodeChange = useCallback((nodeId: string, patch?: Partial<CanvasNodeData["metadata"]>) => {
         if (!patch) return;
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyNodeConfigPatch(node, patch) : node)));
-        /*
-         * 画布里改的参数同样记到个人偏好：新建节点、新建画布会沿用上次的选择，
-         * 和图片创作 / 视频创作里的改动走同一套「无感记录」。
-         */
         const node = nodesRef.current.find((item) => item.id === nodeId);
+        if (!node) return;
+        const mode = node.type === CanvasNodeType.Config ? patch.generationMode || node.metadata?.generationMode || "image"
+            : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : node.type === CanvasNodeType.Text ? "text" : "image";
+        const modelKey = `${mode}Model` as const;
+        const modelsLoaded = useUserModelStore.getState().loaded;
+        if (patch.generationMode) {
+            const config = useConfigStore.getState().config;
+            patch = { ...patch, model: modelsLoaded
+                ? resolveModelForCapability(config, patch.model || node.metadata?.model, mode)
+                : config[modelKey] || "" };
+        }
+        setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyNodeConfigPatch(node, patch) : node)));
+        // 配置节点按本次生成类型保存偏好，不能把视频/音频/文本模型写进 imageModel。
         const updateConfig = useConfigStore.getState().updateConfig;
-        const modelKey = node?.type === CanvasNodeType.Video ? "videoModel" : node?.type === CanvasNodeType.Audio ? "audioModel" : node?.type === CanvasNodeType.Text ? "textModel" : "imageModel";
-        if (typeof patch.model === "string" && patch.model) updateConfig(modelKey, patch.model);
+        if (typeof patch.model === "string" && patch.model && (modelsLoaded || !isUserModelValue(patch.model))) updateConfig(modelKey, patch.model);
         if (typeof patch.quality === "string") updateConfig("quality", patch.quality);
         if (typeof patch.resolution === "string") updateConfig("resolution", patch.resolution);
         if (typeof patch.size === "string") updateConfig("size", patch.size);
@@ -2884,17 +3338,43 @@ function InfiniteCanvasPage() {
     const maskEditImageNode = useCallback(
         async (node: CanvasNodeData, payload: CanvasImageMaskEditPayload) => {
             if (!node.metadata?.content) return;
-            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), count: "1", size: node.metadata?.size || "auto" };
+            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image"), midjourneyPricing: captureMidjourneyPricing(), count: "1", size: node.metadata?.size || "auto" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true);
                 return;
             }
+            const pricingProtocol = { ...readModelProtocol(generationConfig.model, generationConfig.channels, "image") };
+            const preparationKey = `mask:${node.id}`;
+            if (mjActionLocksRef.current.has(preparationKey)) return;
+            mjActionLocksRef.current.add(preparationKey);
+            const preparation = new AbortController();
+            maskEditPreparationRef.current = { key: preparationKey, controller: preparation };
+            let resolvedModels: string[] | undefined;
+            try {
+                if (isUserModelValue(generationConfig.model)) {
+                    const userModelId = userModelIdOf(generationConfig.model);
+                    const candidates = await resolveUserModelCandidates(userModelId, { signal: preparation.signal, capability: "image" });
+                    preparation.signal.throwIfAborted();
+                    generationConfig.pricingVersion = assertImagePricingProtocol(userModelId, pricingProtocol, candidates);
+                    generationConfig.channels = await synchronizeImageCandidateChannels(generationConfig.channels, candidates, preparation.signal);
+                    resolvedModels = candidates.map((candidate) => candidate.modelId);
+                }
+            } catch (error) {
+                if (!preparation.signal.aborted && !canvasUnmountedRef.current) message.warning(error instanceof Error ? error.message : "图片计价检查失败，请重试");
+                return;
+            } finally {
+                if (maskEditPreparationRef.current?.controller === preparation) {
+                    mjActionLocksRef.current.delete(preparationKey);
+                    maskEditPreparationRef.current = null;
+                }
+            }
+            if (preparation.signal.aborted || canvasUnmountedRef.current || !nodesRef.current.some((item) => item.id === node.id)) return;
             const userPrompt = payload.prompt.trim();
             const prompt = `只修改蒙版透明区域，其他区域保持不变。${userPrompt}`;
             const childId = nanoid();
             const operationId = nanoid();
             const source = { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey };
-            const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, [source]);
+            const generationMetadata = buildImageGenerationMetadata("mask", generationConfig, 1, [source]);
             setMaskEditNodeId(null);
             setRunningNodeId(childId);
             setNodes((prev) => [
@@ -2915,15 +3395,26 @@ function InfiniteCanvasPage() {
             setDialogNodeId(childId);
             const controller = startGenerationRequest(childId, node.id, childId);
             try {
+                // 先持久化编辑输入。上传中断的节点仍标记 mask，不能退化成普通图生图。
+                if (!source.storageKey) source.storageKey = (await uploadImage(source.dataUrl, { source: "reference-upload", compress: false })).storageKey;
+                if (controller.signal.aborted) return;
+                const mask = await uploadImage(payload.maskDataUrl, { title: "mask.png", source: "reference-upload", compress: false });
+                if (controller.signal.aborted) return;
+                const sourceKey = source.storageKey;
+                if (!mask.storageKey || !sourceKey) throw new Error("局部修改输入保存失败，请重新编辑蒙版");
+                setNodes((prev) => prev.map((item) => item.id === childId && item.metadata?.generationOperationId === operationId
+                    ? { ...item, metadata: { ...item.metadata, references: [sourceKey], maskStorageKey: mask.storageKey } } : item));
                 await runCanvasImageGeneration({
                     targetNodeId: childId,
                     originNodeId: node.id,
                     config: generationConfig,
                     prompt,
                     references: [source],
-                    mask: { id: `${node.id}-mask`, name: "mask.png", type: "image/png", dataUrl: payload.maskDataUrl },
+                    mask: { id: `${node.id}-mask`, name: "mask.png", type: "image/png", dataUrl: payload.maskDataUrl, storageKey: mask.storageKey },
                     signal: controller.signal,
                     operationId,
+                    pricingProtocol,
+                    resolvedModels,
                 });
             } catch (error) {
                 if (controller.signal.aborted || isGenerationCanceled(error) || isGenerationUnfinishedError(error)) return;
@@ -3226,18 +3717,29 @@ function InfiniteCanvasPage() {
         setContextMenu(null);
     }, []);
 
+    const canvasGenerationModelError = useCallback((config: AiConfig) => {
+        if (useUserStore.getState().user?.role !== "admin" && !isUserModelValue(config.model)) return "暂无可用模型，请联系管理员";
+        return isAiConfigReady(config, config.model) ? "" : "当前模型配置尚未就绪，请检查配置";
+    }, [isAiConfigReady]);
+
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, onSubmitted?: () => void, prepared?: { config: AiConfig; pricingProtocol: ModelProtocol; models?: string[]; imagePlan?: { models: string[]; count: number }; context?: Awaited<ReturnType<typeof hydrateNodeGenerationContext>>; videoRequests?: Map<string, VideoJobRequest>; validateSubmission?: () => void }) => {
+            if (canvasUnmountedRef.current) return;
+            const generationUserId = useUserStore.getState().user?.id;
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
-            const baseConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
-            const generationConfig = { ...baseConfig, userModelId: isUserModelValue(baseConfig.model) ? userModelIdOf(baseConfig.model) : "" };
-            // 普通用户只能用用户模型：画布节点里残留的渠道模型不能直接生成。
-            if (useUserStore.getState().user?.role !== "admin" && !isUserModelValue(generationConfig.model)) {
-                message.warning("暂无可用模型，请联系管理员");
+            if (!sourceNode) return;
+            if (generationRequestsRef.current.has(nodeId) || [...generationRequestsRef.current.values()].some((request) => request.runningNodeId === nodeId)) {
+                message.warning("节点上还有任务在进行中；批量结果请从配置节点停止");
                 return;
             }
-            if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                openConfigDialog(true);
+            const baseConfig = prepared?.config || buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            const generationConfig = { ...baseConfig, midjourneyPricing: prepared?.config.midjourneyPricing || captureMidjourneyPricing(), userModelId: isUserModelValue(baseConfig.model) ? userModelIdOf(baseConfig.model) : "" };
+            const pricingProtocol = { ...(prepared?.pricingProtocol || readModelProtocol(generationConfig.model, generationConfig.channels, mode)) };
+            // 普通用户只能用用户模型：画布节点里残留的渠道模型不能直接生成。
+            const modelError = canvasGenerationModelError(generationConfig);
+            if (modelError) {
+                message.warning(modelError);
+                if (isUserModelValue(generationConfig.model) || useUserStore.getState().user?.role === "admin") openConfigDialog(true);
                 return;
             }
             // 同一节点的普通生成、重试、MJ 动作共用一把同步节点锁：在第一个 await 之前占住，
@@ -3253,27 +3755,22 @@ function InfiniteCanvasPage() {
             const builtinPanel = sourceNode ? getNodeDefinition(sourceNode.type)?.useBuiltinPanel : undefined;
             if (sourceNode && builtinPanel?.writeBackToSelf && builtinPanel.mode === "image") {
                 const scene = prompt.trim();
-                if (!scene) return;
                 const operationId = nanoid();
                 setRunningNodeId(nodeId);
-                const controller = startGenerationRequest(nodeId, nodeId, nodeId);
-                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, model: generationConfig.model, status: NODE_STATUS_LOADING, errorDetails: undefined, generationOperationId: operationId } } : node)));
+                const controller = startGenerationRequest(nodeId, nodeId, nodeId, undefined, onSubmitted, prepared?.validateSubmission);
                 try {
-                    const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
-                    // 上游图片节点作为参考图(图生图);无上游则纯文生图
-                    const upstreamNodes = connectionsRef.current
-                        .filter((conn) => conn.toNodeId === nodeId)
-                        .map((conn) => nodesRef.current.find((node) => node.id === conn.fromNodeId))
-                        .filter((node): node is CanvasNodeData => Boolean(node));
-                    const refs = upstreamNodes.flatMap((up) =>
-                        typeof up.metadata?.content === "string" && up.metadata.content && up.type !== sourceNode.type
-                            ? [{ id: up.id, name: `${up.title || up.id}.png`, type: up.metadata.mimeType || "image/png", dataUrl: up.metadata.content, bytes: up.metadata.bytes, storageKey: up.metadata.storageKey }]
-                            : [],
-                    );
+                    const input = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, scene);
+                    if (!hasNodeGenerationInput("image", input)) { message.warning("请填写提示词或选择有效参考内容"); return; }
+                    setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata,
+                        ...buildImageGenerationMetadata(input.referenceImages.length ? "edit" : "generation", generationConfig, 1, input.referenceImages),
+                        prompt: scene, generationPrompt: input.prompt.trim(), status: NODE_STATUS_LOADING, errorDetails: undefined, midjourneyQuote: undefined, generationOperationId: operationId } } : node)));
+                    const context = prepared?.context || await hydrateNodeGenerationContext(input);
+                    const fullPrompt = context.prompt.trim(), refs = context.referenceImages;
                     const referenceError = await referenceImagesError(refs);
-                    if (controller.signal.aborted) return;
+                    const active = generationRequestsRef.current.get(nodeId);
+                    if (controller.signal.aborted || active?.controller !== controller || active.invalidated) return;
                     if (referenceError) throw new Error(referenceError);
-                    await runCanvasImageGeneration({ targetNodeId: nodeId, originNodeId: nodeId, config: { ...generationConfig, count: "1" }, prompt: fullPrompt, references: refs, signal: controller.signal, operationId });
+                    await runCanvasImageGeneration({ targetNodeId: nodeId, originNodeId: nodeId, config: { ...generationConfig, count: "1" }, prompt: fullPrompt, references: refs, signal: controller.signal, operationId, resolvedModels: prepared?.imagePlan?.models, pricingProtocol });
                     if (!controller.signal.aborted) setDialogNodeId(null);
                 } catch (error) {
                     if (!controller.signal.aborted && !isGenerationCanceled(error) && !isGenerationUnfinishedError(error)) {
@@ -3282,31 +3779,59 @@ function InfiniteCanvasPage() {
                         setNodes((prev) => prev.map((node) => (node.id === nodeId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
                     }
                 } finally {
+                    const current = generationRequestsRef.current.get(nodeId);
+                    const mayReleaseLock = !current || current.invalidated || current.controller === controller;
                     finishGenerationRequest(nodeId, controller);
-                    mjActionLocksRef.current.delete(nodeId);
+                    if (mayReleaseLock) mjActionLocksRef.current.delete(nodeId);
                     if (!controller.signal.aborted) setRunningNodeId((current) => current === nodeId ? null : current);
                 }
                 return;
             }
 
             setRunningNodeId(nodeId);
-            const runController = startGenerationRequest(nodeId, nodeId, nodeId);
+            const runController = startGenerationRequest(nodeId, nodeId, nodeId, undefined, onSubmitted, prepared?.validateSubmission);
+            const sourceRequest = generationRequestsRef.current.get(nodeId)!;
+            const sourceIsActive = () => !canvasUnmountedRef.current && useUserStore.getState().user?.id === generationUserId && !runController.signal.aborted && !sourceRequest.invalidated && generationRequestsRef.current.get(nodeId) === sourceRequest;
             let pendingChildIds: string[] = [];
-            let markSourceStatus = false;
+            let markSourceStatus = sourceNode.type === CanvasNodeType.Config;
+            const preparationFallbackStatus = sourceNode.metadata?.status === NODE_STATUS_ERROR && !sourceNode.metadata.generationQuotePendingBatchId ? NODE_STATUS_ERROR : NODE_STATUS_IDLE;
+            const sourceOperationId = nanoid();
+            const textOperationId = mode === "text" ? sourceOperationId : undefined;
+            // 新操作的编辑保护基线从点击时正文开始，不能继承上次中断流的自动正文。
+            if (mode === "text" && sourceNode.type === CanvasNodeType.Text && !sourceNode.metadata?.content?.trim())
+                setNodes((prev) => prev.map((node) => node.id === nodeId ? { ...node, metadata: { ...node.metadata, generationOperationId: textOperationId, generationTextPending: undefined, generationTextContent: sourceNode.metadata?.content || "" } } : node));
+            if (sourceNode.type === CanvasNodeType.Config) setNodes((prev) => prev.map((node) => node.id === nodeId ? { ...node, metadata: { ...node.metadata, generationOperationId: sourceOperationId, generationPreparationPending: true, generationQuotePendingBatchId: undefined, errorDetails: undefined, status: NODE_STATUS_LOADING } } : node));
+            const isCurrentSource = (node: CanvasNodeData) => node.id === nodeId && (sourceNode.type !== CanvasNodeType.Config || node.metadata?.generationOperationId === sourceOperationId);
             try {
+                if (mode === "image" && isUserModelValue(generationConfig.model) && (!pricingProtocol.apiFormat || pricingProtocol.mixed)) {
+                    await loadCanvasImagePricing(generationConfig);
+                    return;
+                }
+                if (mode === "video" && (!pricingProtocol.apiFormat || pricingProtocol.mixed)) {
+                    await loadCanvasVideoPricing(generationConfig);
+                    return;
+                }
                 const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
                 const editingTextNode = mode === "text" && Boolean(sourceTextContent);
-                const generationContext = await hydrateNodeGenerationContext(
-                    buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt),
-                );
+                const inputPrompt = editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt;
+                const inputContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, inputPrompt);
+                const referencePlan = mode === "image" ? resolveCanvasImageReferences({
+                    sourceNode,
+                    connectedReferenceImages: inputContext.referenceImages,
+                    nodeRegenerateBehavior: generationConfig.nodeRegenerateBehavior,
+                }) : undefined;
+                const generationContext = prepared?.context || await hydrateNodeGenerationContext({ ...inputContext, referenceImages: mode === "audio" ? [] : referencePlan?.referenceImages || inputContext.referenceImages });
                 const effectivePrompt = generationContext.prompt.trim();
-                if (runController.signal.aborted) return;
+                if (!sourceIsActive()) return;
                 markSourceStatus = sourceNode?.type !== CanvasNodeType.Image && !editingTextNode;
-                if (!effectivePrompt && (mode === "text" || mode === "audio")) return;
+                if (!hasNodeGenerationInput(mode, generationContext)) {
+                    message.warning("请填写提示词或选择有效参考内容");
+                    return;
+                }
                 if (markSourceStatus && mode !== "image")
                     setNodes((prev) =>
                         prev.map((node) =>
-                            node.id === nodeId
+                            isCurrentSource(node)
                                 ? {
                                       ...node,
                                       metadata:
@@ -3321,33 +3846,31 @@ function InfiniteCanvasPage() {
                 if (mode === "image") {
                     // 候选只在这里解析一次：数量判断与实际提交复用同一份候选；候选解析失败直接抛错停止生成，
                     // 不能退回旧协议的批量数量（MJ II 一次固定 1 个任务）；子节点也不再各自重复查候选。
-                    const operationId = nanoid();
-                    const imagePlan = await resolveCanvasImagePlan({
+                    const operationId = sourceOperationId;
+                    const imagePlan = prepared?.imagePlan || await resolveCanvasImagePlan({
                         model: generationConfig.model,
                         requestedCount: getGenerationCount(generationConfig.count),
                         channels: effectiveConfig.channels,
-                        resolveCandidates: resolveUserModelCandidates,
+                        resolveCandidates: async (userModelId) => {
+                            const candidates = await resolveUserModelCandidates(userModelId, { capability: "image", signal: runController.signal });
+                            generationConfig.pricingVersion = assertImagePricingProtocol(userModelId, pricingProtocol, candidates);
+                            generationConfig.channels = await synchronizeImageCandidateChannels(generationConfig.channels, candidates, runController.signal);
+                            return candidates;
+                        },
                     });
-                    if (runController.signal.aborted) return;
+                    if (!sourceIsActive()) return;
                     const count = imagePlan.count;
                     const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
                     const isImageNode = sourceNode?.type === CanvasNodeType.Image;
-                    const hasConnectedReferenceImages = generationContext.referenceImages.length > 0;
-                    // 已有上游参考图的图片节点是生成结果目标，重复生成应继续覆盖该节点，不能把上一次结果当作新的唯一参考图。
-                    const writeBackToImageNode = isImageNode && (!sourceNode?.metadata?.content || generationConfig.nodeRegenerateBehavior === "overwrite");
-                    const sourceReference =
-                        isImageNode && sourceNode?.metadata?.content && !hasConnectedReferenceImages && (!writeBackToImageNode || !sourceNode.metadata.generationType)
-                            ? [{ id: sourceNode.id, name: `${sourceNode.title || sourceNode.id}.png`, type: sourceNode.metadata.mimeType || "image/png", dataUrl: sourceNode.metadata.content, bytes: sourceNode.metadata.bytes, storageKey: sourceNode.metadata.storageKey }]
-                            : [];
-                    const referenceImages = sourceReference.length ? sourceReference : generationContext.referenceImages;
+                    // 实际提交与画布价格预估共用同一份参考图选择：有上游参考图不把旧结果当参考；
+                    // 默认覆盖已有生成结果时排除旧结果按文生图处理。
+                    const referenceImages = generationContext.referenceImages;
+                    const writeBackToImageNode = referencePlan!.writeBackToImageNode;
                     const referenceError = await referenceImagesError(referenceImages);
-                    if (runController.signal.aborted) return;
-                    if (referenceError) {
-                        message.error(referenceError);
-                        return;
-                    }
+                    if (!sourceIsActive()) return;
+                    if (referenceError) throw new Error(referenceError);
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
-                    const generationMetadata = { ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages), generationOperationId: operationId };
+                    const generationMetadata = { ...buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages), midjourneyQuote: undefined, generationOperationId: operationId, generationBatchId: sourceOperationId, generationSourceNodeId: nodeId };
                     const parentConfig = NODE_DEFAULT_SIZE[isConfigNode ? CanvasNodeType.Config : isImageNode ? CanvasNodeType.Image : CanvasNodeType.Text];
                     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
                     const parentPosition = sourceNode?.position || { x: 0, y: 0 };
@@ -3392,13 +3915,13 @@ function InfiniteCanvasPage() {
                     }));
                     const batchConnections = [...(writeBackToImageNode ? [] : [{ id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]), ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: rootId, toNodeId: childId }))];
 
-                    setNodes((prev) => [
+                    setNodes((prev) => clearCanvasOrphanedQuoteError([
                         ...prev.map((node) =>
-                            node.id === nodeId
+                            isCurrentSource(node)
                                 ? isConfigNode
                                     ? {
                                           ...node,
-                                          metadata: { ...node.metadata, prompt: undefined, resolvedPrompt: effectivePrompt, status: NODE_STATUS_LOADING, errorDetails: undefined, mjAction: undefined, generationOperationId: operationId },
+                                          metadata: { ...node.metadata, prompt: undefined, resolvedPrompt: effectivePrompt, status: NODE_STATUS_LOADING, errorDetails: undefined, generationPreparationPending: undefined, generationQuotePendingBatchId: undefined, mjAction: undefined, generationOperationId: operationId },
                                       }
                                     : writeBackToImageNode
                                       ? {
@@ -3426,7 +3949,7 @@ function InfiniteCanvasPage() {
                         ),
                         ...(writeBackToImageNode ? [] : [rootNode]),
                         ...childNodes,
-                    ]);
+                    ], sourceNode));
                     setConnections((prev) => [...prev, ...batchConnections]);
                     setSelectedNodeIds(new Set([nodeId]));
                     setSelectedConnectionIds(new Set());
@@ -3437,6 +3960,7 @@ function InfiniteCanvasPage() {
                     if (count > 1) startGenerationRequest(rootId, nodeId, nodeId, controller);
                     let hasSuccess = false;
                     let pending = false;
+                    let quotePending = false;
                     let firstError = "";
                     await Promise.all(targetIds.map(async (targetId) => {
                         try {
@@ -3449,6 +3973,7 @@ function InfiniteCanvasPage() {
                                 return;
                             }
                             const errorDetails = error instanceof Error ? error.message : "生成失败";
+                            quotePending ||= error instanceof MidjourneyPricingConfirmationError;
                             firstError ||= errorDetails;
                             setNodes((prev) => prev.map((node) => node.id === targetId && node.metadata?.generationOperationId === operationId && !node.metadata.generationTask
                                 ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node));
@@ -3462,13 +3987,25 @@ function InfiniteCanvasPage() {
                     // 目标节点的终态只由任务写回入口决定；配置节点和批量封面自身没有 jobId。
                     if (isConfigNode || count > 1) setNodes((prev) => prev.map((node) => {
                         if (node.metadata?.generationOperationId !== operationId) return node;
-                        if (isConfigNode && node.id === nodeId) return { ...node, metadata: { ...node.metadata, status: hasSuccess || pending ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess || pending ? undefined : firstError } };
+                        if (isConfigNode && isCurrentSource(node)) return { ...node, metadata: { ...node.metadata, status: hasSuccess || pending ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess || pending ? undefined : firstError,
+                            generationQuotePendingBatchId: quotePending && !hasSuccess && !pending ? operationId : undefined } };
                         if (count > 1 && node.id === rootId && !hasSuccess) return { ...node, metadata: { ...node.metadata, status: pending ? NODE_STATUS_IDLE : NODE_STATUS_ERROR, errorDetails: pending ? undefined : "全部图片生成失败" } };
                         return node;
                     }));
                     return;
                 }
 
+                const { model, systemPrompt, reasoningEffort, size, videoSeconds, vquality, videoWorkflowId, videoGenerateAudio, videoWatermark, videoMode, audioVoice, audioFormat, audioSpeed, audioInstructions } = generationConfig;
+                const retryConfig = { model, systemPrompt, reasoningEffort, size, videoSeconds, vquality, videoWorkflowId, videoGenerateAudio, videoWatermark, videoMode, audioVoice, audioFormat, audioSpeed, audioInstructions };
+                const stableReference = (value?: string) => {
+                    if (!value || value.startsWith("blob:") || value.startsWith("data:")) throw new Error("参考内容未保存，请重新选择后生成");
+                    return value;
+                };
+                const generationReferences = {
+                    images: generationContext.referenceImages.map((image) => stableReference(image.storageKey || referenceUrl(image))),
+                    videos: generationContext.referenceVideos.map((item) => stableReference(item.storageKey || item.url)),
+                    audios: generationContext.referenceAudios.map((item) => stableReference(item.storageKey || item.url)),
+                };
                 if (mode === "video") {
                     const operationId = nanoid();
                     const spec = nodeSizeFromRatio(generationConfig.size, NODE_DEFAULT_SIZE[CanvasNodeType.Video].width, NODE_DEFAULT_SIZE[CanvasNodeType.Video].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
@@ -3493,14 +4030,16 @@ function InfiniteCanvasPage() {
                             generateAudio: generationConfig.videoGenerateAudio,
                             watermark: generationConfig.videoWatermark,
                             references: generationReferenceUrls(generationContext),
+                            generationPrompt: effectivePrompt, generationSourceNodeId: nodeId, generationBatchId: sourceOperationId, generationReferences, generationConfig: retryConfig,
                             generationOperationId: operationId,
+                            videoMode: generationConfig.videoMode, generationVideoProtocol: pricingProtocol,
                         },
                     };
                     pendingChildIds = [videoId];
                     setNodes((prev) =>
                         isEmptyVideoNode
-                            ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode } : node))
-                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode],
+                            ? prev.map((node) => (isCurrentSource(node) ? { ...node, ...videoNode, metadata: { ...videoNode.metadata, groupId: node.metadata?.groupId } } : node))
+                            : [...prev.map((node) => (isCurrentSource(node) ? { ...node, metadata: { ...node.metadata, generationPreparationPending: undefined, status: NODE_STATUS_SUCCESS } } : node)), videoNode],
                     );
                     if (!isEmptyVideoNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }]);
                     const controller = startGenerationRequest(videoId, nodeId, nodeId, runController);
@@ -3508,6 +4047,9 @@ function InfiniteCanvasPage() {
                         await runCanvasVideoGeneration({
                             targetNodeId: videoId,
                             config: generationConfig,
+                            pricingProtocol,
+                            resolvedModels: prepared?.models,
+                            preparedRequests: prepared?.videoRequests,
                             prompt: effectivePrompt,
                             references: generationContext.referenceImages,
                             videoReferences: generationContext.referenceVideos,
@@ -3540,20 +4082,20 @@ function InfiniteCanvasPage() {
                         position: isEmptyAudioNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y + ((sourceNode?.height || spec.height) - spec.height) / 2 },
                         width: isEmptyAudioNode ? sourceNode.width : spec.width,
                         height: isEmptyAudioNode ? sourceNode.height : spec.height,
-                            metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, generationOperationId: audioOperationId, ...buildAudioGenerationMetadata(generationConfig) },
+                            metadata: { prompt: effectivePrompt, generationPrompt: effectivePrompt, generationSourceNodeId: nodeId, generationBatchId: sourceOperationId, generationReferences, generationConfig: retryConfig, status: NODE_STATUS_LOADING, generationOperationId: audioOperationId, ...buildAudioGenerationMetadata(generationConfig) },
                     };
                     pendingChildIds = [audioId];
                     setNodes((prev) =>
                         isEmptyAudioNode
-                            ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode } : node))
-                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
+                            ? prev.map((node) => (isCurrentSource(node) ? { ...node, ...audioNode, metadata: { ...audioNode.metadata, groupId: node.metadata?.groupId } } : node))
+                            : [...prev.map((node) => (isCurrentSource(node) ? { ...node, metadata: { ...node.metadata, generationPreparationPending: undefined, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
                     );
                         if (!isEmptyAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
                         const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
                         try {
                             // 音频也走统一任务生命周期：持久化 submitId、保存 generationTask、支持按 submitId 恢复和用 jobId 取消。
                             // 和图片/视频一样先解析用户模型候选，不能把 um:<id> 虚拟值直接送进音频请求。
-                            const audioModels = await resolveGenerationModels(generationConfig.model);
+                            const audioModels = prepared?.models ?? await resolvePricedGenerationModels(generationConfig, "audio", pricingProtocol, controller.signal);
                             await runCanvasMediaJob(audioId, audioOperationId, controller.signal, audioModels, { kind: "audio" },
                                 (model, options) => requestAudioJob({ ...generationConfig, model, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, effectivePrompt, options));
                         } finally {
@@ -3564,7 +4106,7 @@ function InfiniteCanvasPage() {
 
                 let streamed = "";
                 const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
-                const textCount = isConfigNode ? getGenerationCount(generationConfig.count) : 1;
+                const textCount = isConfigNode ? getTextGenerationCount(sourceNode.metadata?.textCount) : 1;
                 const parentConfig = NODE_DEFAULT_SIZE[isConfigNode ? CanvasNodeType.Config : CanvasNodeType.Text];
                 const textConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
                 const parentPosition = sourceNode?.position || { x: 0, y: 0 };
@@ -3581,43 +4123,100 @@ function InfiniteCanvasPage() {
                         },
                         width: textConfig.width,
                         height: textConfig.height,
-                        metadata: { prompt: effectivePrompt, status: NODE_STATUS_LOADING, fontSize: 14, model: generationConfig.model, reasoningEffort: generationConfig.reasoningEffort },
+                        metadata: { prompt: effectivePrompt, generationPrompt: inputPrompt, generationSourceNodeId: nodeId, generationBatchId: textOperationId, generationOperationId: textOperationId, generationReferences, generationConfig: retryConfig, status: NODE_STATUS_LOADING, fontSize: 14, model: generationConfig.model, reasoningEffort: generationConfig.reasoningEffort },
                     }));
-                    setNodes((prev) => [...prev.map((node) => (node.id === nodeId && isConfigNode ? { ...node, metadata: { ...node.metadata, prompt: undefined, resolvedPrompt: effectivePrompt, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)), ...childNodes]);
+                    setNodes((prev) => [...prev.map((node) => (isCurrentSource(node) && isConfigNode ? { ...node, metadata: { ...node.metadata, prompt: undefined, resolvedPrompt: effectivePrompt, generationOperationId: textOperationId, generationPreparationPending: undefined, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)), ...childNodes]);
                     setConnections((prev) => [...prev, ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: nodeId, toNodeId: childId }))]);
                 }
 
                 const controller = runController;
                 const textTargetIds = childIds.length ? childIds : [nodeId];
+                if (!childIds.length) setNodes((prev) => prev.map((node) => isCurrentSource(node) ? { ...node, metadata: { ...node.metadata, prompt: effectivePrompt, generationPrompt: inputPrompt, generationReferences, generationConfig: retryConfig, generationOperationId: textOperationId } } : node));
                 textTargetIds.forEach((targetNodeId) => startGenerationRequest(targetNodeId, nodeId, nodeId, controller));
-                const answers = await Promise.all(
+                const textModels = prepared?.models ? Promise.resolve(prepared.models) : resolvePricedGenerationModels(generationConfig, "text", pricingProtocol, controller.signal);
+                const textResults = await Promise.allSettled(
                     textTargetIds.map((targetNodeId) => {
                         let localStreamed = "";
-                        return requestImageQuestion(
-                            generationConfig,
+                        let textHandoff: CanvasTextHandoff | undefined;
+                        const request = generationRequestsRef.current.get(targetNodeId)!;
+                        const requestIsActive = () => useUserStore.getState().user?.id === generationUserId && !controller.signal.aborted && !request.invalidated && generationRequestsRef.current.get(targetNodeId) === request;
+                        const targetOperationId = textOperationId;
+                        const ownsTextChild = (node: CanvasNodeData) => node.id === targetNodeId && node.metadata?.generationBatchId === textOperationId && node.metadata?.generationOperationId === targetOperationId;
+                        return textModels.then((models) => requestImageQuestion(
+                            { ...generationConfig, model: models[0] },
                             buildNodeResponseMessages({ ...generationContext, prompt: effectivePrompt }),
                             (text) => {
+                                if (!requestIsActive()) return;
+                                onSubmitted?.();
                                 localStreamed = text;
                                 streamed = text;
-                                if (isConfigNode) return;
-                                setNodes((prev) => prev.map((node) => (node.id === targetNodeId ? { ...node, type: CanvasNodeType.Text, metadata: { ...node.metadata, content: text, status: NODE_STATUS_LOADING } } : node)));
+                                if (textHandoff) textHandoff.content = text;
+                                if (!canvasUnmountedRef.current) setNodes((prev) => applyCanvasTextHandoffs(prev, projectId, generationUserId));
+                                else if (textHandoff) notifyCanvasTextProgress(textHandoff);
                             },
-                            { signal: controller.signal },
-                        )
-                            .then((answer) => ({ nodeId: targetNodeId, content: answer || localStreamed }))
+                            { signal: controller.signal, onBeforePost: () => {
+                                if (canvasUnmountedRef.current || !requestIsActive()) throw new Error("生成已取消");
+                                prepared?.validateSubmission?.();
+                            },
+                                onPostStarted: () => {
+                                    request.billingPending = true;
+                                    textHandoff = beginCanvasTextHandoff(projectId, generationUserId, targetNodeId, {
+                                        ...(childIds.includes(targetNodeId) ? { generationSourceNodeId: nodeId, generationBatchId: textOperationId } : sourceNode.metadata),
+                                        generationOperationId: targetOperationId, generationPrompt: inputPrompt, prompt: effectivePrompt,
+                                        content: childIds.includes(targetNodeId) ? "" : sourceNode.metadata?.content,
+                                    }, request);
+                                    setNodes((prev) => prev.map((node) => node.id === targetNodeId && node.metadata?.generationOperationId === targetOperationId ? { ...node, metadata: { ...node.metadata, generationTextPending: true } } : node));
+                                },
+                                onBilling: (charged) => { request.billingPending = false; request.platformCharged = charged; } },
+                        ))
+                            .then(async (answer) => {
+                                onSubmitted?.();
+                                if (!requestIsActive()) throw new Error("生成已取消");
+                                const content = answer || localStreamed;
+                                let errorDetails: string | undefined;
+                                try { await registerGeneratedTextResource({ title: effectivePrompt.slice(0, 32) || "Generated Text", content, source: "canvas", metadata: { projectId, nodeId: targetNodeId, prompt: effectivePrompt } }); }
+                                catch { errorDetails = "文本已生成，但资源登记失败，请保存画布中的完整正文"; }
+                                if (textHandoff) { textHandoff.content = content; textHandoff.outcome = { status: NODE_STATUS_SUCCESS, errorDetails }; }
+                                if (requestIsActive() && !canvasUnmountedRef.current) {
+                                    setNodes((prev) => applyCanvasTextHandoffs(prev, projectId, generationUserId));
+                                    if (errorDetails) message.warning(errorDetails);
+                                }
+                                notifyCanvasHandoff(projectId, targetNodeId, targetOperationId);
+                                return { nodeId: targetNodeId, content, handedOff: Boolean(textHandoff) };
+                            })
+                            .catch((error) => {
+                                if (requestIsActive()) {
+                                    const errorDetails = error instanceof Error ? error.message : "生成失败";
+                                    if (textHandoff) textHandoff.outcome = { status: NODE_STATUS_ERROR, errorDetails };
+                                    if (!canvasUnmountedRef.current) setNodes((prev) => textHandoff ? applyCanvasTextHandoffs(prev, projectId, generationUserId) : prev.map((node) => ownsTextChild(node) ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node));
+                                    notifyCanvasHandoff(projectId, targetNodeId, targetOperationId);
+                                }
+                                throw error;
+                            })
                             .finally(() => finishGenerationRequest(targetNodeId, controller));
                     }),
                 );
-                if (controller.signal.aborted) return;
-                const answerByNodeId = new Map(answers.map((item) => [item.nodeId, item.content]));
-                await Promise.all(answers.map((item) => registerGeneratedTextResource({ title: effectivePrompt.slice(0, 32) || "Generated Text", content: item.content, source: "canvas", metadata: { projectId, nodeId: item.nodeId, prompt: effectivePrompt } })));
+                if (controller.signal.aborted || canvasUnmountedRef.current) return;
+                const failedResult = textResults.find((result) => result.status === "rejected");
+                if (childIds.length) {
+                    if (failedResult?.status === "rejected" && !isGenerationCanceled(failedResult.reason)) message.error(failedResult.reason instanceof Error ? failedResult.reason.message : "生成失败");
+                    // 子项已独立交付，也可能已重试或编辑；只在同一次状态更新中汇总父状态，不重写子项。
+                    setNodes((prev) => {
+                        const children = prev.filter((node) => childIds.includes(node.id) && node.metadata?.generationBatchId === textOperationId);
+                        const failed = children.find((node) => node.metadata?.status === NODE_STATUS_ERROR);
+                        const status = failed ? NODE_STATUS_ERROR : children.some((node) => node.metadata?.status === NODE_STATUS_LOADING) ? NODE_STATUS_LOADING : children.length && children.every((node) => node.metadata?.status === NODE_STATUS_SUCCESS) ? NODE_STATUS_SUCCESS : NODE_STATUS_IDLE;
+                        return prev.map((node) => isCurrentSource(node) ? { ...node, metadata: { ...node.metadata, status, errorDetails: failed?.metadata?.errorDetails } } : node);
+                    });
+                    return;
+                }
+                if (failedResult?.status === "rejected") throw failedResult.reason;
+                const answers = textResults.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+                const answerByNodeId = new Map(answers.filter((item) => !item.handedOff).map((item) => [item.nodeId, item.content]));
                 setNodes((prev) =>
                     prev.map((node) =>
-                        childIds.includes(node.id)
-                            ? { ...node, metadata: { ...node.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS } }
-                            : node.id === nodeId && isConfigNode
+                        isCurrentSource(node) && isConfigNode
                               ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } }
-                              : node.id === nodeId && !editingTextNode
+                              : isCurrentSource(node) && !editingTextNode && answerByNodeId.has(node.id)
                                 ? {
                                       ...node,
                                       type: CanvasNodeType.Text,
@@ -3632,36 +4231,155 @@ function InfiniteCanvasPage() {
                 const errorDetails = error instanceof Error ? error.message : "生成失败";
                 message.error(errorDetails);
                 setNodes((prev) =>
-                    prev.map((node) => (node.id === nodeId || pendingChildIds.includes(node.id) ? (node.id === nodeId && !markSourceStatus ? node : { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } }) : node)),
+                    prev.map((node) => (isCurrentSource(node) || (mode !== "text" && pendingChildIds.includes(node.id) && node.metadata?.status === NODE_STATUS_LOADING) ? (isCurrentSource(node) && !markSourceStatus ? node : { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } }) : node)),
                 );
             } finally {
+                const current = generationRequestsRef.current.get(nodeId);
+                const mayReleaseLock = !current || current.invalidated || current.controller === runController;
+                // 仅收尾本批次未交给结果节点的准备状态；早退、异常与停止均不能留下假 loading。
+                if (sourceNode.type === CanvasNodeType.Config) setNodes((prev) => prev.map((node) => isCurrentSource(node) && node.metadata?.generationPreparationPending && !node.metadata.generationTask && !node.metadata.generationSubmissionPending
+                    ? { ...node, metadata: { ...node.metadata, generationPreparationPending: undefined,
+                        status: node.metadata.status === NODE_STATUS_LOADING ? preparationFallbackStatus : node.metadata.status,
+                        errorDetails: node.metadata.status === NODE_STATUS_LOADING && preparationFallbackStatus === NODE_STATUS_ERROR ? "请确认输入和最新计价信息后重试" : node.metadata.errorDetails } } : node));
                 finishGenerationRequest(nodeId, runController);
-                mjActionLocksRef.current.delete(nodeId);
+                if (mayReleaseLock) mjActionLocksRef.current.delete(nodeId);
                 if (!runController.signal.aborted) setRunningNodeId((current) => (current === nodeId ? null : current));
             }
         },
-        [effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, projectId, runCanvasImageGeneration, runCanvasVideoGeneration, startGenerationRequest],
+        [canvasGenerationModelError, effectiveConfig, finishGenerationRequest, isAiConfigReady, loadCanvasImagePricing, loadCanvasVideoPricing, message, openConfigDialog, projectId, runCanvasImageGeneration, runCanvasVideoGeneration, startGenerationRequest],
     );
     const runGroup = useCallback(
         async (group: CanvasNodeData) => {
-            const children = nodesRef.current.filter((node) => node.metadata?.groupId === group.id && node.type !== CanvasNodeType.Group && !isHiddenBatchChild(node, nodesRef.current));
-            const tasks = children.flatMap((node) => {
-                if (node.metadata?.status === NODE_STATUS_LOADING || getNodeDefinition(node.type)?.Panel) return [];
-                const mode =
-                    getNodeDefinition(node.type)?.useBuiltinPanel?.mode ??
-                    (node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image");
-                const prompt = (node.metadata?.composerContent || node.metadata?.prompt || node.metadata?.resolvedPrompt || buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, "").prompt).trim();
-                return prompt ? [handleGenerateNode(node.id, mode, prompt)] : [];
-            });
-            const count = tasks.length;
-            if (!count) {
-                message.warning("组内没有可运行的节点");
+            if (canvasUnmountedRef.current) return;
+            const generationUserId = useUserStore.getState().user?.id;
+            if (mjActionLocksRef.current.has(group.id)) {
+                message.warning("该组正在准备或运行，请稍候");
                 return;
             }
-            await Promise.all(tasks);
-            message.success(`已批量运行 ${count} 个节点`);
+            mjActionLocksRef.current.add(group.id);
+            try {
+                const children = nodesRef.current.filter((node) => node.metadata?.groupId === group.id && node.type !== CanvasNodeType.Group && !isHiddenBatchChild(node, nodesRef.current));
+                const readInputs = (node: CanvasNodeData, inputNodes = nodesRef.current) => JSON.stringify({
+                    connections: connectionsRef.current.filter((connection) => connection.toNodeId === node.id).map((connection) => [connection.id, connection.fromNodeId]),
+                    inputs: buildNodeGenerationInputs(node.id, inputNodes, connectionsRef.current, canvasNodePrompt(node)),
+                });
+                const inputSnapshots = new Map(children.map((node) => [node.id, readInputs(node)]));
+                // 只构造计划，不能在 flatMap 内启动任务：整组完成只读计价检查后才允许任何写请求。
+                const plans = children.flatMap((node) => {
+                    if (node.metadata?.status === NODE_STATUS_LOADING || mjActionLocksRef.current.has(node.id) || getNodeDefinition(node.type)?.Panel) return [];
+                    const mode = canvasNodeGenerationMode(node);
+                    const rawPrompt = canvasNodePrompt(node);
+                    // 只按自身文字和实际选中的上游判断；空连线与未选择的同级素材不算输入。
+                    const context = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, rawPrompt);
+                    const hasInput = hasNodeGenerationInput(mode, context);
+                    const config: AiConfig = { ...buildGenerationConfig(effectiveConfig, node, mode), midjourneyPricing: captureMidjourneyPricing() };
+                    if (getNodeDefinition(node.type)?.useBuiltinPanel?.writeBackToSelf) config.count = "1";
+                    return hasInput ? [{ nodeId: node.id, snapshot: node, mode, prompt: rawPrompt, config, pricingProtocol: { ...readModelProtocol(config.model, config.channels, mode) }, models: undefined as string[] | undefined, imagePlan: undefined as { models: string[]; count: number } | undefined, context: undefined as Awaited<ReturnType<typeof hydrateNodeGenerationContext>> | undefined, videoRequests: undefined as Map<string, VideoJobRequest> | undefined }] : [];
+                });
+                if (!plans.length) {
+                    message.warning("组内没有可运行的节点");
+                    return;
+                }
+                const hasCurrentMembers = () => nodesRef.current.some((node) => node.id === group.id && node.type === CanvasNodeType.Group)
+                    && nodesRef.current.filter((node) => node.metadata?.groupId === group.id && node.type !== CanvasNodeType.Group && !isHiddenBatchChild(node, nodesRef.current)).length === children.length
+                    && children.every((child) => nodesRef.current.find((node) => node.id === child.id)?.metadata?.groupId === group.id);
+                for (const plan of plans) {
+                    const error = canvasGenerationModelError(plan.config);
+                    if (error) { message.warning(`${plan.snapshot.title || plan.nodeId}：${error}，整组本次未提交任何任务`); return; }
+                }
+                let needsConfirmation = false;
+                const videoPreparation = createVideoReferencePreparation();
+                await Promise.all(plans.map(async (plan) => {
+                    if (plan.mode === "image") {
+                        try {
+                            plan.imagePlan = await resolveCanvasImagePlan({
+                                model: plan.config.model,
+                                requestedCount: getGenerationCount(plan.config.count),
+                                channels: plan.config.channels,
+                                resolveCandidates: async (userModelId) => {
+                                    const candidates = await resolveUserModelCandidates(userModelId, { capability: "image" });
+                                    plan.config.pricingVersion = assertImagePricingProtocol(userModelId, plan.pricingProtocol, candidates);
+                                    plan.config.channels = await synchronizeImageCandidateChannels(plan.config.channels, candidates);
+                                    return candidates;
+                                },
+                            });
+                            const context = buildNodeGenerationContext(plan.nodeId, nodesRef.current, connectionsRef.current, plan.prompt);
+                            const references = resolveCanvasImageReferences({ sourceNode: plan.snapshot, connectedReferenceImages: context.referenceImages, nodeRegenerateBehavior: plan.config.nodeRegenerateBehavior }).referenceImages;
+                            const referenceError = await referenceImagesError(references.filter((image) => Number(image.bytes) > 0 || image.dataUrl?.startsWith("data:")));
+                            if (referenceError) throw new Error(referenceError);
+                            plan.context = await hydrateNodeGenerationContext({ ...context, referenceImages: references });
+                            const hydratedError = await referenceImagesError(plan.context.referenceImages);
+                            if (hydratedError) throw new Error(hydratedError);
+                            const referenceCount = references.length;
+                            for (const model of plan.imagePlan.models) validateImageJobConfig(resolveModelRequestConfig(plan.config, model), referenceCount > 0, referenceCount);
+                            plan.imagePlan.models = preferMidjourneyQuote(plan.config, context.prompt.trim(), plan.imagePlan.models);
+                            await assertMidjourneyPricing(plan.config, context.prompt.trim(), plan.imagePlan.models[0]);
+                        } catch (error) {
+                            needsConfirmation = true;
+                            message.warning(error instanceof Error ? error.message : "图片计价检查失败，请重试");
+                        }
+                        return;
+                    }
+                    if (plan.mode === "video" && (!plan.pricingProtocol.apiFormat || plan.pricingProtocol.mixed)) {
+                        needsConfirmation = true;
+                        await loadCanvasVideoPricing(plan.config);
+                        return;
+                    }
+                    try {
+                        const models = await resolvePricedGenerationModels(plan.config, plan.mode, plan.pricingProtocol);
+                        const checked = plan.mode === "video" ? planVideoCandidates(plan.config, models, plan.pricingProtocol) : { config: plan.config, models };
+                        if (!checked.models.length) throw new Error("这个模型暂时没有可用渠道，请联系管理员");
+                        plan.config = checked.config;
+                        plan.models = checked.models;
+                        const originalText = plan.snapshot.type === CanvasNodeType.Text ? plan.snapshot.metadata?.content?.trim() || "" : "";
+                        const inputPrompt = plan.mode === "text" && originalText ? `请根据要求修改以下文本。\n\n原文：\n${originalText}\n\n修改要求：\n${plan.prompt}` : plan.prompt;
+                        const context = buildNodeGenerationContext(plan.nodeId, nodesRef.current, connectionsRef.current, inputPrompt);
+                        plan.context = await hydrateNodeGenerationContext(plan.mode === "audio" ? { ...context, referenceImages: [] } : context);
+                        if (plan.mode === "video") {
+                            for (const model of plan.models) validateVideoJobConfig(plan.config, model);
+                            const input = plan.context;
+                            plan.videoRequests = new Map(await Promise.all(plan.models.map(async (model) => [model,
+                                await prepareVideoJobRequest({ ...plan.config, model }, input.prompt.trim(), input.referenceImages, input.referenceVideos, input.referenceAudios, { preparation: videoPreparation })] as const)));
+                        }
+                    } catch (error) {
+                        needsConfirmation = true;
+                        message.warning(`${plan.snapshot.title || plan.nodeId}：${error instanceof Error ? error.message : "计价或参数检查失败，请重试"}`);
+                    }
+                }));
+                if (canvasUnmountedRef.current || useUserStore.getState().user?.id !== generationUserId) return;
+                if (needsConfirmation) {
+                    message.warning("整组本次未提交任何任务，请确认各节点预估及参数后再次批量运行");
+                    return;
+                }
+                // 快照身份同时覆盖解组/移组、编辑及等待期间完成的单独生成；在途操作由同步锁补充判断。
+                if (!hasCurrentMembers()
+                    || children.some((node) => readInputs(node) !== inputSnapshots.get(node.id))
+                    || plans.some((plan) => nodesRef.current.find((node) => node.id === plan.nodeId) !== plan.snapshot || mjActionLocksRef.current.has(plan.nodeId))) {
+                    message.warning("组或成员已变化，本次未提交任何任务，请重新批量运行");
+                    return;
+                }
+                const sourceSnapshots = new Map(plans.map((plan) => [plan.nodeId, plan.snapshot]));
+                const validateSubmission = (plan: typeof plans[number]) => {
+                    if (canvasUnmountedRef.current || useUserStore.getState().user?.id !== generationUserId) throw new Error("生成已取消");
+                    // 参考准备/保存意图仍可能等待；提交边界再次检查成员，已经受理的任务不撤回。
+                    if (!hasCurrentMembers()) {
+                        throw new Error("组或成员已变化，已停止未提交任务，请重新批量运行");
+                    }
+                    // 本组生成会改写目标节点内容，用原输入快照比对，避免把自身结果写回误认为用户换图。
+                    const inputNodes = nodesRef.current.map((node) => sourceSnapshots.get(node.id) || node);
+                    if (readInputs(plan.snapshot, inputNodes) !== inputSnapshots.get(plan.nodeId)) {
+                        throw new Error("节点输入已变化，已停止该未提交任务，请重新批量运行");
+                    }
+                };
+                const submitted = new Set<string>();
+                await Promise.all(plans.map((plan) => handleGenerateNode(plan.nodeId, plan.mode, plan.prompt, () => submitted.add(plan.nodeId), { ...plan, validateSubmission: () => validateSubmission(plan) })));
+                if (submitted.size) message.success(`已提交 ${submitted.size} 个节点`);
+                else message.warning("本次没有节点提交成功，请检查提示并确认后重试");
+            } finally {
+                mjActionLocksRef.current.delete(group.id);
+            }
         },
-        [handleGenerateNode, message],
+        [canvasGenerationModelError, effectiveConfig, handleGenerateNode, loadCanvasVideoPricing, message],
     );
 
     useEffect(() => {
@@ -3670,8 +4388,43 @@ function InfiniteCanvasPage() {
 
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData) => {
+            if (canvasUnmountedRef.current) return;
+            const generationUserId = useUserStore.getState().user?.id;
             if (node.metadata?.errorDetails && /REQUIRES_REVIEW|待确认/.test(node.metadata.errorDetails)) {
                 message.warning("任务结果待确认，请保留任务号并联系管理员核对，不要重复提交");
+                return;
+            }
+            if (node.type === CanvasNodeType.Config) {
+                const currentParent = nodesRef.current.find((item) => item.id === node.id);
+                if (!currentParent) return;
+                const batchId = currentParent.metadata?.generationOperationId || currentParent.metadata?.generationQuotePendingBatchId;
+                if (currentParent.metadata?.status !== NODE_STATUS_ERROR && currentParent.metadata?.generationQuotePendingBatchId === batchId) {
+                    message.warning("原批次付款确认已失效，请打开生成面板按当前价格明确生成");
+                    return;
+                }
+                const hasDeliveredOrPending = Boolean(batchId) && nodesRef.current.some((item) => item.metadata?.generationSourceNodeId === node.id && item.metadata.generationBatchId === batchId && (item.metadata.status === NODE_STATUS_SUCCESS || item.metadata.status === NODE_STATUS_LOADING || item.metadata.generationTask || item.metadata.generationSubmissionPending));
+                if (hasDeliveredOrPending) {
+                    message.warning("配置节点已有成功或进行中的结果，请仅重试失败的结果节点，避免整批重复生成");
+                    return;
+                }
+                const unconfirmed = batchId && nodesRef.current.find((item) => item.metadata?.generationSourceNodeId === node.id && item.metadata.generationBatchId === batchId && item.metadata.midjourneyQuote);
+                if (unconfirmed) {
+                    message.warning("本批次有 Midjourney 结果等待确认，请重试对应结果节点；不会重发已成功的兄弟任务");
+                    return;
+                }
+                if (batchId && nodesRef.current.find((item) => item.id === node.id)?.metadata?.generationQuotePendingBatchId === batchId) {
+                    message.warning("本批次的 Midjourney 付款报价已失效，请打开面板按当前价格明确重新生成");
+                    return;
+                }
+                if (batchId && nodesRef.current.find((item) => item.id === node.id)?.metadata?.status === NODE_STATUS_IDLE) {
+                    message.warning("原批次已停止或结果已删除，请打开生成面板确认当前价格后重新生成");
+                    return;
+                }
+                await handleGenerateNode(node.id, canvasNodeGenerationMode(node), canvasNodePrompt(node));
+                return;
+            }
+            if (generationRequestsRef.current.has(node.id)) {
+                message.warning("节点上还有任务在进行中；批量结果请从配置节点停止");
                 return;
             }
             // Midjourney 动作失败后的「重试」：按节点记录的原动作重新提交，
@@ -3681,9 +4434,12 @@ function InfiniteCanvasPage() {
                 await mjActionRetryRef.current(node, { customId: action.customId, label: action.label });
                 return;
             }
-            const sourceNode = findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current) || node;
+            const sourceNode = nodesRef.current.find((item) => item.id === node.metadata?.generationSourceNodeId) || findRetrySourceNode(node.id, nodesRef.current, connectionsRef.current) || node;
             const batchRoot = node.metadata?.batchRootId ? nodesRef.current.find((item) => item.id === node.metadata?.batchRootId) : null;
-	            const savedImageMetadata = node.type === CanvasNodeType.Image ? { ...batchRoot?.metadata, ...node.metadata } : undefined;
+            const builtinPanel = getNodeDefinition(node.type)?.useBuiltinPanel;
+            const isPluginImage = Boolean(builtinPanel?.writeBackToSelf && builtinPanel.mode === "image");
+            const isImageGeneration = node.type === CanvasNodeType.Image || isPluginImage;
+	            const savedImageMetadata = isImageGeneration ? { ...batchRoot?.metadata, ...node.metadata } : undefined;
 	            const hasSavedImageMetadata = Boolean(savedImageMetadata?.generationType);
 	            const savedMjSpeed: "relax" | "fast" = savedImageMetadata?.mjSpeed === "fast" ? "fast" : "relax";
             const generationConfig =
@@ -3694,19 +4450,28 @@ function InfiniteCanvasPage() {
                           quality: savedImageMetadata.quality || effectiveConfig.quality,
                           resolution: savedImageMetadata.resolution || effectiveConfig.resolution,
                           size: savedImageMetadata.size || effectiveConfig.size,
-	                          background: savedImageMetadata.background ?? effectiveConfig.background,
-	                          count: "1",
-	                          userModelId: isUserModelValue(savedImageMetadata.model || "") ? userModelIdOf(savedImageMetadata.model || "") : "",
-	                          mjSpeed: savedMjSpeed,
+                          background: savedImageMetadata.background ?? effectiveConfig.background,
+                          count: "1",
+                          userModelId: isUserModelValue(savedImageMetadata.model || "") ? userModelIdOf(savedImageMetadata.model || "") : "",
+                          mjSpeed: savedMjSpeed,
                       }
-		    : (() => {
-		                          const retryConfig = { ...buildGenerationConfig(effectiveConfig, sourceNode, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image"), count: "1" };
-		                          return { ...retryConfig, userModelId: isUserModelValue(retryConfig.model) ? userModelIdOf(retryConfig.model) : "" };
-		                      })();
-            if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                openConfigDialog(true);
+                    : node.metadata?.generationConfig
+                      ? { ...effectiveConfig, ...node.metadata.generationConfig, count: "1", userModelId: isUserModelValue(node.metadata.generationConfig.model) ? userModelIdOf(node.metadata.generationConfig.model) : "" }
+                      : (() => {
+                            const retryConfig = { ...buildGenerationConfig(effectiveConfig, node, canvasNodeGenerationMode(node)), count: "1" };
+                            return { ...retryConfig, userModelId: isUserModelValue(retryConfig.model) ? userModelIdOf(retryConfig.model) : "" };
+                        })();
+            generationConfig.midjourneyPricing = captureMidjourneyPricing(node.metadata?.midjourneyQuote);
+            if (node.metadata?.midjourneyQuote && node.metadata.midjourneyQuote.input.userModelId !== (isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "")) {
+                message.warning("原 Midjourney 付款报价与当前模型不一致；请按新模型重新确认后生成");
                 return;
             }
+            if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                message.warning("原模型或渠道已不可用，请重新选择并确认价格后生成");
+                return;
+            }
+            const pricingProtocol = { ...(node.metadata?.generationVideoProtocol || readModelProtocol(generationConfig.model, generationConfig.channels, canvasNodeGenerationMode(node))) };
+            const pricingSnapshot = { ...readModelProtocol(generationConfig.model, generationConfig.channels, canvasNodeGenerationMode(node)) };
             // 动作重试已在上方交给 handleMjAction（它自己占锁）；普通重试在这里占同一把节点锁。
             if (mjActionLocksRef.current.has(node.id)) {
                 message.warning("节点上还有任务在进行中，请稍候");
@@ -3717,54 +4482,136 @@ function InfiniteCanvasPage() {
             const operationId = nanoid();
             setRunningNodeId(node.id);
             const controller = startGenerationRequest(node.id, sourceNode.id, node.id);
+            const request = generationRequestsRef.current.get(node.id)!;
+            const requestIsActive = () => useUserStore.getState().user?.id === generationUserId && !controller.signal.aborted && !request.invalidated && generationRequestsRef.current.get(node.id) === request;
+            let textHandoff: CanvasTextHandoff | undefined;
+            if (node.type === CanvasNodeType.Text) setNodes((prev) => prev.map((item) => item.id === node.id
+                ? { ...item, metadata: { ...item.metadata, generationOperationId: operationId, generationTextPending: undefined, generationTextContent: node.metadata?.content || "" } } : item));
+            const summarizeTextRetry = (next: CanvasNodeData[]) => {
+                return node.type === CanvasNodeType.Text ? summarizeCanvasTextBatch(next, sourceNode.id, node.metadata?.generationBatchId) : next;
+            };
             try {
-                const context = hasSavedImageMetadata ? null : await hydrateNodeGenerationContext(buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || ""));
-                if (controller.signal.aborted) return;
-                const prompt = (savedImageMetadata?.prompt || context?.prompt || "").trim();
-                if (!prompt) {
+                if (node.type === CanvasNodeType.Video && (!pricingProtocol.apiFormat || pricingProtocol.mixed)) {
+                    await loadCanvasVideoPricing(generationConfig);
+                    return;
+                }
+                const preparedModels = isImageGeneration ? undefined : await resolvePricedGenerationModels(generationConfig, canvasNodeGenerationMode(node), pricingSnapshot, controller.signal);
+                if (canvasUnmountedRef.current || !requestIsActive()) return;
+                let imageModels: string[] | undefined;
+                if (isImageGeneration && isUserModelValue(generationConfig.model)) {
+                    try {
+                        if (!pricingProtocol.apiFormat || pricingProtocol.mixed) {
+                            await loadCanvasImagePricing(generationConfig);
+                            return;
+                        }
+                        const userModelId = userModelIdOf(generationConfig.model);
+                        const candidates = await resolveUserModelCandidates(userModelId, { capability: "image", signal: controller.signal });
+                        generationConfig.pricingVersion = assertImagePricingProtocol(userModelId, pricingProtocol, candidates);
+                        generationConfig.channels = await synchronizeImageCandidateChannels(generationConfig.channels, candidates, controller.signal);
+                        imageModels = candidates.map((candidate) => candidate.modelId);
+                    } catch (error) {
+                        if (!requestIsActive()) return;
+                        message.warning(error instanceof Error ? error.message : "图片计价检查失败，请重试");
+                        return;
+                    }
+                    if (canvasUnmountedRef.current || !requestIsActive()) return;
+                }
+                const savedQuote = isImageGeneration ? node.metadata?.midjourneyQuote : undefined;
+                const retryModels = imageModels || preparedModels || [generationConfig.model];
+                if (savedQuote && !retryModels.some((model) => matchesMidjourneyQuote(generationConfig, (isPluginImage ? node.metadata?.generationPrompt : node.metadata?.prompt) || node.metadata?.generationPrompt || "", model, savedQuote))) {
+                    message.warning("原 Midjourney 付款报价与当前模型或候选不一致；请按新模型重新确认后生成");
+                    return;
+                }
+                const retryPrompt = node.metadata?.generationPrompt ?? (node.type === CanvasNodeType.Text ? canvasNodePrompt(sourceNode) : node.metadata?.prompt || sourceNode.metadata?.prompt || "");
+                const retryInput = hasSavedImageMetadata ? null : node.metadata?.generationReferences
+                    ? await restoreNodeGenerationContext(retryPrompt, node.metadata.generationReferences)
+                    : buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, retryPrompt);
+                const context = retryInput && await hydrateNodeGenerationContext(node.type === CanvasNodeType.Audio ? { ...retryInput, referenceImages: [] } : retryInput).catch((error) => {
+                        throw new Error(`原参考内容不可用，请重新选择后生成：${error instanceof Error ? error.message : "读取失败"}`);
+                    });
+                if (canvasUnmountedRef.current || !requestIsActive()) return;
+                const generationType = savedImageMetadata?.generationType;
+                const useReferenceImages = generationType ? generationType === "edit" || generationType === "mask" : Boolean(context?.referenceImages.length);
+                const retryReferenceImages = hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata)
+                    : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(batchRoot || sourceNode)) : [];
+                if (canvasUnmountedRef.current || !requestIsActive()) return;
+                if (useReferenceImages && !retryReferenceImages) {
+                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined, mjAction: undefined, generationOperationId: operationId } } : item)));
+                    throw new Error("参考图片已丢失，无法继续重试");
+                }
+                const retryImages = retryReferenceImages || [];
+                let mask: ReferenceImage | undefined;
+                if (generationType === "mask") {
+                    const key = savedImageMetadata?.maskStorageKey;
+                    if (!key || retryImages.length !== 1 || !(await getImageBlob(key))?.size) {
+                        message.warning("蒙版不可用，请重新编辑蒙版");
+                        return;
+                    }
+                    mask = { id: `${node.id}-mask`, name: "mask.png", type: "image/png", storageKey: key, dataUrl: await resolveImageUrl(key) };
+                    if (controller.signal.aborted) return;
+                }
+                const savedTextPrompt = node.type === CanvasNodeType.Text && node.metadata?.generationPrompt !== undefined ? node.metadata.prompt : undefined;
+                const prompt = ((isPluginImage ? savedImageMetadata?.generationPrompt : savedImageMetadata?.prompt) || savedTextPrompt || context?.prompt || "").trim();
+                // 图片节点只带参考图即可生成（与首次生成一致）：先恢复参考图，再允许空提示词；Grok 请求构造会补统一默认提示词。
+                const canRetryWithEmptyPrompt = canRetryCanvasImageWithEmptyPrompt({ isImageNode: isImageGeneration, useReferenceImages, referenceImages: retryImages }) || (context && hasNodeGenerationInput(canvasNodeGenerationMode(node), { ...context, prompt }));
+                if (!prompt && !canRetryWithEmptyPrompt) {
                     message.warning("找不到提示词，无法重试");
                     return;
                 }
-                const generationType = savedImageMetadata?.generationType;
-                const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
-                const retryReferenceImages = hasSavedImageMetadata && savedImageMetadata ? await resolveMetadataReferences(savedImageMetadata)
-                    : useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(batchRoot || sourceNode)) : [];
-                if (controller.signal.aborted) return;
                 setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined, mjAction: undefined, generationOperationId: operationId } } : item)));
-                if (useReferenceImages && !retryReferenceImages) throw new Error("参考图片已丢失，无法继续重试");
-                const retryImages = retryReferenceImages || [];
                 if (node.type === CanvasNodeType.Text) {
                     if (!context) return;
                     let streamed = "";
-                    const answer = await requestImageQuestion(generationConfig, buildNodeResponseMessages({ ...context, prompt }), (text) => {
+                    const answer = await requestImageQuestion({ ...generationConfig, model: preparedModels![0] }, buildNodeResponseMessages({ ...context, prompt }), (text) => {
+                        if (!requestIsActive()) return;
                         streamed = text;
-                        setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content: text, status: NODE_STATUS_LOADING } } : item)));
-                    }, { signal: controller.signal });
+                        if (textHandoff) textHandoff.content = text;
+                        if (!canvasUnmountedRef.current) setNodes((prev) => applyCanvasTextHandoffs(prev, projectId, generationUserId));
+                        else if (textHandoff) notifyCanvasTextProgress(textHandoff);
+                    }, { signal: controller.signal,
+                        onBeforePost: () => { if (canvasUnmountedRef.current || !requestIsActive()) throw new Error("生成已取消"); },
+                        onPostStarted: () => {
+                            request.billingPending = true;
+                            textHandoff = beginCanvasTextHandoff(projectId, generationUserId, node.id, { ...node.metadata, generationOperationId: operationId }, request);
+                            setNodes((prev) => prev.map((item) => item.id === node.id && item.metadata?.generationOperationId === operationId ? { ...item, metadata: { ...item.metadata, generationTextPending: true } } : item));
+                        },
+                        onBilling: (charged) => { request.billingPending = false; request.platformCharged = charged; } });
                     const content = answer || streamed;
-                    setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, type: CanvasNodeType.Text, metadata: { ...item.metadata, content, prompt, status: NODE_STATUS_SUCCESS } } : item)));
-                    await registerGeneratedTextResource({ title: node.title || prompt.slice(0, 32) || "Generated Text", content, source: "canvas", metadata: { projectId, nodeId: node.id, prompt, retry: true } });
+                    if (!requestIsActive()) return;
+                    let errorDetails: string | undefined;
+                    try { await registerGeneratedTextResource({ title: node.title || prompt.slice(0, 32) || "Generated Text", content, source: "canvas", metadata: { projectId, nodeId: node.id, prompt, retry: true } }); }
+                    catch { errorDetails = "文本已生成，但资源登记失败，请保存画布中的完整正文"; }
+                    if (!requestIsActive()) return;
+                    if (textHandoff) { textHandoff.content = content; textHandoff.outcome = { status: NODE_STATUS_SUCCESS, errorDetails }; }
+                    if (!canvasUnmountedRef.current) {
+                        setNodes((prev) => applyCanvasTextHandoffs(prev, projectId, generationUserId));
+                        if (errorDetails) message.warning(errorDetails);
+                    }
+                    notifyCanvasHandoff(projectId, node.id, operationId);
                     return;
                 }
                 if (node.type === CanvasNodeType.Video) {
                     setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, metadata: {
-                        ...item.metadata, prompt, model: generationConfig.model, size: generationConfig.size, seconds: generationConfig.videoSeconds,
+                        ...item.metadata, prompt, generationPrompt: retryPrompt, model: generationConfig.model, size: generationConfig.size, seconds: generationConfig.videoSeconds,
                         videoWorkflowId: generationConfig.videoWorkflowId, vquality: generationConfig.vquality, generateAudio: generationConfig.videoGenerateAudio, watermark: generationConfig.videoWatermark,
                     } } : item));
                     await runCanvasVideoGeneration({
                         targetNodeId: node.id,
                         config: generationConfig,
+                        pricingProtocol,
                         prompt,
                         references: retryImages,
                         videoReferences: context?.referenceVideos || [],
                         audioReferences: context?.referenceAudios || [],
                         signal: controller.signal,
                         operationId,
+                        resolvedModels: preparedModels,
                     });
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {
-                    setNodes((prev) => prev.map((entry) => (entry.id === node.id ? { ...entry, metadata: { ...entry.metadata, prompt, model: generationConfig.model, ...buildAudioGenerationMetadata(generationConfig) } } : entry)));
-                    const audioModels = await resolveGenerationModels(generationConfig.model);
+                    setNodes((prev) => prev.map((entry) => (entry.id === node.id ? { ...entry, metadata: { ...entry.metadata, prompt, generationPrompt: retryPrompt, model: generationConfig.model, ...buildAudioGenerationMetadata(generationConfig) } } : entry)));
+                    const audioModels = preparedModels!;
                     await runCanvasMediaJob(node.id, operationId, controller.signal, audioModels, { kind: "audio" },
                         (model, options) => requestAudioJob({ ...generationConfig, model, userModelId: isUserModelValue(generationConfig.model) ? userModelIdOf(generationConfig.model) : "" }, prompt, options));
                     return;
@@ -3783,20 +4630,31 @@ function InfiniteCanvasPage() {
 	                          mjSpeed: savedMjSpeed,
                       }
                     : buildImageGenerationMetadata(useReferenceImages ? "edit" : "generation", generationConfig, 1, retryImages);
-                setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, type: CanvasNodeType.Image, metadata: { ...item.metadata, prompt, ...generationMetadata } } : item));
-                await runCanvasImageGeneration({ targetNodeId: node.id, originNodeId: sourceNode.id, config: generationConfig, prompt, references: useReferenceImages ? retryImages : [], signal: controller.signal, operationId });
+                setNodes((prev) => prev.map((item) => item.id === node.id ? { ...item, type: isPluginImage ? item.type : CanvasNodeType.Image, metadata: { ...item.metadata, prompt: isPluginImage ? item.metadata?.prompt : prompt, ...generationMetadata } } : item));
+                await runCanvasImageGeneration({ targetNodeId: node.id, originNodeId: sourceNode.id, config: generationConfig, prompt, references: useReferenceImages ? retryImages : [], mask, signal: controller.signal, operationId, pricingProtocol, resolvedModels: imageModels });
             } catch (error) {
-                if (controller.signal.aborted || isGenerationCanceled(error) || isGenerationUnfinishedError(error)) return;
+                if (!requestIsActive() || isGenerationCanceled(error) || isGenerationUnfinishedError(error)) return;
                 const errorDetails = error instanceof Error ? error.message : "生成失败";
+                if (textHandoff) {
+                    textHandoff.outcome = { status: NODE_STATUS_ERROR, errorDetails };
+                    if (!canvasUnmountedRef.current) setNodes((prev) => applyCanvasTextHandoffs(prev, projectId, generationUserId));
+                    notifyCanvasHandoff(projectId, node.id, operationId);
+                    return;
+                }
                 message.error(errorDetails);
-                setNodes((prev) => prev.map((item) => (item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata.generationTask ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
+                setNodes((prev) => {
+                    if (!prev.some((item) => item.id === node.id && item.metadata?.generationOperationId === operationId && !item.metadata.generationTask)) return prev;
+                    return summarizeTextRetry(prev.map((item) => item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item));
+                });
             } finally {
+                const current = generationRequestsRef.current.get(node.id);
+                const mayReleaseLock = !current || current.invalidated || current.controller === controller;
                 finishGenerationRequest(node.id, controller);
-                mjActionLocksRef.current.delete(node.id);
+                if (mayReleaseLock) mjActionLocksRef.current.delete(node.id);
                 if (!controller.signal.aborted) setRunningNodeId((current) => current === node.id ? null : current);
             }
         },
-        [effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, projectId, runCanvasImageGeneration, runCanvasVideoGeneration, startGenerationRequest],
+        [effectiveConfig, finishGenerationRequest, handleGenerateNode, isAiConfigReady, loadCanvasImagePricing, loadCanvasVideoPricing, message, openConfigDialog, projectId, runCanvasImageGeneration, runCanvasVideoGeneration, startGenerationRequest],
     );
 
     // Midjourney II：点击节点上的 U1–U4 / V1–V4 按钮，把动作结果写回同一个节点。
@@ -3828,7 +4686,7 @@ function InfiniteCanvasPage() {
             const controller = startGenerationRequest(node.id, node.id, node.id);
             setRunningNodeId(node.id);
             try {
-                const models = await resolveGenerationModels(generationConfig.model);
+                const models = await resolveGenerationModels(generationConfig.model, "image");
                 if (controller.signal.aborted) return;
                 // 动作由服务端回源，只尝试一个候选。
                 await runCanvasMediaJob(node.id, operationId, controller.signal, models.slice(0, 1), { kind: "image" },
@@ -3836,8 +4694,10 @@ function InfiniteCanvasPage() {
             } catch (error) {
                 if (!controller.signal.aborted && !isGenerationCanceled(error) && !isGenerationUnfinishedError(error)) message.error(error instanceof Error ? error.message : "生成失败");
             } finally {
+                const current = generationRequestsRef.current.get(node.id);
+                const mayReleaseLock = !current || current.invalidated || current.controller === controller;
                 finishGenerationRequest(node.id, controller);
-                mjActionLocksRef.current.delete(node.id);
+                if (mayReleaseLock) mjActionLocksRef.current.delete(node.id);
                 if (!controller.signal.aborted) setRunningNodeId((current) => (current === node.id ? null : current));
                 // 候选阶段停止或提交被拒：只还原本次尚未绑定任务的节点，不覆盖已接管的任务。
                 setNodes((prev) => prev.map((item) => {
@@ -4073,7 +4933,8 @@ function InfiniteCanvasPage() {
                     connectedNodes={connectedNodesByNodeId.get(panelNode.id) || []}
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
-                    isRunning={runningNodeId === panelNode.id}
+                    isRunning={runningNodeId === panelNode.id || generationRequestsRef.current.has(panelNode.id) || [...generationRequestsRef.current.values()].some((request) => request.runningNodeId === panelNode.id) || canvasGenerationStopNodes(nodes, panelNode.id).length > 0}
+                    runningSourceNodeId={generationRequestsRef.current.get(panelNode.id)?.runningNodeId}
                     mentionReferences={mentionReferencesByNodeId.get(panelNode.id) || EMPTY_REFERENCES}
                     onPromptChange={handleNodePromptChange}
                     onConfigChange={handleConfigNodeChange}
@@ -4095,14 +4956,14 @@ function InfiniteCanvasPage() {
                 node={contentNode}
                 nodes={nodes}
                 connections={connections}
-                isRunning={runningNodeId === contentNode.id}
+                isRunning={runningNodeId === contentNode.id || [...generationRequestsRef.current.values()].some((request) => request.runningNodeId === contentNode.id) || canvasGenerationStopNodes(nodes, contentNode.id).length > 0}
                 inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
                 onConfigChange={handleConfigNodeChange}
                 onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
                 onStop={confirmStopGeneration}
                 onGenerate={(nodeId) => {
                     const target = nodesRef.current.find((item) => item.id === nodeId);
-                    void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
+                    void handleGenerateNode(nodeId, canvasNodeGenerationMode(target), canvasNodePrompt(target));
                 }}
             />
         ),
@@ -4384,7 +5245,15 @@ function InfiniteCanvasPage() {
                 {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open={Boolean(cropNode)} onClose={() => setCropNodeId(null)} onConfirm={(crop) => void cropImageNode(cropNode!, crop)} /> : null}
 
                 {maskEditNode?.metadata?.content ? (
-                    <CanvasNodeMaskEditDialog dataUrl={maskEditNode.metadata.content} open={Boolean(maskEditNode)} onClose={() => setMaskEditNodeId(null)} onConfirm={(payload) => void maskEditImageNode(maskEditNode!, payload)} />
+                    <CanvasNodeMaskEditDialog dataUrl={maskEditNode.metadata.content} open={Boolean(maskEditNode)} onClose={() => {
+                        const preparation = maskEditPreparationRef.current;
+                        maskEditPreparationRef.current = null;
+                        if (preparation) {
+                            preparation.controller.abort();
+                            mjActionLocksRef.current.delete(preparation.key);
+                        }
+                        setMaskEditNodeId(null);
+                    }} onConfirm={(payload) => void maskEditImageNode(maskEditNode!, payload)} />
                 ) : null}
 
                 {splitNode?.metadata?.content ? <CanvasNodeSplitDialog dataUrl={splitNode.metadata.content} open={Boolean(splitNode)} onClose={() => setSplitNodeId(null)} onConfirm={(params) => void splitImageNode(splitNode!, params)} /> : null}

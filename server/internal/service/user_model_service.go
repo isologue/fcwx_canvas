@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ type AdminUserModelGroupView struct {
 }
 
 type PublicUserModelView struct {
+	PricingVersion   string             `json:"pricingVersion"`
 	ID               string             `json:"id"`
 	Name             string             `json:"name"`
 	Capabilities     []string           `json:"capabilities"`
@@ -74,9 +76,11 @@ type PublicUserModelGroupView struct {
 
 // ResolvedCandidate 是实际要请求的渠道模型，ModelID 即前端用的 "<channelId>::<modelName>"。
 type ResolvedCandidate struct {
-	ChannelID string `json:"channelId"`
-	ModelID   string `json:"modelId"`
-	ModelName string `json:"modelName"`
+	Capabilities []string              `json:"capabilities"`
+	Pricing      *UserModelPricingView `json:"pricing"`
+	ChannelID    string                `json:"channelId"`
+	ModelID      string                `json:"modelId"`
+	ModelName    string                `json:"modelName"`
 	// APIFormat 决定前端显示哪套参数（openai / minimax / gemini / sd）。
 	APIFormat string `json:"apiFormat"`
 }
@@ -244,6 +248,7 @@ func (s *UserModelService) ListPublic() ([]PublicUserModelGroupView, error) {
 				modelCapabilities = []string{}
 			}
 			models = append(models, PublicUserModelView{
+				PricingVersion:   UserModelPricingVersion(item),
 				ID:               item.ID,
 				Name:             item.Name,
 				Capabilities:     modelCapabilities,
@@ -266,23 +271,27 @@ func (s *UserModelService) ListPublic() ([]PublicUserModelGroupView, error) {
 }
 
 // ResolveCandidates 返回某个用户模型按顺序可用的渠道模型；停用的渠道或模型会被跳过。
-func (s *UserModelService) ResolveCandidates(userModelID string) ([]ResolvedCandidate, error) {
-	var exists int64
-	if err := s.db.Model(&model.UserModel{}).Where("id = ? AND enabled = ?", userModelID, true).Count(&exists).Error; err != nil {
-		return nil, err
-	}
-	if exists == 0 {
+func (s *UserModelService) ResolveCandidates(userModelID string, capabilities ...string) ([]ResolvedCandidate, error) {
+	var item model.UserModel
+	if err := s.db.Model(&model.UserModel{}).Select("user_models.*").
+		Joins("JOIN user_model_groups g ON g.id = user_models.group_id").
+		Where("user_models.id = ? AND user_models.enabled = ? AND g.enabled = ?", userModelID, true, true).First(&item).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
 		return nil, ErrUserModelNotFound
 	}
+	pricing := userModelPricingView(item)
 
 	type row struct {
-		ChannelID string
-		ModelName string
-		APIFormat string
+		ChannelID    string
+		ModelName    string
+		APIFormat    string
+		Capabilities string
 	}
 	var rows []row
 	if err := s.db.Raw(`
-		SELECT cr.id AS channel_id, cm.model_name, cr.api_format
+		SELECT cr.id AS channel_id, cm.model_name, cr.api_format, cm.capabilities
 		FROM user_model_candidates c
 		JOIN channel_models cm ON cm.id = c.channel_model_id
 		JOIN channel_credentials cr ON cr.id = cm.credential_id
@@ -293,11 +302,20 @@ func (s *UserModelService) ResolveCandidates(userModelID string) ([]ResolvedCand
 	}
 	out := make([]ResolvedCandidate, 0, len(rows))
 	for _, item := range rows {
+		var supported []string
+		if err := json.Unmarshal([]byte(item.Capabilities), &supported); err != nil {
+			return nil, err
+		}
+		if len(capabilities) > 0 && capabilities[0] != "" && !slices.Contains(supported, capabilities[0]) {
+			continue
+		}
 		out = append(out, ResolvedCandidate{
-			ChannelID: item.ChannelID,
-			ModelID:   item.ChannelID + "::" + item.ModelName,
-			ModelName: item.ModelName,
-			APIFormat: item.APIFormat,
+			Capabilities: supported,
+			Pricing:      pricing,
+			ChannelID:    item.ChannelID,
+			ModelID:      item.ChannelID + "::" + item.ModelName,
+			ModelName:    item.ModelName,
+			APIFormat:    item.APIFormat,
 		})
 	}
 	return out, nil
@@ -580,7 +598,10 @@ func (s *UserModelService) capabilitiesByUserModel() (map[string][]string, error
 	if err := s.db.Raw(`
 		SELECT c.user_model_id, cm.capabilities::text AS capabilities
 		FROM user_model_candidates c
-		JOIN channel_models cm ON cm.id = c.channel_model_id`).Scan(&rows).Error; err != nil {
+		JOIN channel_models cm ON cm.id = c.channel_model_id
+		JOIN channel_credentials cr ON cr.id = cm.credential_id
+		JOIN channels ch ON ch.id = cr.channel_id
+		WHERE cm.enabled = ? AND cr.enabled = ? AND ch.enabled = ?`, true, true, true).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	grouped := map[string][][]string{}
