@@ -133,7 +133,7 @@ for (const textCount of [undefined, 1, 3, 15, 99, 0, -3, NaN]) for (const billin
         expect(panelConfig(config, node, "image").count).toBe("4");
         const render = run<() => { estimatedCost: number; estimateLabel: string }>("const render = () => {" + between(source, "    const estimatedCost =", "    // 普通用户") + "return { estimatedCost, estimateLabel }; }", {
             config: panel, mode: "text", activeUserModel: { creditCost: 0.17, billingMode }, estimateUserModelCost,
-            useMemo: (fn: Function) => fn(), effectiveImageCountValue: 1, isGeminiImage: false, grokEstimateForEdit: false, imageProtocol: {}, videoProtocol: {},
+            useMemo: (fn: Function) => fn(), effectiveImageCountValue: 1, isGeminiImage: false, grokEstimateForEdit: false, autoSize: undefined, imageProtocol: {}, videoProtocol: {},
             isNativeMidjourneyImage: false, isMidjourneyIIImage: false, mjSpeed: "relax", mjFastMultiplier: 2, videoPricingPending: false, pricingPending: false,
         }, "render");
         expect(render()).toEqual({ estimatedCost: Math.round(17 * expected) / 100, estimateLabel: `≈ ${Math.round(17 * expected) / 100} 点` });

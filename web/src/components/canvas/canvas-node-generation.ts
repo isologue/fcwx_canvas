@@ -75,24 +75,12 @@ export function resolveCanvasImageReferences(input: {
     const hasConnectedReferenceImages = input.connectedReferenceImages.length > 0;
     const writeBackToImageNode = isImageNode && (!sourceNode?.metadata?.content || input.nodeRegenerateBehavior === "overwrite");
     const usesSourceReference = Boolean(isImageNode && sourceNode?.metadata?.content && !hasConnectedReferenceImages && (!writeBackToImageNode || !sourceNode.metadata.generationType));
-    const sourceReference: ReferenceImage[] =
-        usesSourceReference && sourceNode?.metadata?.content
-            ? [
-                  {
-                      id: sourceNode.id,
-                      name: `${sourceNode.title || sourceNode.id}.png`,
-                      type: sourceNode.metadata.mimeType || "image/png",
-                      dataUrl: sourceNode.metadata.content,
-                      bytes: sourceNode.metadata.bytes,
-                      storageKey: sourceNode.metadata.storageKey,
-                  },
-              ]
-            : [];
+    const sourceReference = usesSourceReference && sourceNode ? readReferenceImage(sourceNode) : null;
     return {
-        referenceImages: sourceReference.length ? sourceReference : input.connectedReferenceImages,
+        referenceImages: sourceReference ? [sourceReference] : input.connectedReferenceImages,
         hasConnectedReferenceImages,
         writeBackToImageNode,
-        usesSourceReference: sourceReference.length > 0,
+        usesSourceReference: Boolean(sourceReference),
     };
 }
 
@@ -304,6 +292,8 @@ function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
         name: `${node.title || node.id}.png`,
         type: node.metadata.mimeType || "image/png",
         dataUrl: node.metadata.content,
+        width: node.metadata.naturalWidth,
+        height: node.metadata.naturalHeight,
         bytes: node.metadata.bytes,
         storageKey: node.metadata.storageKey,
     };

@@ -24,7 +24,7 @@ function between(from: string, to: string) {
     if (start < 0 || end < 0) throw new Error("missing page source: " + from);
     return page.slice(start, end);
 }
-const ref = (key: string) => ({ id: key, name: key, type: "image/png", storageKey: key, dataUrl: storageFileUrl(key), bytes: 1 });
+const ref = (key: string) => ({ id: key, name: key, type: "image/png", storageKey: key, dataUrl: storageFileUrl(key), bytes: 1, width: 1920, height: 1080 });
 const mediaRef = (key: string) => ({ id: key, name: key, type: "video/mp4", storageKey: key, url: storageFileUrl(key), bytes: 1 });
 
 /** Real React state, dependency-driven effects, page handlers and final HTTP builders; only transport/DOM are fixtures. */
@@ -105,7 +105,7 @@ async function mountedDraft(storage = new Map<string, string>()) {
         waitSave: () => act(() => new Promise((resolve) => setTimeout(resolve, 340))),
         select: (id = "A") => act(() => frame.current.selectLog(id)), mode: (mode: string) => act(() => frame.current.changeMode(mode)),
         edit: (mode: string) => act(() => { frame.current.setPrompt("new " + mode); frame.current.setReferences([ref("Y-" + mode)]); if (mode === "file") frame.current.setFileKind("psd"); if (mode === "video") { frame.current.setVideoRefs([mediaRef("Y-video")]); frame.current.setAudioRefs([mediaRef("Y-audio")]); } }),
-        complete: (index: number, success = true) => { const entry = uploads[index]; if (!success) entry.gate.reject(new Error("upload failed")); else entry.gate.resolve({ storageKey: entry.name, url: storageFileUrl(entry.name), mimeType: entry.name.endsWith("mp4") ? "video/mp4" : entry.name.endsWith("mp3") ? "audio/mpeg" : "image/png", bytes: 1 }); },
+        complete: (index: number, success = true) => { const entry = uploads[index]; if (!success) entry.gate.reject(new Error("upload failed")); else entry.gate.resolve({ storageKey: entry.name, url: storageFileUrl(entry.name), mimeType: entry.name.endsWith("mp4") ? "video/mp4" : entry.name.endsWith("mp3") ? "audio/mpeg" : "image/png", bytes: 1, width: 1080, height: 1920 }); },
         send: async () => { const value = frame.current; if (value.mode === "image") await requestImageJob(config as any, value.prompt, value.references); else await value.generateMedia(value.mode, value.prompt); },
         async close() { await act(() => root.unmount()); globalThis.window = oldWindow; (globalThis as any).IS_REACT_ACT_ENVIRONMENT = oldAct; globalThis.fetch = oldFetch; axios.defaults.adapter = oldAdapter; },
     };
@@ -121,6 +121,7 @@ for (const mode of ["image", "video", "file"]) for (const switched of [false, tr
         if (mode === "file") expect(h.value.fileKind).toBe("psd");
         if (mode === "video") { expect(h.value.videoRefs[0].storageKey).toBe("Y-video"); expect(h.value.audioRefs[0].storageKey).toBe("Y-audio"); }
         await h.send(); expect(h.posts).toHaveLength(1); expect(JSON.stringify(h.posts)).not.toContain("old-X"); expect(JSON.stringify(h.posts)).toContain("Y-" + mode);
+        if (mode === "image") expect(h.posts[0].body.size).toBe("1536x864");
         if (mode === "file") expect(h.posts[0].url).toEndWith("/psd/generations");
     } finally { await h.close(); }
 });

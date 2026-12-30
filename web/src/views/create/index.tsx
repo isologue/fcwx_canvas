@@ -14,6 +14,7 @@ import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/com
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { splitDataUrl } from "@/lib/canvas/canvas-image-data";
 import { readImageMeta } from "@/lib/image-utils";
+import { useAutoImageSize } from "@/hooks/use-auto-image-size";
 import { imageAspectOptions } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
@@ -484,10 +485,11 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
     const effectiveCount = mode === "image" ? effectiveImageCount(imageProtocol.apiFormat, count) : count;
     const isGeminiImage = imageProtocol.apiFormat === "gemini";
     const imageForEdit = mode === "image" && references.length > 0;
+    const autoSize = useAutoImageSize(mode === "image" ? imageProtocol.apiFormat : undefined, size, resolution, references[0]);
     // Grok auto/缺省的档位与请求构造共用同一套文档默认值；含是否有参考图（生成 low / 图生图 medium）。
     const imagePricingParams = useMemo(
-        () => normalizeImagePricingParams(imageProtocol.apiFormat, { resolution: effectiveConfig.resolution, size: effectiveConfig.size, quality: effectiveConfig.quality, forEdit: imageForEdit }),
-        [imageProtocol.apiFormat, effectiveConfig.resolution, effectiveConfig.size, effectiveConfig.quality, imageForEdit],
+        () => normalizeImagePricingParams(imageProtocol.apiFormat, { resolution: effectiveConfig.resolution, size: autoSize?.size ?? effectiveConfig.size, quality: effectiveConfig.quality, forEdit: imageForEdit }),
+        [imageProtocol.apiFormat, effectiveConfig.resolution, effectiveConfig.size, effectiveConfig.quality, imageForEdit, autoSize?.size],
     );
     const videoProtocol = useModelProtocol(videoModel, "video");
     const videoPricingPending = mode === "video" && (!videoProtocol.apiFormat || videoProtocol.mixed);
@@ -1008,7 +1010,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
             else clearStoredSession();
             const stableInputs = (input: ModeInputs): ModeInputs => ({
                 references: input.references.filter((ref) => ref.storageKey || /^(https?:\/\/|\/go-api\/)/i.test(ref.dataUrl || ""))
-                    .map(({ id, name, type, bytes, storageKey, dataUrl }) => ({ id, name, type, bytes, storageKey, dataUrl: storageKey ? storageFileUrl(storageKey) : dataUrl })),
+                    .map(({ id, name, type, bytes, width, height, storageKey, dataUrl }) => ({ id, name, type, bytes, width, height, storageKey, dataUrl: storageKey ? storageFileUrl(storageKey) : dataUrl })),
                 videoRefs: input.videoRefs.filter((ref) => ref.storageKey || /^https?:\/\//i.test(ref.url))
                     .map(({ id, name, type, bytes, width, height, durationMs, storageKey, url }) => ({ id, name, type, bytes, width, height, durationMs, storageKey, url: storageKey ? storageFileUrl(storageKey) : url })),
                 audioRefs: input.audioRefs.filter((ref) => ref.storageKey || /^https?:\/\//i.test(ref.url))
@@ -1746,16 +1748,18 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
     };
 
     // 只保留稳定地址；已入库的参考图不重复上传，临时图片（含透明 PNG 蒙版）按原图保存。
-    const storeImageInput = async ({ id, name, type, bytes, storageKey, dataUrl, url }: ReferenceImage): Promise<ReferenceImage> => {
+    const storeImageInput = async ({ id, name, type, bytes, width, height, storageKey, dataUrl, url }: ReferenceImage): Promise<ReferenceImage> => {
         if (!storageKey) {
             const source = dataUrl || url;
             if (!source) throw new Error("图片内容缺失，请重新选择");
             const stored = await uploadImage(source, { title: name, source: "reference-upload", compress: false });
             storageKey = stored.storageKey;
             bytes = stored.bytes;
+            width = stored.width;
+            height = stored.height;
             if (!storageKey) throw new Error("图片保存失败，请重新选择");
         }
-        return { id, name, type, bytes, storageKey, dataUrl: storageFileUrl(storageKey) };
+        return { id, name, type, bytes, width, height, storageKey, dataUrl: storageFileUrl(storageKey) };
     };
 
     const canSendImagePrompt = (text: string, refs: ReferenceImage[], format?: string) =>
@@ -2614,7 +2618,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
             }
             const text = `只修改蒙版透明区域，其他区域保持不变。${instruction}`;
             const [original, mask] = await Promise.all([
-                storeImageInput({ id: source.id || nanoid(), name: "source.png", type: "image/png", dataUrl: source.dataUrl, storageKey: source.storageKey }),
+                storeImageInput({ id: source.id || nanoid(), name: "source.png", type: "image/png", dataUrl: source.dataUrl, storageKey: source.storageKey, width: source.width, height: source.height }),
                 storeImageInput({ id: nanoid(), name: "mask.png", type: "image/png", dataUrl: payload.maskDataUrl }),
             ]);
             if (!preparation.current() || controller.signal.aborted || explicitStopRef.current) return;
@@ -2625,7 +2629,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
             setMaskItem((current) => current === item ? null : current);
             const refs = [original];
             const maskSubmitId = createSubmitId();
-            const requestMeta: ItemRequestMeta = { model: userModel?.name || imageModel, userModelId: imageUserModelId, quality: effectiveConfig.quality, resolution: effectiveConfig.resolution, size: effectiveConfig.size, submitId: maskSubmitId };
+            const requestMeta = buildImageRequestMeta({ modelLabel: userModel?.name || imageModel, userModelId: imageUserModelId, apiFormat: pricingProtocol.apiFormat, config: imageConfig, references: refs, forEdit: true, submitId: maskSubmitId });
             const itemId = nanoid();
             const retryContext = { kind: "mask" as const, prompt: text, references: refs, mask };
             patchLog(logId, (log) => ({
@@ -3126,7 +3130,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                             if (!isCurrent()) return;
                             return uploadImage(dataUrl, { title: file.name, onProgress });
                         }, targetMode);
-                        if (stored) return { id: nanoid(), name: file.name, type: stored.mimeType, dataUrl: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, bytes: stored.bytes };
+                        if (stored) return { id: nanoid(), name: file.name, type: stored.mimeType, dataUrl: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, bytes: stored.bytes, width: stored.width, height: stored.height };
                     }, isCurrent, file, targetMode);
                 } else {
                     const queues = referenceMediaQueuesRef.current.get(targetMode) || { video: Promise.resolve(), audio: Promise.resolve() };
@@ -3175,7 +3179,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
         await withReferencePreparation(async (isCurrent) => {
             await appendReferenceImage(async () => {
                 const stored = payload.storageKey ? { ...payload, url: payload.dataUrl, mimeType: payload.mimeType || "" } : await uploadImage(payload.dataUrl, { title: payload.title });
-                return { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, bytes: stored.bytes };
+                return { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.storageKey ? storageFileUrl(stored.storageKey) : stored.url, storageKey: stored.storageKey, bytes: stored.bytes, width: stored.width, height: stored.height };
             }, isCurrent, { size: payload.bytes || 0, name: payload.title });
         });
     };
@@ -3194,7 +3198,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
     };
 
     const reuseAsReference = (image: GeneratedImage) => withReferencePreparation(async (isCurrent) => {
-        const reference: ReferenceImage = { id: nanoid(), name: "", type: image.mimeType || "image/png", dataUrl: image.storageKey ? storageFileUrl(image.storageKey) : image.dataUrl, storageKey: image.storageKey, bytes: image.bytes };
+        const reference: ReferenceImage = { id: nanoid(), name: "", type: image.mimeType || "image/png", dataUrl: image.storageKey ? storageFileUrl(image.storageKey) : image.dataUrl, storageKey: image.storageKey, bytes: image.bytes, width: image.width, height: image.height };
         if (await appendReferenceImage(async () => reference, isCurrent, { size: image.bytes || 0 })) message.success("已加入参考图");
     });
 
@@ -3216,7 +3220,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
             ? []
             : [
                   { label: "画质", value: resolution, options: RESOLUTION_OPTIONS, onChange: (value) => changeConfig("resolution", value) },
-                  { label: "比例", value: size, options: imageAspectOptions, onChange: (value) => changeConfig("size", value) },
+                  { label: autoSize ? `比例 · Auto（${autoSize.ratio}）` : "比例", value: size, options: imageAspectOptions, onChange: (value) => changeConfig("size", value) },
                   { label: "质量", value: quality, options: QUALITY_OPTIONS, onChange: (value) => changeConfig("quality", value) },
                   {
                       label: "背景",
@@ -3632,6 +3636,9 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                     <Maximize2 className={`size-3.5 ${TEXT_MUTED}`} />
                                 </button>
                             </div>
+                            {autoSize && <div className="px-2 pb-1 text-xs text-fg-muted" data-testid="auto-image-size">
+                                {imageForEdit ? "跟随首张参考图" : "无参考图，默认 1:1"} · 预计输出 {autoSize.size.replace("x", " × ")}
+                            </div>}
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                 <ModePill modes={MODES} value={mode} onChange={(value) => changeMode(value as CreateMode)} />
                                 <span className="mx-0.5 h-4 w-px bg-line" />
@@ -3653,7 +3660,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                             {isMidjourneyImage ? null : (
                                                 <SliderPill ariaLabel="画质" options={RESOLUTION_OPTIONS} value={resolution} onChange={(value) => changeConfig("resolution", value)} hint={RESOLUTION_HINT} />
                                             )}
-                                            {isMidjourneyImage ? null : <AspectPill options={imageAspectOptions} value={size} onChange={(value) => changeConfig("size", value)} />}
+                                            {isMidjourneyImage ? null : <AspectPill options={imageAspectOptions} value={size} autoRatio={autoSize?.ratio} onChange={(value) => changeConfig("size", value)} />}
                                         </span>
                                         <span className="contents max-[1365px]:hidden">
                                             {isMidjourneyImage ? null : (

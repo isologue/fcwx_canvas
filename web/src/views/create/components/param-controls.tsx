@@ -227,8 +227,8 @@ export function SliderPill({
     );
 }
 /** 比例选择：弹出网格，每个选项用线框示意实际宽高。 */
-export function AspectPill({ options, value, onChange }: { options: ParamOption[]; value: string; onChange: (value: string) => void }) {
-    const current = options.find((option) => option.value === value)?.label ?? value;
+export function AspectPill({ options, value, autoRatio, onChange }: { options: ParamOption[]; value: string; autoRatio?: string; onChange: (value: string) => void }) {
+    const current = autoRatio ? `Auto（${autoRatio}）` : options.find((option) => option.value === value)?.label ?? value;
     return (
         <Popover
             trigger="click"

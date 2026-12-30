@@ -1,4 +1,6 @@
 import { withSystemPrompt } from "@/lib/generation-prompt";
+import { autoImageSize, followsReferenceSize, hasImageDimensions } from "@/lib/image-request-size";
+import type { ReferenceImage } from "@/types/image";
 import type { AiConfig } from "@/stores/use-config-store";
 import { normalizeImagePricingParams } from "@/stores/use-user-model-store";
 import type { ItemRequestMeta } from "@/types/image-generation";
@@ -10,7 +12,7 @@ export type ImageRequestMetaInput = {
     apiFormat?: string;
     config: Pick<AiConfig, "quality" | "resolution" | "size" | "mjSpeed" | "systemPrompt">;
     prompt?: string;
-    references?: ReadonlyArray<unknown>;
+    references?: readonly ReferenceImage[];
     forEdit?: boolean;
 };
 
@@ -21,6 +23,9 @@ export type ImageRequestMetaInput = {
  */
 export function buildImageRequestMeta(input: ImageRequestMetaInput): ItemRequestMeta {
     const forEdit = input.forEdit ?? Boolean(input.references?.length);
+    const first = input.references?.[0];
+    const autoSize = followsReferenceSize(input.apiFormat, input.config.size, input.config.resolution) && (!first || hasImageDimensions(first))
+        ? autoImageSize(input.config.resolution, first).size : undefined;
     const grokPricing = input.apiFormat === "grok" ? normalizeImagePricingParams(input.apiFormat, { resolution: input.config.resolution, quality: input.config.quality, forEdit }) : null;
     const isMidjourney = input.apiFormat === "midjourney" || input.apiFormat === "midjourney_ii" || input.apiFormat === "midjourney_native";
     return {
@@ -28,7 +33,7 @@ export function buildImageRequestMeta(input: ImageRequestMetaInput): ItemRequest
         userModelId: input.userModelId,
         quality: grokPricing?.quality ?? input.config.quality,
         resolution: grokPricing?.resolution ? grokPricing.resolution.toUpperCase() : input.config.resolution,
-        size: input.config.size,
+        size: autoSize ?? input.config.size,
         submitId: input.submitId,
         ...(isMidjourney ? { midjourney: true, prompt: withSystemPrompt(input.config.systemPrompt, input.prompt || "") } : {}),
         ...(input.apiFormat === "midjourney_native" ? { midjourneyMode: input.config.mjSpeed === "fast" ? "fast" : "relax" } : {}),

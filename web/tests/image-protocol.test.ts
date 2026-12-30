@@ -12,6 +12,9 @@ Object.defineProperty(globalThis, "localStorage", {
 
 const { defaultConfig, useConfigStore, resolveModelRequestConfig } = await import("../src/stores/use-config-store");
 const { requestImageJob } = await import("../src/services/api/image");
+const { autoImageSize, resolveRequestSize } = await import("../src/lib/image-request-size");
+const { buildImageRequestMeta } = await import("../src/lib/image-request-meta");
+const { normalizeImageResolution } = await import("../src/stores/use-user-model-store");
 const { requestImageQuestion } = await import("../src/services/api/image");
 const { requestMidjourneyActionJob } = await import("../src/services/api/image");
 const { textGenerationApiPath } = await import("../src/services/api/image");
@@ -110,6 +113,76 @@ function stubFetch() {
 
 const axiosModule = (await import("axios")).default;
 const originalGet = axiosModule.get;
+
+for (const format of ["url", "form-data"] as const) for (const [resolution, wide, tall, custom] of [
+    ["1K", "1536x864", "864x1536", "1280x1024"],
+    ["2K", "2048x1152", "1152x2048", "2048x1632"],
+    ["4K", "3840x2160", "2160x3840", "3200x2560"],
+] as const) {
+    test(`OpenAI Auto ${format}/${resolution}：首图换序、蒙版和非预设比例的请求、记录、计价一致`, async () => {
+        const cfg = { ...config("openai", "pic"), size: "auto", resolution };
+        cfg.channels[0].referenceImageRequestFormat = format;
+        const ref = (width: number, height: number) => ({
+            id: String(width), name: width + ".png", type: "image/png", dataUrl: png, url: "https://example.com/" + width + ".png", width, height,
+        });
+        const a = ref(1920, 1080), b = ref(1080, 1920);
+        for (const [references, expected, mask] of [[[a, b], wide], [[b, a], tall], [[ref(1500, 1200)], custom, b]] as const) {
+            const meta = buildImageRequestMeta({ config: cfg, submitId: "test", apiFormat: "openai", references });
+            expect(meta.size).toBe(expected);
+            await requestImageJob(cfg, "测试", [...references], mask);
+            const request = submitted.filter((entry) => entry.url.startsWith("/go-api/generation/jobs?")).at(-1)!;
+            expect(format === "url" ? request.body.size : request.formData!.get("size")).toBe(expected);
+            const preview = autoImageSize(resolution, references[0]);
+            expect(preview.size).toBe(expected);
+            expect(normalizeImageResolution(normalizeImagePricingParams("openai", { resolution, size: preview.size }).resolution)).toBe(resolution);
+        }
+        expect(cfg.size).toBe("auto");
+    });
+}
+
+test("OpenAI Auto：不抢占指定比例/像素，双 Auto 省略尺寸，文生图仍默认正方形", () => {
+    const portrait = { width: 900, height: 1600 };
+    expect(resolveRequestSize("auto", "auto", portrait)).toBeUndefined();
+    expect(resolveRequestSize("auto", "2K")).toBe("2048x2048");
+    expect(resolveRequestSize("16:9", "2K", portrait)).toBe("2048x1152");
+    expect(resolveRequestSize("1024x1024", "4K", portrait)).toBe("1024x1024");
+    expect(resolveRequestSize("16:9", "auto", portrait)).toBe("1824x1024");
+});
+
+test("OpenAI Auto：宽窄极限、近方形和跨档边界保持像素约束与计价档", () => {
+    for (const scale of ["1K", "2K", "4K"]) for (const width of [1, 320, 500, 751, 900, 951, 999, 1067, 1111, 1499, 1536, 2050, 2391, 2980, 3000, 9999]) {
+        const size = resolveRequestSize("auto", scale, { width, height: 1000 })!;
+        const [w, h] = size.split("x").map(Number);
+        expect(w % 16 + h % 16).toBe(0);
+        expect(Math.max(w, h)).toBeLessThanOrEqual(Math.min(3840, Math.min(w, h) * 3));
+        expect(w * h).toBeGreaterThanOrEqual(655360);
+        expect(w * h).toBeLessThanOrEqual(8294400);
+        expect(normalizeImageResolution(size)).toBe(scale);
+    }
+});
+
+test("OpenAI Auto：重试仅有原图地址时按原图解码，错误时零创建", async () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "Image");
+    const cfg = { ...config("openai", "pic"), size: "auto" };
+    cfg.channels[0].referenceImageRequestFormat = "form-data";
+    const input = { id: "saved", name: "saved.png", type: "image/png", dataUrl: png };
+    try {
+        let fail = false;
+        Object.defineProperty(globalThis, "Image", { configurable: true, value: class {
+            naturalWidth = 1080; naturalHeight = 1920; src = "";
+            async decode() { if (fail || this.src !== png) throw new Error("decode"); }
+        } });
+        await requestImageJob(cfg, "原任务", [input]);
+        expect(submitted.find((r) => r.formData)?.formData?.get("size")).toBe("1152x2048");
+        submitted.length = 0;
+        fail = true;
+        await expect(requestImageJob(cfg, "坏图", [input])).rejects.toThrow("无法识别首张参考图比例");
+        expect(submitted.filter((r) => r.url.includes("/generation/jobs"))).toHaveLength(0);
+    } finally {
+        if (original) Object.defineProperty(globalThis, "Image", original);
+        else Reflect.deleteProperty(globalThis, "Image");
+    }
+});
 
 beforeEach(() => {
     submitted.length = 0;

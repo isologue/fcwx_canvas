@@ -23,6 +23,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
+import { useAutoImageSize } from "@/hooks/use-auto-image-size";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
@@ -88,17 +89,19 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
     const isGrokImage = imageProtocol.apiFormat === "grok";
     // 与实际生成（配置节点 composer/prompt 经 buildNodeGenerationContext + resolveCanvasImageReferences）共用参考图选择：
     // 只有 @ 引用文字节点时不算图生图；即使连了图片节点但没被引用，也与真实请求一致按文生图估价。
-    const grokEstimateForEdit = useMemo(() => {
-        if (!isGrokImage || mode !== "image") return false;
+    const firstImage = useMemo(() => {
+        if (mode !== "image" || (!isGrokImage && imageProtocol.apiFormat !== "openai")) return;
         const estimateText = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
         const connectedReferenceImages = buildNodeGenerationContext(node.id, nodes, connections, estimateText).referenceImages;
-        return resolveCanvasImageReferences({ sourceNode: node, connectedReferenceImages, nodeRegenerateBehavior: config.nodeRegenerateBehavior }).referenceImages.length > 0;
-    }, [isGrokImage, mode, node, nodes, connections, config.nodeRegenerateBehavior]);
+        return resolveCanvasImageReferences({ sourceNode: node, connectedReferenceImages, nodeRegenerateBehavior: config.nodeRegenerateBehavior }).referenceImages[0];
+    }, [isGrokImage, imageProtocol.apiFormat, mode, node, nodes, connections, config.nodeRegenerateBehavior]);
+    const grokEstimateForEdit = isGrokImage && Boolean(firstImage);
+    const autoSize = useAutoImageSize(mode === "image" ? imageProtocol.apiFormat : undefined, config.size, config.resolution, firstImage);
     const requestedImageCount = Math.max(1, Math.round(Number(config.count) || 1));
     const effectiveImageCountValue = effectiveImageCount(imageProtocol.apiFormat, requestedImageCount);
     const estimatedCost = useMemo(() => {
         if (!activeUserModel) return 0;
-        if (mode === "image") return estimateUserModelCost(activeUserModel, { capability: "image", count: effectiveImageCountValue, resolution: config.resolution, size: config.size, quality: isGeminiImage ? undefined : config.quality, apiFormat: imageProtocol.apiFormat, forEdit: grokEstimateForEdit });
+        if (mode === "image") return estimateUserModelCost(activeUserModel, { capability: "image", count: effectiveImageCountValue, resolution: config.resolution, size: autoSize?.size ?? config.size, quality: isGeminiImage ? undefined : config.quality, apiFormat: imageProtocol.apiFormat, forEdit: grokEstimateForEdit });
         if (mode === "video") return estimateUserModelCost(activeUserModel, {
             capability: "video",
             seconds: Number(clampVideoSeconds(config.videoSeconds)),
@@ -106,7 +109,7 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
         });
         if (mode === "text") return Math.round(estimateUserModelCost(activeUserModel) * Number(config.count) * 100) / 100;
         return estimateUserModelCost(activeUserModel, { capability: mode });
-    }, [activeUserModel, mode, effectiveImageCountValue, isGeminiImage, grokEstimateForEdit, imageProtocol.apiFormat, config.resolution, config.quality, videoProtocol, config.size, config.vquality, config.videoSeconds, config.count]);
+    }, [activeUserModel, mode, effectiveImageCountValue, isGeminiImage, grokEstimateForEdit, imageProtocol.apiFormat, config.resolution, config.quality, videoProtocol, config.size, autoSize?.size, config.vquality, config.videoSeconds, config.count]);
     const fastSuffix = isNativeMidjourneyImage && mjSpeed === "fast" ? `（Fast ×${Number.isInteger(mjFastMultiplier) ? mjFastMultiplier : mjFastMultiplier.toFixed(2)}）` : "";
     const estimateLabel =
         pricingPending ? modelProtocolPendingText(pendingProtocol) : isMidjourneyIIImage && activeUserModel
@@ -228,7 +231,7 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
                             fastMultiplier={mjFastMultiplier}
                         />
                     ) : (
-                        <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })} />
+                        <CanvasImageSettingsPopover config={config} autoSize={autoSize} placement="topRight" autoAdjustOverflow={false} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })} />
                     )
                 ) : mode === "audio" ? (
                     <CanvasAudioSettingsPopover config={config} placement="topRight" buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />

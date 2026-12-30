@@ -40,6 +40,7 @@ export const imageAspectOptions = aspectOptions.map((item) => ({ value: item.val
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
+    autoSize?: { size: string; ratio: string };
     onConfigChange: (key: "quality" | "resolution" | "size" | "count" | "background", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
@@ -48,7 +49,7 @@ type ImageSettingsPanelProps = {
     quickCount?: number;
 };
 
-export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 500, quickCount = 10 }: ImageSettingsPanelProps) {
+export function ImageSettingsPanel({ config, autoSize, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 500, quickCount = 10 }: ImageSettingsPanelProps) {
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
     const quality = config.quality || "auto";
     const resolution = config.resolution || "1K";
@@ -56,7 +57,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
     const selectedAspect = aspectOptions.find((item) => item.value === activeSize);
-    const dimensions = readMediaDimensions(activeSize, resolution.toLowerCase(), inferMediaRatio(activeSize));
+    const dimensions = readMediaDimensions(autoSize?.size ?? activeSize, resolution.toLowerCase(), inferMediaRatio(activeSize));
     const selectAspect = (value: string) => {
         const option = aspectOptions.find((item) => item.value === value);
         onConfigChange("size", option?.value || "auto");
@@ -119,7 +120,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                 </div>
                 <div className="space-y-2.5">
-                    <SettingTitle color={theme.node.muted}>宽高比</SettingTitle>
+                    <SettingTitle color={theme.node.muted}>{autoSize ? `宽高比 · Auto（${autoSize.ratio}）` : "宽高比"}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
                         {aspectOptions.map((item) => (
                             <button

@@ -30,7 +30,7 @@ import type { ImageGenerationLogItem } from "../src/types/image-generation";
 import type { ReferenceImage } from "../src/types/image";
 import { assertImagePricingProtocol, assertModelPricingVersion, loadUserModelProtocol, modelProtocolPendingText, readModelProtocol, resolvePricedGenerationModels, synchronizeImageCandidateChannels, updateUserModelProtocol } from "../src/hooks/use-model-protocol";
 import { assertMidjourneyPricing, captureMidjourneyPricing, matchesMidjourneyQuote, MidjourneyPricingConfirmationError, preferMidjourneyQuote, showMidjourneyQuote, loadMidjourneyQuote, invalidateMidjourneyQuotes, readMidjourneyQuoteOffer, useMidjourneyQuoteRevision } from "../src/services/api/midjourney-estimate";
-import { validateImageJobConfig } from "../src/services/api/image";
+import { prepareImageJobReferences } from "../src/services/api/image";
 import { validateVideoJobConfig } from "../src/services/api/video";
 import { requestVideoJob, prepareVideoJobRequest, createVideoReferencePreparation } from "../src/services/api/video";
 import { requestAudioJob } from "../src/services/api/audio";
@@ -1691,7 +1691,7 @@ function canvasHarness(shared?: CanvasHandoffState) {
         resolveGenerationModels: async () => ["cand::mj"],
         readModelProtocol: () => ({ apiFormat: "midjourney_ii", supportsWorkflowId: false, mixed: false }),
         assertImagePricingProtocol, loadUserModelProtocol, updateUserModelProtocol, modelProtocolPendingText, canvasNodePrompt, canvasNodeGenerationMode, findUserModel, estimateUserModelCost, useUserModelStore, videoTier, clampVideoSeconds,
-        resolvePricedGenerationModels: async () => ["cand::mj"], validateImageJobConfig: () => {}, validateVideoJobConfig: () => {}, createVideoReferencePreparation, assertMidjourneyPricing: async () => {}, resolveModelRequestConfig,
+        resolvePricedGenerationModels: async () => ["cand::mj"], prepareImageJobReferences, validateVideoJobConfig: () => {}, createVideoReferencePreparation, assertMidjourneyPricing: async () => {}, resolveModelRequestConfig,
         synchronizeImageCandidateChannels: async (channels: unknown) => channels,
         maskEditPreparationRef: { current: null }, setMaskEditNodeId: () => {},
         setRunningNodeId: (value: string | null | ((current: string | null) => string | null)) => {
@@ -3137,7 +3137,7 @@ for (const surface of ["create", "canvas"] as const) for (const stage of ["candi
     test(`84-P2-1 ${surface}/${stage}/${order}关闭A立即重开B，旧finally不解B锁，只提交B输入`, async () => {
         const id = `r84-mask-${surface}-${stage}-${order}`, h = round63Canvas(id), q = maskHarness(), savedConfig = useConfigStore.getState().config;
         h.config.channels[0].referenceImageRequestFormat = "form-data";
-        const source = { ...h.referenceNode("source-key"), position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { ...h.referenceNode("source-key").metadata, model: h.config.imageModel } } as any;
+        const source = { ...h.referenceNode("source-key"), position: { x: 0, y: 0 }, width: 100, height: 100, metadata: { ...h.referenceNode("source-key").metadata, naturalWidth: 1920, naturalHeight: 1080, model: h.config.imageModel } } as any;
         h.nodesRef.current = [source];
         const originalItem = q.env.maskItem;
         useUserModelStore.setState((state) => ({ groups: state.groups.map((group) => ({ ...group, models: group.models.map((model) => ({ ...model, pricingVersion: "mask-price" })) })) }));
@@ -3185,6 +3185,7 @@ for (const surface of ["create", "canvas"] as const) for (const stage of ["candi
             expect(readModelProtocol(h.config.imageModel, h.config.channels)).toMatchObject({ apiFormat: "openai", pricingVersion: "mask-price" });
             expect(findUserModel(useUserModelStore.getState().groups, h.config.imageModel)?.creditCost).toBe(1);
             const body = h.posted[0].body;
+            if (surface === "canvas") expect(body.size).toBe("1536x864");
             expect(body.prompt).toContain("B指令"); expect(body.prompt).not.toContain("A指令"); expect(body.prompt).not.toContain("C不应受理");
             expect(Buffer.from(await body["image[]"].arrayBuffer())).toEqual(h.picture("source-key"));
             expect(Buffer.from(await body.mask.arrayBuffer())).toEqual(h.picture(surface === "canvas" ? "mask-B" : "stored-mask.png"));
@@ -4439,7 +4440,7 @@ function round60Canvas(id: string, cold = false, shared?: CanvasHandoffState) {
     axios.defaults.adapter = async (config) => ({ config, data: { code: 0, data: jobs.get(config.url!.split("/").at(-1)!) }, status: 200, statusText: "OK", headers: {} });
     Object.assign(h.env, {
         effectiveConfig: config, planVideoCandidates, buildGenerationConfig, getGenerationCount, readModelProtocol, loadUserModelProtocol, synchronizeImageCandidateChannels,
-        resolvePricedGenerationModels, validateImageJobConfig, validateVideoJobConfig, prepareVideoJobRequest, createVideoReferencePreparation, assertMidjourneyPricing, resolveModelRequestConfig,
+        resolvePricedGenerationModels, prepareImageJobReferences, validateVideoJobConfig, prepareVideoJobRequest, createVideoReferencePreparation, assertMidjourneyPricing, resolveModelRequestConfig,
         modelProtocolPendingText, canvasNodePrompt, canvasNodeGenerationMode, findUserModel, estimateUserModelCost, useUserModelStore,
         NODE_DEFAULT_SIZE: Object.fromEntries(Object.values(CanvasNodeType).map((type) => [type, { width: 100, height: 100 }])),
         VIDEO_NODE_MAX_WIDTH: 420, VIDEO_NODE_MAX_HEIGHT: 420, audioMetadata, buildAudioGenerationMetadata,
@@ -7465,7 +7466,7 @@ function round79Prices(config: Record<string, any>, activeUserModel: any, apiFor
         config, effectiveConfig: config, mode, activeUserModel, imageProtocol: { apiFormat }, videoProtocol: { apiFormat: "openai" },
         useMemo: (fn: Function) => fn(), estimateUserModelCost, normalizeImagePricingParams, userModelImageUnitPrice, userModelUnitPrice,
         effectiveCount: effectiveImageCount(apiFormat, Number(config.count)), effectiveImageCountValue: effectiveImageCount(apiFormat, Number(config.count)),
-        imageForEdit: false, isGeminiImage: apiFormat === "gemini", isGrokImage: apiFormat === "grok", grokEstimateForEdit: false,
+        imageForEdit: false, isGeminiImage: apiFormat === "gemini", isGrokImage: apiFormat === "grok", grokEstimateForEdit: false, autoSize: undefined,
         isMidjourneyIIImage: ["midjourney_ii", "midjourney_native"].includes(apiFormat), isNativeMidjourneyImage: apiFormat === "midjourney_native",
         videoSecondsValue: Number(config.videoSeconds), videoPriceTier: "720", clampVideoSeconds, videoTier,
     };

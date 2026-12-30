@@ -3,8 +3,26 @@ import { expect, test } from "bun:test";
 import { buildNodeGenerationContext, canRetryCanvasImageWithEmptyPrompt, resolveCanvasImageReferences } from "../src/components/canvas/canvas-node-generation";
 import { CanvasNodeType, type CanvasNodeData, type CanvasConnection } from "../src/types/canvas";
 import { buildNodeMentionReferences } from "../src/lib/canvas/canvas-resource-references";
+import { resolveRequestSize } from "../src/lib/image-request-size";
 
 const node = (value: { id: string; type: CanvasNodeType; title: string; metadata: Record<string, unknown> }) => ({ ...value, position: { x: 0, y: 0 }, width: 200, height: 200 }) as unknown as CanvasNodeData;
+
+test("OpenAI Auto 用实际引用顺序和原图尺寸，不取连线顺序、节点外框或被覆盖的旧图", () => {
+    const wide = node({ id: "a", type: CanvasNodeType.Image, title: "横", metadata: { content: "a.png", naturalWidth: 1920, naturalHeight: 1080 } });
+    const tall = node({ id: "b", type: CanvasNodeType.Image, title: "竖", metadata: { content: "b.png", naturalWidth: 900, naturalHeight: 1600 } });
+    const target = node({ id: "c", type: CanvasNodeType.Config, title: "配置", metadata: {} });
+    const links = [wide, tall].map((n) => ({ id: n.id, fromNodeId: n.id, toNodeId: target.id })) as CanvasConnection[];
+    const size = (sourceNode: CanvasNodeData, prompt: string) => {
+        const { referenceImages } = buildNodeGenerationContext(sourceNode.id, [wide, tall, target], links, prompt);
+        const plan = resolveCanvasImageReferences({ sourceNode, connectedReferenceImages: referenceImages, nodeRegenerateBehavior: "overwrite" });
+        return resolveRequestSize("auto", "2K", plan.referenceImages[0]);
+    };
+    expect(size(target, "@[node:b] @[node:a]")).toBe("1152x2048");
+    expect(size(target, "@[node:a] @[node:b]")).toBe("2048x1152");
+    expect(size(wide, "")).toBe("2048x1152");
+    wide.metadata!.generationType = "generation";
+    expect(size(wide, "")).toBe("2048x2048");
+});
 
 test("Grok 画布估价按实际引用选择参考图：只 @ 文字节点不算图生图，同时 @ 图片才算", () => {
     const textNode = node({ id: "text", type: CanvasNodeType.Text, title: "文案", metadata: { content: "一只猫", prompt: "一只猫" } });

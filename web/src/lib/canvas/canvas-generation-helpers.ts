@@ -173,6 +173,8 @@ export function sourceNodeReferenceImages(node: CanvasNodeData | null) {
             name: `${node.title || node.id}.png`,
             type: node.metadata.mimeType || "image/png",
             dataUrl: node.metadata.content,
+            width: node.metadata.naturalWidth,
+            height: node.metadata.naturalHeight,
             storageKey: node.metadata.storageKey,
         },
     ];

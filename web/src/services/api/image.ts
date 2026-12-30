@@ -5,7 +5,7 @@ import { isUserModelValue, resolveUserModelCandidates, userModelIdOf } from "@/s
 import { inferMediaScale } from "@/lib/media-size";
 import { useUserStore } from "@/stores/use-user-store";
 import { useCreditStore } from "@/stores/use-credit-store";
-import { parseImageDimensions, parseImageRatio, parseRatioValue, resolveRequestSize } from "@/lib/image-request-size";
+import { followsReferenceSize, hasImageDimensions, parseImageDimensions, parseImageRatio, parseRatioValue, readReferenceDimensions, resolveRequestSize } from "@/lib/image-request-size";
 import axios from "axios";
 
 import { buildAiProxyUrl, buildApiUrl, modelOptionName, proxyChannelId, proxyUserModelId, resolveModelRequestConfig, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
@@ -816,8 +816,20 @@ export function validateImageJobConfig(config: AiConfig, forEdit: boolean, refer
     else if (!["gemini", "midjourney", "midjourney_ii", "midjourney_native"].includes(config.apiFormat)) resolveRequestSize(config.size, config.resolution);
 }
 
-async function buildImageJobRequest(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+/** 组预检和单次提交都从实际发送的首图取尺寸，恢复任务也不读当前面板。 */
+export async function prepareImageJobReferences<T extends ReferenceImage>(config: AiConfig, references: T[]): Promise<T[]> {
     validateImageJobConfig(config, references.length > 0, references.length);
+    let first = references[0];
+    if (!first || hasImageDimensions(first) || !followsReferenceSize(config.apiFormat, config.size, config.resolution)) return references;
+    if (config.referenceImageRequestFormat === "form-data" || !first.dataUrl) {
+        first = { ...first, dataUrl: await imageToDataUrl(first), dataUrlPrepared: true };
+    }
+    const dimensions = await readReferenceDimensions(first.dataUrl);
+    return [{ ...first, ...dimensions }, ...references.slice(1)];
+}
+
+async function buildImageJobRequest(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage): Promise<{ url: string; body: unknown; requestParams: unknown }> {
+    references = await prepareImageJobReferences(config, references);
     if (config.apiFormat === "grok") {
         return buildGrokImageRequest(config, prompt, references, mask);
     }
@@ -840,7 +852,7 @@ async function buildImageJobRequest(config: AiConfig, prompt: string, references
     const isMidjourney = config.apiFormat === "midjourney";
     if (isMidjourney && mask) throw new Error("Midjourney 协议不支持蒙版局部重绘");
     const quality = isMidjourney ? "" : normalizeQuality(config.quality);
-    const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution);
+    const requestSize = isMidjourney ? "" : resolveRequestSize(config.size, config.resolution, config.apiFormat === "openai" ? references[0] : undefined);
     const background = isMidjourney ? "" : normalizeBackground(config.background);
     const responseFormat = normalizeImageResponseFormat(config.imageResponseFormat);
     const requestPrompt = references.length ? buildImageReferencePromptText(prompt, references) : prompt;

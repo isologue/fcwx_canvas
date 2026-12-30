@@ -18,6 +18,7 @@ import { useSharedConfigGate } from "@/hooks/use-shared-config-gate";
 import { useUserStore } from "@/stores/use-user-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
+import { useAutoImageSize } from "@/hooks/use-auto-image-size";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
@@ -114,6 +115,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, run
         return mode === "image" ? { ...context, referenceImages: resolveCanvasImageReferences({ sourceNode: node, connectedReferenceImages: context.referenceImages, nodeRegenerateBehavior: config.nodeRegenerateBehavior }).referenceImages } : context;
     }, [node, nodes, connections, prompt, mode, config.nodeRegenerateBehavior]);
     // 有连入参考图时只看被引用的图片；默认覆盖已有结果时不把旧结果图再当参考。
+    const autoSize = useAutoImageSize(mode === "image" ? imageProtocol.apiFormat : undefined, config.size, config.resolution, generationContext.referenceImages[0]);
     const grokEstimateForEdit = useMemo(() => {
         if (!isGrokImage || mode !== "image") return false;
         return generationContext.referenceImages.length > 0;
@@ -122,14 +124,14 @@ export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, run
     const effectiveImageCountValue = effectiveImageCount(imageProtocol.apiFormat, requestedImageCount);
     const estimatedCost = useMemo(() => {
         if (!activeUserModel) return 0;
-        if (mode === "image") return estimateUserModelCost(activeUserModel, { capability: "image", count: effectiveImageCountValue, resolution: config.resolution, size: config.size, quality: isGeminiImage ? undefined : config.quality, apiFormat: imageProtocol.apiFormat, forEdit: isGrokImage && grokEstimateForEdit });
+        if (mode === "image") return estimateUserModelCost(activeUserModel, { capability: "image", count: effectiveImageCountValue, resolution: config.resolution, size: autoSize?.size ?? config.size, quality: isGeminiImage ? undefined : config.quality, apiFormat: imageProtocol.apiFormat, forEdit: isGrokImage && grokEstimateForEdit });
         if (mode === "video") return estimateUserModelCost(activeUserModel, {
             capability: "video",
             seconds: Number(clampVideoSeconds(config.videoSeconds)),
             quality: videoTier(videoProtocol.apiFormat, config.size, config.vquality, videoProtocol.modelName),
         });
         return estimateUserModelCost(activeUserModel, { capability: mode });
-    }, [activeUserModel, mode, effectiveImageCountValue, isGeminiImage, isGrokImage, grokEstimateForEdit, imageProtocol.apiFormat, config.resolution, config.quality, videoProtocol, config.size, config.vquality, config.videoSeconds, config.count]);
+    }, [activeUserModel, mode, effectiveImageCountValue, isGeminiImage, isGrokImage, grokEstimateForEdit, imageProtocol.apiFormat, config.resolution, config.quality, videoProtocol, config.size, autoSize?.size, config.vquality, config.videoSeconds, config.count]);
     const [expanded, setExpanded] = useState(false);
     // 有连线参考内容时允许直接用参考内容生成，不必强制在输入框里再写一遍；
     // 图片/视频可以只靠参考图生成，文本/音频则需要参考内容里有文字。
@@ -207,6 +209,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, run
                             ) : (
                                 <CanvasImageSettingsPopover
                                     config={config}
+                                    autoSize={autoSize}
                                     placement="topLeft"
                                     buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3"
                                     onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}

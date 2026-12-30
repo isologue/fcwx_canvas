@@ -5,7 +5,7 @@ import { Check, ChevronRight, Group, Video, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { resolveGenerationModels } from "@/hooks/use-user-model-picker";
-import { requestImageJob, requestImageQuestion, requestMidjourneyActionJob, validateImageJobConfig } from "@/services/api/image";
+import { requestImageJob, requestImageQuestion, requestMidjourneyActionJob, prepareImageJobReferences } from "@/services/api/image";
 import { assertMidjourneyPricing, captureMidjourneyPricing, matchesMidjourneyQuote, MidjourneyPricingConfirmationError, preferMidjourneyQuote, type MidjourneyQuoteConfirmation } from "@/services/api/midjourney-estimate";
 import { fetchCanvasProject, flushCanvasProjectSaves, queueCanvasProjectSave } from "@/services/api/canvas-projects";
 import { requestAudioJob } from "@/services/api/audio";
@@ -3373,7 +3373,7 @@ function InfiniteCanvasPage() {
             const prompt = `只修改蒙版透明区域，其他区域保持不变。${userPrompt}`;
             const childId = nanoid();
             const operationId = nanoid();
-            const source = { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey };
+            const source = { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey, width: node.metadata.naturalWidth, height: node.metadata.naturalHeight };
             const generationMetadata = buildImageGenerationMetadata("mask", generationConfig, 1, [source]);
             setMaskEditNodeId(null);
             setRunningNodeId(childId);
@@ -3466,9 +3466,8 @@ function InfiniteCanvasPage() {
             const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const title = buildAngleLabel(params);
             const prompt = buildAnglePrompt(params);
-            const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, [
-                { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey },
-            ]);
+            const references = sourceNodeReferenceImages(node);
+            const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, references);
             setAngleNodeId(null);
             const operationId = nanoid();
             setRunningNodeId(childId);
@@ -3494,7 +3493,7 @@ function InfiniteCanvasPage() {
                     originNodeId: node.id,
                     config: generationConfig,
                     prompt,
-                    references: [{ id: node.id, name: `${node.title || node.id}.png`, type: node.metadata.mimeType || "image/png", dataUrl: node.metadata.content, storageKey: node.metadata.storageKey }],
+                    references,
                     signal: controller.signal,
                     operationId,
                 });
@@ -4310,8 +4309,9 @@ function InfiniteCanvasPage() {
                             plan.context = await hydrateNodeGenerationContext({ ...context, referenceImages: references });
                             const hydratedError = await referenceImagesError(plan.context.referenceImages);
                             if (hydratedError) throw new Error(hydratedError);
-                            const referenceCount = references.length;
-                            for (const model of plan.imagePlan.models) validateImageJobConfig(resolveModelRequestConfig(plan.config, model), referenceCount > 0, referenceCount);
+                            for (const model of plan.imagePlan.models) {
+                                plan.context.referenceImages = await prepareImageJobReferences(resolveModelRequestConfig(plan.config, model), plan.context.referenceImages);
+                            }
                             plan.imagePlan.models = preferMidjourneyQuote(plan.config, context.prompt.trim(), plan.imagePlan.models);
                             await assertMidjourneyPricing(plan.config, context.prompt.trim(), plan.imagePlan.models[0]);
                         } catch (error) {

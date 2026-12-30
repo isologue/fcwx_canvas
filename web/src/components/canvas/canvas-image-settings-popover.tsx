@@ -10,6 +10,7 @@ import type { AiConfig } from "@/stores/use-config-store";
 
 type CanvasImageSettingsPopoverProps = {
     config: AiConfig;
+    autoSize?: { ratio: string; size: string };
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     onMissingConfig?: () => void;
     onOpenChange?: (open: boolean) => void;
@@ -19,7 +20,7 @@ type CanvasImageSettingsPopoverProps = {
     autoAdjustOverflow?: boolean;
 };
 
-export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChange, buttonClassName, placement = "topLeft" }: CanvasImageSettingsPopoverProps) {
+export function CanvasImageSettingsPopover({ config, autoSize, onConfigChange, onOpenChange, buttonClassName, placement = "topLeft" }: CanvasImageSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -57,14 +58,17 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
         };
     }, [onOpenChange, open]);
 
-    const panel = open && buttonRect ? <ImageSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} /> : null;
+    const panel = open && buttonRect ? <ImageSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} autoSize={autoSize} onConfigChange={onConfigChange} /> : null;
 
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[180px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => updateOpen(!open)}>
-                    <span className="truncate">
-                        {imageQualityLabel(quality)} · {imageResolutionLabel(resolution)} · {imageSizeLabel(activeSize)} · {count} 张
+                    <span className="min-w-0 truncate text-left" title={autoSize ? `${imageQualityLabel(quality)} · Auto（${autoSize.ratio}） · 预计输出 ${autoSize.size} · ${count} 张` : undefined}>
+                        {autoSize ? <>
+                            <span className="block truncate text-[11px] leading-4">{imageResolutionLabel(resolution)} · Auto（{autoSize.ratio}）{quality !== "auto" ? imageQualityLabel(quality) : ""}</span>
+                            <span className="block text-[11px] leading-4 text-fg-muted" data-testid="auto-image-size">{autoSize.size.replace("x", " × ")} · {count} 张</span>
+                        </> : <>{imageQualityLabel(quality)} · {imageResolutionLabel(resolution)} · {imageSizeLabel(activeSize)} · {count} 张</>}
                     </span>
                 </Button>
             </span>
@@ -79,6 +83,7 @@ function ImageSettingsPortal({
     placement,
     theme,
     config,
+    autoSize,
     onConfigChange,
 }: {
     buttonRect: DOMRect;
@@ -86,6 +91,7 @@ function ImageSettingsPortal({
     placement: CanvasImageSettingsPopoverProps["placement"];
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     config: AiConfig;
+    autoSize?: CanvasImageSettingsPopoverProps["autoSize"];
     onConfigChange: (key: keyof AiConfig, value: string) => void;
 }) {
     const width = 356;
@@ -119,7 +125,7 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <ImageSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <ImageSettingsPanel config={config} autoSize={autoSize} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
         </div>,
         document.body,
     );
