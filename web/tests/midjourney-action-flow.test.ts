@@ -6923,6 +6923,8 @@ function round81View(surface: "create" | "config" | "prompt", config: any, proto
         modelProtocolPendingText, loadUserModelProtocol, userModelIdOf, useMemo: (fn: Function) => fn(),
         isMidjourneyIIImage: false, isNativeMidjourneyImage: false, activeUserModel: {}, mjSpeed: "relax", mjFastMultiplier: 2,
         estimatedCost: estimateUserModelCost({ creditCost: 1, priceTiers: { "2K|high": 4 } } as any, { capability: "image", apiFormat: protocol.apiFormat, resolution: "auto", size: "16:9", quality: "high" }),
+        // The VM renders an extracted JSX fragment, so the CSS module loader is absent.
+        composerStyles: { action: "composer-action" },
         estimatedCostDetail: "test", theme: { node: {} }, Button: "button", Tooltip: "tooltip", LoaderCircle: "loader", ArrowUp: "arrow", Play: "play", Square: "square",
         node: { id: "n", metadata: {} }, prompt: "test", isRunning: false, isBatchOutputRunning: false, canGenerate: true, canGenerateWithConnectedInput: true, activePicker: { loaded: true }, modelPicker: { loaded: true },
         submitFeedback: null, submissionState: null, isOnline: true, hasUnresolvedSubmission: false, submit() {}, onGenerate() {}, onStop() {}, t: (text: string) => text,
