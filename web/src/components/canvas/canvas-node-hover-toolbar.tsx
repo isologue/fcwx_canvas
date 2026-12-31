@@ -171,7 +171,7 @@ export function CanvasNodeHoverToolbar({
     const mjBusy = node.metadata?.status === "loading" || Boolean(node.metadata?.generationTask && !node.metadata?.generationCancellationPending);
     const mjTools: ToolbarTool[] = hasImage
         ? (node.metadata?.mj?.buttons || []).map((button) => {
-              const hint = describeMidjourneyAction(button.customId, button.label);
+              const hint = describeMidjourneyAction(button.customId, button.label, button.operation);
               return {
                   id: `mj:${button.customId}`,
                   title: mjBusy ? `${hint.title}：节点上还有任务在进行中，请稍候` : `${hint.title}：${hint.description}`,

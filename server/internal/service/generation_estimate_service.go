@@ -59,7 +59,11 @@ func (s *GenerationJobService) EstimateMidjourneyImage(input EstimateMidjourneyI
 	}
 	qualities := MidjourneyBillingCandidates(input.Prompt)
 	if nativeMidjourney {
-		qualities = MidjourneyNativeBillingCandidates(input.Prompt)
+		prompt, err := validateNativeMJPrompt(stripNativeMidjourneySpeedFlags(input.Prompt))
+		if err != nil {
+			return nil, err
+		}
+		qualities = MidjourneyNativeBillingCandidates(prompt)
 	}
 	cost, pricedModel, err := s.credits.QuoteForGeneration(ChargeForGenerationInput{
 		PricingVersion: input.PricingVersion,

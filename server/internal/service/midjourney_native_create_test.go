@@ -196,17 +196,17 @@ func TestMidjourneyNativeCallLogRequestParamsOnSuccessAndFailure(t *testing.T) {
 	}
 }
 
-func TestCreateMidjourneyNativeV9IgnoresHDTier(t *testing.T) {
+func TestCreateMidjourneyNativeV9BillsHDTier(t *testing.T) {
 	db := newSettlementDB(t)
 	seedNativeMidjourneyChain(t, db, "relax")
 	svc := newAtomicCreateService(t, db)
 
-	// V9 不允许 --hd；这里按标准价 mj:imagine=100 计费，上游会以 400 拒绝并退款。
+	// 新协议支持 V9 HD，按原生 HD 档费率扣点。
 	if _, err := svc.Create(nativeImagineInput(`{"model":"midjourney","prompt":"a cat --v 9 --hd"}`)); err != nil {
 		t.Fatalf("创建任务失败: %v", err)
 	}
-	if balance := readBalance(t, db, "u-atomic"); balance != 900 {
-		t.Fatalf("V9 应按标准价扣 1 点，余额 = %d", balance)
+	if balance := readBalance(t, db, "u-atomic"); balance != 800 {
+		t.Fatalf("V9 HD 应扣 2 点，余额 = %d", balance)
 	}
 }
 
@@ -365,5 +365,78 @@ func TestCreateMidjourneyNativeActionRejectsOperationMismatch(t *testing.T) {
 	}
 	if consumeRows(t, db, "u-atomic") != 0 {
 		t.Fatal("被拒动作不应扣点")
+	}
+}
+
+func TestNativeV9QuoteCreateAndActionPriceParity(t *testing.T) {
+	for _, tc := range []struct {
+		prompt, speed string
+		expected      int64
+	}{
+		{"a cat --v 9 --hd", "relax", 200},
+		{"a cat --v 9 --thinking", "fast", 500},
+		{"a cat --v 9 --hd --thinking", "relax", 350},
+		{"a cat --v 9 --draft", "relax", 50},
+		{"a cat --v 9 --thinking 0", "relax", 100},
+	} {
+		t.Run(tc.prompt+" "+tc.speed, func(t *testing.T) {
+			db := newSettlementDB(t)
+			seedNativeMidjourneyChain(t, db, "relax")
+			svc := newAtomicCreateService(t, db)
+			estimate, err := svc.EstimateMidjourneyImage(EstimateMidjourneyInput{UserID: "u-atomic", UserRole: "user", UserModelID: "um-atomic", CredentialID: "cred-atomic", ModelName: "mj_imagine", Prompt: tc.prompt, MidjourneyMode: tc.speed})
+			if err != nil || estimate.Points != CentsToCredits(tc.expected) {
+				t.Fatalf("quote=%+v err=%v", estimate, err)
+			}
+			payload, _ := json.Marshal(map[string]any{"prompt": tc.prompt})
+			input := nativeImagineInput(string(payload))
+			input.MidjourneyMode = tc.speed
+			view, err := svc.Create(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if balance := readBalance(t, db, "u-atomic"); balance != 1000-tc.expected {
+				t.Fatalf("balance=%d", balance)
+			}
+			var job model.GenerationJob
+			if err := db.Where("id = ?", view.ID).First(&job).Error; err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]any
+			_ = json.Unmarshal(job.BodyBytes, &body)
+			if body["fullActions"] != true || body["mode"] != tc.speed {
+				t.Fatalf("body=%v", body)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		op, prompt string
+		cost       int64
+	}{
+		{"reroll", "a cat --v 9 --hd --thinking", 350},
+		{"variation", "a cat --v 9 --hd --thinking", 200},
+		{"upscale_4k", "a cat --v 9 --hd", 250},
+		{"pan", "a cat --v 9", 110},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			db := newSettlementDB(t)
+			seedNativeMidjourneyChain(t, db, "relax")
+			actionID := "MJ::JOB::" + tc.op + "::1::a"
+			buttons, _ := json.Marshal([]map[string]any{{"customId": actionID, "label": tc.op, "operation": tc.op}})
+			seedNativeSourceJob(t, db, "task_parent", string(buttons))
+			params, _ := json.Marshal(map[string]any{"prompt": tc.prompt})
+			if err := db.Model(&model.GenerationJob{}).Where("id = ?", "job-mj-src").Update("request_params_json", params).Error; err != nil {
+				t.Fatal(err)
+			}
+			svc := newAtomicCreateService(t, db)
+			payload, _ := json.Marshal(map[string]any{"taskId": "task_parent", "action": actionID, "operation": "upsample", "prompt": "cheap"})
+			input := nativeImagineInput(string(payload))
+			input.TargetURL += "/task_parent/actions"
+			if _, err := svc.Create(input); err != nil {
+				t.Fatal(err)
+			}
+			if balance := readBalance(t, db, "u-atomic"); balance != 1000-tc.cost {
+				t.Fatalf("balance=%d expected=%d", balance, 1000-tc.cost)
+			}
+		})
 	}
 }

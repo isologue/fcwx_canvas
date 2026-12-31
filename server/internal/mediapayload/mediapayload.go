@@ -173,6 +173,12 @@ func NormalizeMidjourneyOperation(value string) string {
 		return "zoom"
 	case "upscale_hd":
 		return "upscale_hd"
+	case "upscale_4k":
+		return "upscale_4k"
+	case "enhance":
+		return "enhance"
+	case "inpaint":
+		return "inpaint"
 	}
 	return ""
 }
@@ -196,6 +202,12 @@ func NativeOperationFromCustomID(customID string) string {
 		}
 	}
 	switch {
+	case action == "upscale_4k" || action == "upscale4k":
+		return "upscale_4k"
+	case action == "enhance":
+		return "enhance"
+	case action == "inpaint":
+		return "inpaint"
 	case strings.Contains(action, "upscale_hd") || strings.Contains(action, "upscalehd"):
 		return "upscale_hd"
 	// Midjourney 新版高级放大（Subtle/Creative）的 customId 形如
@@ -232,6 +244,12 @@ func NativeOperationFromLabel(label string) string {
 	switch {
 	case strings.Contains(text, "重新生成") || strings.Contains(text, "reroll") || strings.Contains(text, "🔄"):
 		return "reroll"
+	case text == "upscale 4k" || text == "4k upscale" || text == "4k 放大":
+		return "upscale_4k"
+	case text == "enhance" || text == "增强":
+		return "enhance"
+	case text == "inpaint" || text == "vary region" || text == "局部重绘":
+		return "inpaint"
 	case strings.Contains(text, "upscale") && (strings.Contains(text, "creative") || strings.Contains(text, "subtle")):
 		return "upscale_hd"
 	case strings.Contains(text, "zoom") || strings.Contains(text, "outpaint") || strings.Contains(text, "扩图"):

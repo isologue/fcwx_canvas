@@ -23,14 +23,21 @@ var imagePriceQualities = []string{"low", "medium", "high", "xhigh", "max"}
 //
 // 这样既能精确配置 AnyModelX 的按操作价格，又兼容只填了图片清晰度档位的旧配置。
 var mjNativePriceFallbacks = map[string]string{
-	"mj:imagine":    "1K|medium",
-	"mj:imagine_hd": "2K|high",
-	"mj:upsample":   "1K|low",
-	"mj:variation":  "1K|medium",
-	"mj:reroll":     "1K|medium",
-	"mj:pan":        "1K|medium",
-	"mj:zoom":       "1K|medium",
-	"mj:upscale_hd": "2K|medium",
+	"mj:imagine":             "1K|medium",
+	"mj:imagine_hd":          "2K|high",
+	"mj:upsample":            "1K|low",
+	"mj:variation":           "1K|medium",
+	"mj:reroll":              "1K|medium",
+	"mj:pan":                 "1K|medium",
+	"mj:zoom":                "1K|medium",
+	"mj:upscale_hd":          "2K|medium",
+	"mj:imagine_thinking":    "",
+	"mj:imagine_hd_thinking": "",
+	"mj:imagine_draft":       "",
+	"mj:upscale_4k":          "",
+	"mj:v9_edit":             "",
+	"mj:inpaint":             "",
+	"mj:enhance":             "",
 }
 
 // Midjourney 原生 Fast 模式相对 Relax 价格的倍率（万分比）。
@@ -350,6 +357,34 @@ func UserModelUnitPrice(item model.UserModel, qualities []string, imageContext b
 
 // mjNativeFallbackPrice 在未配置 mj:* 操作价时，按图片档位/基础价给出回退单价。
 func mjNativeFallbackPrice(item model.UserModel, key string) int64 {
+	// V9 operation ratios published by AnyModelX, relative to the configured standard Relax price.
+	ratios := map[string]int64{"mj:imagine_thinking": 25, "mj:imagine_hd_thinking": 35, "mj:imagine_draft": 5, "mj:upscale_4k": 25, "mj:v9_edit": 11, "mj:inpaint": 11}
+	if ratio, ok := ratios[key]; ok {
+		base, exists := item.PriceTiers["mj:imagine"]
+		if !exists {
+			base = mjNativeFallbackPrice(item, "mj:imagine")
+		}
+		if base <= 0 {
+			return base
+		}
+		if base > (math.MaxInt64-9)/ratio {
+			return math.MaxInt64
+		}
+		return (base*ratio + 9) / 10
+	}
+	if key == "mj:imagine_hd" {
+		if value, ok := item.PriceTiers["2K|high"]; ok {
+			return value
+		}
+		base, ok := item.PriceTiers["mj:imagine"]
+		if !ok {
+			base = mjNativeFallbackPrice(item, "mj:imagine")
+		}
+		if base > math.MaxInt64/2 {
+			return math.MaxInt64
+		}
+		return base * 2
+	}
 	fallbackTier := mjNativePriceFallbacks[key]
 	// 变体/重抽/平移/外扩与标准生图同价：优先沿用 mj:variation，其次 mj:imagine。
 	if key == "mj:variation" || key == "mj:reroll" || key == "mj:pan" || key == "mj:zoom" {

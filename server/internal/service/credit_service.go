@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -106,6 +107,13 @@ func userModelCostInTx(tx *gorm.DB, userModelID string, seconds int64, imageCont
 	}
 	cost := item.CreditCost
 	if imageContext || videoContext {
+		for _, quality := range qualities {
+			if quality == "mj:enhance" {
+				if _, ok := item.PriceTiers[quality]; !ok {
+					return 0, "", fmt.Errorf("%w: 草稿增强需先配置独立价格", ErrJobInvalid)
+				}
+			}
+		}
 		cost, _ = UserModelUnitPrice(item, qualities, imageContext)
 	}
 	if item.BillingMode == "per_second" {

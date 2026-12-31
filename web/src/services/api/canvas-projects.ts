@@ -1,5 +1,6 @@
 "use client";
 
+import { withRequestDeadline } from "@/lib/request-deadline";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 
@@ -77,15 +78,20 @@ export function queueCanvasProjectSave(project: CanvasProject, onSaved?: () => v
 
 export async function flushCanvasProjectSaves(projectId?: string) {
     const entries = projectId ? [...saveStates.entries()].filter(([id]) => id === projectId) : [...saveStates.entries()];
-    await Promise.all(entries.map(async ([id, state]) => {
-        if (state.timer) {
-            clearTimeout(state.timer);
-            state.timer = null;
-        }
-        await runSave(id, state);
-        if (state.active) await state.active;
-        if (state.queued) await runSave(id, state);
-    }));
+    // Bound the caller's wait, not the underlying PUT. Once a snapshot has
+    // been sent, its server-side commit may outlive a client-side abort.
+    // Keep the save queue serialized until the actual request settles.
+    await withRequestDeadline(async () => {
+        await Promise.all(entries.map(async ([id, state]) => {
+            if (state.timer) {
+                clearTimeout(state.timer);
+                state.timer = null;
+            }
+            await runSave(id, state);
+            if (state.active) await state.active;
+            if (state.queued) await runSave(id, state);
+        }));
+    }, 30_000, "保存画布超时，请检查网络后重试（本次生成未提交）");
 }
 
 export function sanitizeCanvasProject(project: CanvasProject) {
@@ -133,8 +139,11 @@ function sanitizeStorageUrls(value: unknown): unknown {
 }
 
 async function apiRequest<T = ApiPayload<unknown>>(url: string, init?: RequestInit) {
-    const response = await fetch(url, { cache: "no-store", ...init, headers: { "content-type": "application/json", ...init?.headers } });
-    const payload = (await response.json().catch(() => null)) as T & { msg?: string };
-    if (!response.ok) throw new Error(payload?.msg || "请求失败");
-    return payload;
+    const request = async (signal?: AbortSignal | null) => {
+        const response = await fetch(url, { cache: "no-store", ...init, signal, headers: { "content-type": "application/json", ...init?.headers } });
+        const payload = (await response.json().catch(() => null)) as T & { msg?: string };
+        if (!response.ok || !payload) throw new Error(payload?.msg || (init?.method === "PUT" ? `保存画布失败（HTTP ${response.status}），请检查网络后重试` : "请求失败"));
+        return payload;
+    };
+    return request(init?.signal);
 }

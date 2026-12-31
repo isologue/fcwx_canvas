@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/isologue/fcwx/server/internal/mediapayload"
 )
@@ -78,63 +80,188 @@ func midjourneyNativeActionURLFromSource(sourceURL, upstreamTaskID string) strin
 	return parsed.String()
 }
 
-// MidjourneyNativeBillingCandidates 按原生异步协议的提示词规则返回计价候选。
-// 与 MJ Proxy 不同，AnyModelX 原生协议不按 --ar / --q 分档：
-//   - 标准生图：基础价（候选 mj:imagine，回退 1K|medium 档 → 基础价）
-//   - --hd / --sd（V8.1、V8.2、Niji 8）：2 倍价（候选 mj:imagine_hd，回退 2K|high 档）
-//   - V9（--v 9 / --version 9）：只支持标准生图，不允许 --hd/--q，固定标准价
-//
-// 这里只从提示词判断；版本/参数是否被上游接受仍由上游校验。
-func MidjourneyNativeBillingCandidates(prompt string) []string {
-	if midjourneyNativePromptV9(prompt) {
-		return []string{"mj:imagine"}
+// Native flags that affect V9 price must be normalized before both quoting and submission.
+var nativeMJPriceFlagPattern = regexp.MustCompile("(?i)(?:--|[—–－]{1,2})(version|v|niji|hd|sd|thinking|draft|quality|q|aspect|ar)\\b")
+var nativeMJFlagSpacePattern = regexp.MustCompile(`\s+--`)
+
+func canonicalNativeMJPrompt(prompt string) string {
+	prompt = nativeMJPriceFlagPattern.ReplaceAllStringFunc(prompt, func(flag string) string {
+		m := nativeMJPriceFlagPattern.FindStringSubmatch(flag)
+		return " --" + strings.ToLower(m[1])
+	})
+	return strings.TrimSpace(nativeMJFlagSpacePattern.ReplaceAllString(prompt, " --"))
+}
+
+type nativeMJPromptFlags struct {
+	version                          string
+	versions                         int
+	duplicate, invalidPriceFlag      bool
+	hd, sd, thinking, draft, quality bool
+	aspect                           string
+}
+
+func nativeMJFlags(prompt string) nativeMJPromptFlags {
+	var flags nativeMJPromptFlags
+	fields := strings.Fields(canonicalNativeMJPrompt(prompt))
+	seen := map[string]bool{}
+	for i, field := range fields {
+		key, value, hasValue := strings.Cut(strings.ToLower(field), "=")
+		switch key {
+		case "--hd", "--sd", "--thinking", "--draft":
+			if seen[key] {
+				flags.duplicate = true
+			}
+			seen[key] = true
+		}
+		next := ""
+		if i+1 < len(fields) && !strings.HasPrefix(fields[i+1], "--") {
+			next = fields[i+1]
+		}
+		if !hasValue {
+			value = next
+		}
+		// Draft is a discounted bare V9 flag. Do not price malformed/ambiguous draft modes as half price.
+		if key == "--draft" && (hasValue || next != "") {
+			flags.invalidPriceFlag = true
+		}
+		if (key == "--hd" || key == "--sd") && hasValue {
+			flags.invalidPriceFlag = true
+		}
+		if key == "--thinking" && hasValue && value != "0" {
+			flags.invalidPriceFlag = true
+		}
+		switch key {
+		case "--v", "--version":
+			flags.version, flags.versions = value, flags.versions+1
+		case "--niji":
+			flags.version, flags.versions = "niji "+value, flags.versions+1
+		case "--hd":
+			flags.hd = true
+		case "--sd":
+			flags.sd = true
+		case "--thinking":
+			flags.thinking = value != "0"
+		case "--draft":
+			flags.draft = true
+		case "--q", "--quality":
+			flags.quality = true
+		case "--ar", "--aspect":
+			flags.aspect = strings.ReplaceAll(value, "：", ":")
+		}
 	}
-	if midjourneyNativePromptHD(prompt) {
+	return flags
+}
+
+// validateNativeMJPrompt is shared by the real create and quote paths.
+func validateNativeMJPrompt(prompt string) (string, error) {
+	prompt = canonicalNativeMJPrompt(prompt)
+	flags := nativeMJFlags(prompt)
+	if flags.duplicate {
+		return "", fmt.Errorf("%w: Midjourney 计价参数不能重复", ErrJobInvalid)
+	}
+	if flags.invalidPriceFlag {
+		return "", fmt.Errorf("%w: Midjourney HD、标清和草稿使用独立开关；思考关闭使用 --thinking 0", ErrJobInvalid)
+	}
+	if flags.versions > 1 {
+		return "", fmt.Errorf("%w: Midjourney 只能指定一个版本", ErrJobInvalid)
+	}
+	if flags.hd && flags.sd {
+		return "", fmt.Errorf("%w: --hd 和 --sd 不能同时使用", ErrJobInvalid)
+	}
+	if flags.version != "9" {
+		if flags.thinking || flags.draft {
+			return "", fmt.Errorf("%w: 思考与草稿模式仅支持 V9", ErrJobInvalid)
+		}
+		return prompt, nil
+	}
+	if len(utf16.Encode([]rune(prompt))) > 6000 {
+		return "", fmt.Errorf("%w: V9 提示词最多 6000 UTF-16 代码单元", ErrJobInvalid)
+	}
+	if flags.quality {
+		return "", fmt.Errorf("%w: V9 不支持 --q / --quality", ErrJobInvalid)
+	}
+	if flags.draft && (flags.hd || flags.thinking) {
+		return "", fmt.Errorf("%w: V9 草稿模式不能与 HD 或思考合用", ErrJobInvalid)
+	}
+	if flags.hd && flags.aspect != "" {
+		w, h, ok := strings.Cut(flags.aspect, ":")
+		width, werr := strconv.ParseFloat(w, 64)
+		height, herr := strconv.ParseFloat(h, 64)
+		if !ok || werr != nil || herr != nil || !(width > 0 && height > 0 && width/height >= .25 && width/height <= 4) {
+			return "", fmt.Errorf("%w: V9 HD 画幅须在 1:4 至 4:1", ErrJobInvalid)
+		}
+	}
+	return prompt, nil
+}
+
+// MidjourneyNativeBillingCandidates implements the documented V9 tiers.
+func MidjourneyNativeBillingCandidates(prompt string) []string {
+	flags := nativeMJFlags(prompt)
+	if flags.version == "9" {
+		switch {
+		case flags.draft:
+			return []string{"mj:imagine_draft"}
+		case flags.hd && flags.thinking:
+			return []string{"mj:imagine_hd_thinking"}
+		case flags.thinking:
+			return []string{"mj:imagine_thinking"}
+		}
+	}
+	if flags.hd {
 		return []string{"mj:imagine_hd"}
 	}
 	return []string{"mj:imagine"}
 }
 
-// MidjourneyNativeActionCandidates 返回某个原生动作的计价候选。
-// 操作来自按钮的 operation 字段（不是前端传的任意字符串）。
+// V9 reroll inherits the generation tier; variations inherit ordinary/HD only.
+// V9 editing and 4K have their own price keys. Legacy source operation prices stay unchanged.
+func midjourneyNativeActionCandidatesForPrompt(operation, prompt string) []string {
+	flags := nativeMJFlags(prompt)
+	if flags.version == "9" {
+		switch operation {
+		case "reroll":
+			return MidjourneyNativeBillingCandidates(prompt)
+		case "variation":
+			if flags.hd {
+				return []string{"mj:imagine_hd"}
+			}
+			return []string{"mj:imagine"}
+		case "pan", "zoom", "inpaint":
+			return []string{"mj:v9_edit"}
+		}
+	}
+	return MidjourneyNativeActionCandidates(operation)
+}
+
+func midjourneyNativeV9ChildPrompt(operation, prompt string) string {
+	if nativeMJFlags(prompt).version != "9" || (operation != "variation" && operation != "enhance") {
+		return prompt
+	}
+	// Variations use standard/HD; enhanced drafts become normal results.
+	fields := strings.Fields(prompt)
+	out := make([]string, 0, len(fields))
+	for i := 0; i < len(fields); i++ {
+		key, _, equal := strings.Cut(strings.ToLower(fields[i]), "=")
+		if key == "--draft" {
+			continue
+		}
+		if key == "--thinking" {
+			if !equal && i+1 < len(fields) && fields[i+1] == "0" {
+				i++
+			}
+			continue
+		}
+		out = append(out, fields[i])
+	}
+	return strings.Join(out, " ")
+}
+
 func MidjourneyNativeActionCandidates(operation string) []string {
 	normalized := mediapayload.NormalizeMidjourneyOperation(operation)
 	if normalized == "" {
 		return nil
 	}
 	return []string{"mj:" + normalized}
-}
-
-func midjourneyNativePromptV9(prompt string) bool {
-	fields := strings.Fields(strings.ToLower(prompt))
-	for index := 0; index < len(fields); index++ {
-		field := fields[index]
-		value := ""
-		switch {
-		case field == "--v" || field == "--version":
-			if index+1 < len(fields) {
-				value = fields[index+1]
-				index++
-			}
-		case strings.HasPrefix(field, "--v="):
-			value = strings.TrimPrefix(field, "--v=")
-		case strings.HasPrefix(field, "--version="):
-			value = strings.TrimPrefix(field, "--version=")
-		}
-		if value == "9" {
-			return true
-		}
-	}
-	return false
-}
-
-func midjourneyNativePromptHD(prompt string) bool {
-	for _, field := range strings.Fields(strings.ToLower(prompt)) {
-		if field == "--hd" || field == "--sd" {
-			return true
-		}
-	}
-	return false
 }
 
 // midjourneyNativeActionOperation 从源任务持久化的动作按钮里找 customId 对应的 operation。

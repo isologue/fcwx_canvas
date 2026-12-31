@@ -87,3 +87,13 @@ test("history compacts binary traces without losing images, task identity or err
     expect((original.items[0].responseResult as any).data[0].b64_json).toBe(binary);
     expect(compactImageLogTraces(compact)).toEqual(compact);
 });
+
+
+test("V9 draft retains every one of the 24 previews on recovery", () => {
+    const results = Array.from({length:24},(_,i)=>({storageKey:`draft-${i+1}`, bytes:1,mimeType:"image/png"}));
+    const existing: ImageGenerationLogItem[] = [{id:"main",status:"success",image:{...image,storageKey:"draft-1"}}];
+    const extras = imageJobExtraItems(existing,"main",results,10);
+    expect(extras).toHaveLength(23);
+    expect(extras[22].image?.storageKey).toBe("draft-24");
+    expect(imageJobExtraItems([...existing,...extras],"main",results,10)).toEqual([]);
+});

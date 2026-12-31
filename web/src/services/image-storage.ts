@@ -8,6 +8,7 @@ import { createImageThumbnail } from "@/lib/image-thumbnail";
 import { resolveImageMimeType } from "@/lib/image-mime";
 import { compressImageIfLarge, readImageMeta } from "@/lib/image-utils";
 import { storageFileUrl } from "@/services/storage-url";
+import { withRequestDeadline } from "@/lib/request-deadline";
 import { markUploadProcessing, trackResourceUpload, uploadResourceFile, type ResourceUploadOptions } from "@/services/api/resource-upload";
 
 import type { GenerationJobMidjourneyActions } from "@/services/api/generation-jobs";
@@ -115,24 +116,36 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
     const url = image.storageKey ? objectUrls.get(image.storageKey) || storageFileUrl(image.storageKey) : image.dataUrl || image.url || "";
     if (!url) return url;
     if (url.startsWith("data:")) return normalizeImageDataUrlMimeType(url);
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`读取参考图失败（HTTP ${response.status}）`);
-    const blob = await response.blob();
+    const read = (source: string) => withRequestDeadline(async (signal) => {
+        const response = await fetch(source, { signal });
+        if (!response.ok) throw new Error(`读取参考图失败（HTTP ${response.status}）`);
+        return response.blob();
+    }, 30_000, "读取参考图超时，请检查网络后重试");
+    let blob: Blob;
+    try {
+        blob = await read(url);
+    } catch (error) {
+        if (!image.storageKey || url === storageFileUrl(image.storageKey)) throw error;
+        blob = await read(storageFileUrl(image.storageKey));
+    }
     if (!blob.size) throw new Error("参考图内容为空，请重新选择");
     return blobToDataUrl(await normalizeImageBlobMimeType(blob));
 }
 
 export async function ensurePublicImageUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
     if (image.storageKey) {
-        const response = await fetch("/go-api/storage/files/public-url", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ storageKey: image.storageKey }),
-        });
-        const payload = await response.json().catch(() => null) as { code?: number; msg?: string; data?: { url?: string } } | null;
-        const url = payload?.data?.url || "";
-        if (!response.ok || payload?.code !== 0 || !/^https?:\/\//i.test(url)) throw new Error(payload?.msg || "参考图无法转为公网 URL");
-        return url;
+        return withRequestDeadline(async (signal) => {
+            const response = await fetch("/go-api/storage/files/public-url", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ storageKey: image.storageKey }),
+                signal,
+            });
+            const payload = await response.json().catch(() => null) as { code?: number; msg?: string; data?: { url?: string } } | null;
+            const url = payload?.data?.url || "";
+            if (!response.ok || payload?.code !== 0 || !/^https?:\/\//i.test(url)) throw new Error(payload?.msg || "参考图无法转为公网 URL");
+            return url;
+        }, 30_000, "准备参考图地址超时，请检查网络后重试");
     }
     const directUrl = image.url || image.dataUrl || "";
     if (/^https?:\/\//i.test(directUrl) || directUrl.startsWith("asset://")) return directUrl;
@@ -216,9 +229,10 @@ async function uploadFile(storageKey: string, blob: Blob, options: ResourceUploa
 }
 
 async function downloadFile(storageKey: string) {
-    const response = await fetch(`/go-api/storage/files/${encodeURIComponent(storageKey)}`, { cache: "no-store" }).catch(() => null);
-    if (!response || !response.ok) return null;
-    return response.blob();
+    return withRequestDeadline(async (signal) => {
+        const response = await fetch(storageFileUrl(storageKey), { cache: "no-store", signal });
+        return response.ok ? response.blob() : null;
+    }, 30_000, "下载图片超时").catch(() => null);
 }
 
 async function normalizeImageBlobMimeType(blob: Blob) {
@@ -289,9 +303,14 @@ function queueImagePreview(storageKey: string) {
 }
 
 async function storeImagePreview(storageKey: string, original: Blob) {
-    const preview = await createImageThumbnail(original).catch(() => undefined);
-    await previewStore.setItem<StoredImagePreview>(storageKey, { version: IMAGE_PREVIEW_VERSION, blob: preview }).catch(() => undefined);
-    return preview ? cacheImagePreview(storageKey, preview) : undefined;
+    // A failed decode (e.g. an interrupted download) must not become a permanent negative cache.
+    try {
+        const preview = await createImageThumbnail(original);
+        await previewStore.setItem<StoredImagePreview>(storageKey, { version: IMAGE_PREVIEW_VERSION, blob: preview }).catch(() => undefined);
+        return preview ? cacheImagePreview(storageKey, preview) : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 function cacheImagePreview(storageKey: string, preview: Blob) {

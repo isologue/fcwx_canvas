@@ -203,7 +203,13 @@ export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inp
                 </button>
             </div>
 
-            <div className="mb-2 grid min-w-0 cursor-default grid-cols-[minmax(0,1fr)_auto_148px] items-center gap-2" onMouseDown={(event) => event.stopPropagation()}>
+            <div
+                className="mb-2 grid min-w-0 cursor-default items-center gap-2"
+                style={{ gridTemplateColumns: isMidjourneyIIImage
+                    ? (isAdmin ? "minmax(0,1fr) auto max-content" : "minmax(0,1fr) max-content")
+                    : (isAdmin ? "minmax(0,1fr) auto 148px" : "minmax(0,1fr) 148px") }}
+                onMouseDown={(event) => event.stopPropagation()}
+            >
                 <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability={mode} groups={channelModelMode ? undefined : activePicker.groups} labelOf={activePicker.labelOf} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                 {isAdmin ? (
                     <Tooltip title={channelModelMode ? "当前：渠道模型（按具体渠道调用）" : "当前：用户模型（按分组调用，失败自动换渠道）"}>

@@ -1,6 +1,9 @@
 package mediapayload
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestCaptureTaskMidjourneyNative(t *testing.T) {
 	payload := []byte(`{"id":"task_example123","model":"midjourney","status":"NOT_START","data":[],"actions":[]}`)
@@ -245,5 +248,28 @@ func TestFindGridURL(t *testing.T) {
 	}
 	if got := FindGridURL(map[string]any{"id": "task_2"}); got != "" {
 		t.Fatalf("无四宫格时应返回空，实际 %q", got)
+	}
+}
+
+func TestV9ActionsAndDraftResults(t *testing.T) {
+	payload := map[string]any{
+		"id": "task_v9", "status": "SUCCESS",
+		"actions": []any{
+			map[string]any{"id": "MJ::JOB::upscale_4k::1::a", "label": "4K Upscale", "operation": "upscale_4k"},
+			map[string]any{"id": "MJ::JOB::enhance::2::a", "label": "Enhance", "operation": "enhance"},
+			map[string]any{"id": "MJ::JOB::upscale_4k::2::a", "label": "U2", "operation": "upsample"},
+		},
+	}
+	_, buttons := MidjourneyNativeActions(payload)
+	if len(buttons) != 2 || buttons[0].Operation != "upscale_4k" || buttons[1].Operation != "enhance" {
+		t.Fatalf("buttons = %+v", buttons)
+	}
+	previews := make([]any, 24)
+	for i := range previews {
+		previews[i] = map[string]any{"url": fmt.Sprintf("https://example.test/draft-%d.png", i+1)}
+	}
+	payload["data"] = previews
+	if got := FindResultURLs(payload); len(got) != 24 || got[23] != "https://example.test/draft-24.png" {
+		t.Fatalf("draft results = %v", got)
 	}
 }

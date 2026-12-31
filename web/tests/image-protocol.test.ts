@@ -681,3 +681,9 @@ test("93-P2-1 图片候选渠道同步把停止信号传给共享渠道 GET，�
     await expect(pending).rejects.toThrow();
     expect(receivedSignal).toBe(controller.signal); expect(receivedSignal?.aborted).toBe(true);
 });
+
+test("native V9 generation requests fullActions; non-V9 does not", async () => {
+    await requestImageJob(nativeMjConfig(), "a cat --v 9 --thinking");
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].body).toMatchObject({model:"midjourney", fullActions:true});
+});

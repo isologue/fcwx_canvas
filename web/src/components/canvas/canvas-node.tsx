@@ -7,7 +7,8 @@ import { ChevronRight, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Sta
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
-import { storageImagePreviewUrl } from "@/services/storage-url";
+import { storageFileUrl, storageImagePreviewUrl } from "@/services/storage-url";
+import { canvasImageRetrySource, confirmCanvasImageMissing, IMAGE_LOAD_RETRY_DELAYS } from "@/lib/canvas-image-retry";
 import { videoDecodeFailed } from "@/lib/video-playback";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { buildNodeContext } from "@/lib/canvas/plugin-node-context";
@@ -627,7 +628,7 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
 }
 
 function ImageNodeContent(props: NodeContentRendererProps) {
-    if (!props.node.metadata?.content && props.isBatchRoot) {
+    if (!props.node.metadata?.content && !props.node.metadata?.storageKey && props.isBatchRoot) {
         const content =
             props.node.metadata?.status === "loading" ? (
                 <LoadingContent node={props.node} theme={props.theme} onRefreshTask={props.onRefreshTask} />
@@ -642,7 +643,7 @@ function ImageNodeContent(props: NodeContentRendererProps) {
             </BatchFrame>
         );
     }
-    if (!props.node.metadata?.content) return <EmptyImageContent {...props} />;
+    if (!props.node.metadata?.content && !props.node.metadata?.storageKey) return <EmptyImageContent {...props} />;
 
     return (
         <ImageContent
@@ -771,25 +772,20 @@ function ImageContent({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const isBatchChild = Boolean(node.metadata?.batchRootId);
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision, getImagePreviewRevision);
-    const originalUrl = node.metadata!.content!;
+    const storageKey = node.metadata?.storageKey;
+    const originalUrl = node.metadata?.content || (storageKey ? storageFileUrl(storageKey) : "");
     const imageUrl = pickImageSource({ previewUrl: previewUrlFor(node.metadata?.storageKey), originalUrl, naturalWidth: node.metadata?.naturalWidth, naturalHeight: node.metadata?.naturalHeight, renderedWidth: node.width, renderedHeight: node.height, scale });
-    const [missing, setMissing] = useState(false);
-    useEffect(() => setMissing(false), [imageUrl]);
-
-    if (missing) return <DeletedResourcePlaceholder label="图片资源已删除" color={theme.node.placeholder} />;
-
     return (
         <BatchFrame batchCount={isBatchRoot ? batchCount : 0} batchExpanded={batchExpanded} batchOpening={batchOpening} batchRecovering={batchRecovering} onToggleBatch={onToggleBatch}>
             <div className="h-full w-full overflow-hidden rounded-3xl">
-                <img
-                    src={imageUrl}
-                    alt={node.title}
-                    loading="lazy"
-                    decoding="async"
-                    onError={() => setMissing(true)}
-                    draggable={false}
-                    onDragStart={(event) => event.preventDefault()}
-                    className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
+                <RetryableCanvasImage
+                    key={JSON.stringify([storageKey, imageUrl, originalUrl])}
+                    preferred={imageUrl}
+                    original={originalUrl}
+                    storageKey={storageKey}
+                    title={node.title}
+                    color={theme.node.placeholder}
+                    freeResize={node.metadata?.freeResize}
                 />
             </div>
             {isBatchRoot ? (
@@ -826,6 +822,62 @@ function ImageContent({
                 </button>
             ) : null}
         </BatchFrame>
+    );
+}
+
+function RetryableCanvasImage({ preferred, original, storageKey, title, color, freeResize }: { preferred: string; original: string; storageKey?: string; title: string; color: string; freeResize?: boolean }) {
+    const [attempt, setAttempt] = useState(0);
+    const [retryToken, setRetryToken] = useState(0);
+    const [phase, setPhase] = useState<"loading" | "loaded" | "retrying" | "checking" | "failed" | "missing">("loading");
+
+    useEffect(() => {
+        if (phase !== "retrying") return;
+        const timer = setTimeout(() => {
+            setAttempt((value) => value + 1);
+            setPhase("loading");
+        }, IMAGE_LOAD_RETRY_DELAYS[attempt]);
+        return () => clearTimeout(timer);
+    }, [phase, attempt]);
+
+    useEffect(() => {
+        if (phase !== "checking" || !storageKey) return;
+        const controller = new AbortController();
+        void confirmCanvasImageMissing(storageKey, controller.signal).then((missing) => {
+            if (!controller.signal.aborted) setPhase(missing ? "missing" : "failed");
+        });
+        return () => controller.abort();
+    }, [phase, storageKey]);
+
+    if (phase === "retrying" || phase === "checking" || phase === "failed" || phase === "missing") {
+        const waiting = phase === "retrying" || phase === "checking";
+        return (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-[inherit] p-3 text-center text-xs" style={{ color }}>
+                <span>{waiting ? "图片加载失败，正在重试…" : phase === "missing" ? "图片资源不存在或已删除" : "图片加载失败（网络或解码异常）"}</span>
+                <button type="button" data-canvas-no-zoom data-canvas-node-panel data-testid="canvas-image-retry" className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-fg" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
+                    event.stopPropagation();
+                    setRetryToken((value) => value + 1);
+                    setAttempt(0);
+                    setPhase("loading");
+                }}>
+                    <RefreshCw className="size-3.5" /> 重新加载
+                </button>
+            </div>
+        );
+    }
+    return (
+        <img
+            key={retryToken + ":" + attempt}
+            data-testid="canvas-retryable-image"
+            src={canvasImageRetrySource(preferred, original, storageKey, attempt, retryToken)}
+            alt={title}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => setPhase("loaded")}
+            onError={() => setPhase(attempt < IMAGE_LOAD_RETRY_DELAYS.length ? "retrying" : storageKey ? "checking" : "failed")}
+            draggable={false}
+            onDragStart={(event) => event.preventDefault()}
+            className={`pointer-events-none block h-full w-full select-none ${freeResize ? "object-fill" : "object-contain"}`}
+        />
     );
 }
 

@@ -350,7 +350,7 @@ export function ResultCarousel({
     // 旧记录没有 midjourney 标记时按 mj 动作信息或模型名识别。
     const midjourneyResult = Boolean(activeMeta?.midjourney || active?.mj || active?.mjAction || (activeMeta?.model && /midjourney|(^|[-_:])mj([-_]|$)/i.test(activeMeta.model)));
     const renderMjButton = (button: { customId: string; label: string; operation?: string }, key: string) => {
-        const hint = describeMidjourneyAction(button.customId, button.label);
+        const hint = describeMidjourneyAction(button.customId, button.label, button.operation);
         return (
             <Tooltip key={key} title={`${hint.title}：${hint.description}`} mouseEnterDelay={0.15}>
                 {/* 禁用按钮本身不触发 hover，包一层 span 才能显示提示 */}

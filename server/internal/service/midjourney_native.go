@@ -30,7 +30,7 @@ func stripNativeMidjourneySpeedFlags(prompt string) string {
 }
 
 // normalizeNativeMidjourneyImagineBody 规范化原生异步协议的文生图/垫图请求体：
-// 上游只认 {model:"midjourney", prompt, mode, base64Array?}；速度由服务端按请求显式 speed 写入，
+// 上游使用 {model:"midjourney", prompt, mode, base64Array?, fullActions?}；V9 自动请求完整动作，速度由服务端按 speed 写入，
 // 模型固定为 midjourney（渠道模型名只用于本系统候选校验与计价，不发给上游）。
 // 返回规范化后的请求体与原始提示词（供调用日志/动作源任务记录）。
 func normalizeNativeMidjourneyImagineBody(body []byte, mode string) ([]byte, string, error) {
@@ -40,6 +40,10 @@ func normalizeNativeMidjourneyImagineBody(body []byte, mode string) ([]byte, str
 	}
 	prompt, _ := payload["prompt"].(string)
 	prompt = stripNativeMidjourneySpeedFlags(prompt)
+	prompt, promptErr := validateNativeMJPrompt(prompt)
+	if promptErr != nil {
+		return nil, "", promptErr
+	}
 	if strings.TrimSpace(prompt) == "" {
 		return nil, "", fmt.Errorf("%w: 缺少提示词", ErrJobInvalid)
 	}
@@ -53,8 +57,27 @@ func normalizeNativeMidjourneyImagineBody(body []byte, mode string) ([]byte, str
 		"prompt": prompt,
 		"mode":   normalizeMidjourneyMode(mode),
 	}
+	if nativeMJFlags(prompt).version == "9" {
+		// No extra operation is submitted here. The upstream returns available buttons.
+		normalized["fullActions"] = true
+	}
 	if refs, ok := payload["base64Array"]; ok {
-		if list, ok := refs.([]any); ok && len(list) > 0 {
+		list, ok := refs.([]any)
+		if !ok || len(list) > 4 {
+			return nil, "", fmt.Errorf("%w: Midjourney 最多支持 4 张参考图", ErrJobInvalid)
+		}
+		total := 0
+		for _, ref := range list {
+			value, ok := ref.(string)
+			if !ok || strings.TrimSpace(value) == "" {
+				return nil, "", fmt.Errorf("%w: Midjourney 参考图格式错误", ErrJobInvalid)
+			}
+			total += len(value)
+		}
+		if total > 8*1024*1024 {
+			return nil, "", fmt.Errorf("%w: Midjourney 参考图编码总长超过 8 MiB", ErrJobInvalid)
+		}
+		if len(list) > 0 {
 			normalized["base64Array"] = list
 		}
 	}

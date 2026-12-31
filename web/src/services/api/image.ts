@@ -754,8 +754,11 @@ export async function buildMidjourneyNativeRequest(
 ): Promise<{ url: string; body: unknown; requestParams: unknown }> {
     if (mask) throw new Error("Midjourney 原生协议不支持蒙版局部重绘");
     const text = withSystemPrompt(config, prompt);
+    if (references.length > 4) throw new Error("Midjourney 最多支持 4 张参考图");
     const base64Array = references.length ? await Promise.all(references.map((image) => imageToDataUrl(image))) : [];
-    const body: Record<string, unknown> = { model: "midjourney", prompt: text };
+    if (base64Array.reduce((sum, value) => sum + value.length, 0) > 8 * 1024 * 1024) throw new Error("Midjourney 参考图编码总长超过 8 MiB");
+    const v9 = /(?:^|\s)--(?:v|version)(?:\s+|=)9(?=\s|$)/i.test(text);
+    const body: Record<string, unknown> = { model: "midjourney", prompt: text, ...(v9 ? { fullActions: true } : {}) };
     if (base64Array.length) body.base64Array = base64Array;
     // 日志里不塞整段 base64，只保留参考图张数占位；服务端会用真实请求体里的 prompt 覆盖。
     const requestParams = base64Array.length ? { prompt: text, base64Array: base64Array.map((_, index) => `[参考图 ${index + 1}]`) } : { prompt: text };

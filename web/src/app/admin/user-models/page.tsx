@@ -156,6 +156,12 @@ export default function AdminUserModelsPage() {
     const MJ_NATIVE_PRICE_FIELDS = [
         { key: "mj:imagine", label: "标准生图" },
         { key: "mj:imagine_hd", label: "原生高清（--hd）" },
+        { key: "mj:imagine_thinking", label: "V9 思考（默认 ×2.5）" },
+        { key: "mj:imagine_hd_thinking", label: "V9 HD + 思考（默认 ×3.5）" },
+        { key: "mj:imagine_draft", label: "V9 草稿（默认 ×0.5）" },
+        { key: "mj:upscale_4k", label: "V9 4K 放大（默认 ×2.5）" },
+        { key: "mj:v9_edit", label: "V9 平移 / 外扩（默认 ×1.1）" },
+        { key: "mj:enhance", label: "V9 草稿增强（需配置价格）" },
         { key: "mj:upsample", label: "U1–U4 选图" },
         { key: "mj:variation", label: "变体 / 重抽 / 平移 / 外扩" },
         { key: "mj:upscale_hd", label: "高清放大（Creative / Subtle）" },

@@ -234,6 +234,19 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		if !ok {
 			return nil, fmt.Errorf("%w: 动作按钮无效或不属于源任务，请重新生成后再操作", ErrJobInvalid)
 		}
+		if source.Status != model.JobStatusSucceeded {
+			return nil, fmt.Errorf("%w: 源任务尚未成功", ErrJobInvalid)
+		}
+		sourceFlags := nativeMJFlags(prompt)
+		if operation == "inpaint" {
+			return nil, fmt.Errorf("%w: 局部重绘需要蒙版，暂不支持此动作", ErrJobInvalid)
+		}
+		if (operation == "upscale_4k" || operation == "enhance") && sourceFlags.version != "9" {
+			return nil, fmt.Errorf("%w: 此动作仅适用于 V9", ErrJobInvalid)
+		}
+		if operation == "enhance" && !sourceFlags.draft {
+			return nil, fmt.Errorf("%w: 增强仅适用于草稿任务", ErrJobInvalid)
+		}
 		actionURL := midjourneyNativeActionURLFromSource(source.TargetURL, source.UpstreamTaskID)
 		if actionURL == "" {
 			return nil, fmt.Errorf("%w: 源任务缺少上游任务号，无法执行动作", ErrJobInvalid)
@@ -279,7 +292,7 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		apiFormat = format
 		mjActionPrompt = prompt
 	} else if IsMidjourneyNativeFormat(apiFormat) {
-		// 原生异步协议的文生图/垫图：只允许创建任务接口；请求体只保留 model/prompt/mode/base64Array。
+		// 原生异步协议的文生图/垫图：仅保留允许的创建字段，V9 请求完整动作。
 		if !IsMidjourneyNativeImagineURL(input.TargetURL) {
 			return nil, fmt.Errorf("%w: Midjourney 原生协议只支持任务创建与动作接口", ErrJobInvalid)
 		}
@@ -325,10 +338,10 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 	}
 	if nativeMidjourneyAction {
 		// 原生动作：内部模型固定为源任务模型；上游 model 固定 midjourney。
-		// 操作来自源任务按钮的 operation，按操作价计费（不看源提示词档位，也不信客户端自报）。
+		// 操作必须来自源任务按钮；V9 变体/重抽和高级编辑按源提示词与实际操作定价，不能信客户端自报。
 		billing.Model = mjSourceModel
 		billing.ImageContext = true
-		billing.Qualities = MidjourneyNativeActionCandidates(nativeActionOperation)
+		billing.Qualities = midjourneyNativeActionCandidatesForPrompt(nativeActionOperation, mjActionPrompt)
 	}
 	if nativeMidjourneyImagine {
 		// 原生文生图：请求体 model 固定 midjourney（上游协议要求），内部模型名仍是所选渠道模型，
@@ -347,7 +360,7 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		billing.ImageContext = true
 		billing.Qualities = nil
 		if nativeMidjourneyAction {
-			billing.Qualities = MidjourneyNativeActionCandidates(nativeActionOperation)
+			billing.Qualities = midjourneyNativeActionCandidatesForPrompt(nativeActionOperation, mjActionPrompt)
 		} else if mjActionPrompt != "" {
 			billing.Qualities = MidjourneyBillingCandidates(mjActionPrompt)
 		}
@@ -365,6 +378,9 @@ func (s *GenerationJobService) Create(input CreateGenerationJobInput) (*Generati
 		prompt := midjourneyPromptFromBody(input.Body)
 		if isMidjourneyActionURL(input.TargetURL) || nativeMidjourneyAction {
 			prompt = mjActionPrompt
+			if nativeMidjourneyAction {
+				prompt = midjourneyNativeV9ChildPrompt(nativeActionOperation, prompt)
+			}
 		}
 		if prompt != "" {
 			paramsRaw = withMidjourneyPrompt(paramsRaw, prompt)

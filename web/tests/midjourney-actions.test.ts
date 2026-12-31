@@ -193,5 +193,12 @@ test("Midjourney result meta comes from the prompt, not the inactive generic con
 test("parseMidjourneyPromptMeta handles flag positions and = forms", () => {
     expect(parseMidjourneyPromptMeta("--hd a cat --ar 16:9 --v=8.2")).toEqual({ version: "V8.2", ratio: "16:9", hd: true, quality: undefined });
     expect(parseMidjourneyPromptMeta("a cat --version 7 --q=4")).toEqual({ version: "V7", ratio: undefined, hd: false, quality: "4" });
-    expect(parseMidjourneyPromptMeta("a cat --sd --niji=7")).toEqual({ version: "Niji 7", ratio: undefined, hd: true, quality: undefined });
+    expect(parseMidjourneyPromptMeta("a cat --sd --niji=7")).toEqual({ version: "Niji 7", ratio: undefined, hd: false, quality: undefined });
+});
+
+test("V9 action and metadata descriptions match the updated protocol", () => {
+    expect(describeMidjourneyAction("MJ::JOB::upscale_4k::1::a", "4K Upscale", "upscale_4k")).toMatchObject({ title: "4K 放大", supported: true });
+    expect(describeMidjourneyAction("MJ::JOB::enhance::2::a", "Enhance", "enhance")).toMatchObject({ supported: true });
+    expect(midjourneyResultMetaParts({ model: "MJ",prompt:"a cat --v 9 --hd --thinking" })).toEqual(["MJ","V9","HD","思考"]);
+    expect(midjourneyResultMetaParts({ model: "MJ",prompt:"a cat --v 9 --draft" })).toEqual(["MJ","V9","草稿"]);
 });

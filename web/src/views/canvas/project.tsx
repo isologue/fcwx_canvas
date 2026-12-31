@@ -517,8 +517,14 @@ function InfiniteCanvasPage() {
         setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId
             ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, generationTask: undefined, generationSubmissionPending: true, generationSubmitId: submitId, generationSubmitPhase: phase, generationCancellationPending: false } }
             : node));
+        let intentTimedOut = false;
+        const intentTimer = setTimeout(() => {
+            intentTimedOut = true;
+            resolveSaved(false);
+        }, 15_000);
         try {
-            if (!await queued) throw new Error("生成已取消");
+            if (!await queued) throw new Error(intentTimedOut ? "画布准备超时，请重试（本次生成未提交）" : "生成已取消");
+            clearTimeout(intentTimer);
             await flushCanvasProjectSaves(projectId);
         } catch (error) {
             if (pendingIntentSaves.current.get(key)?.resolve === resolveSaved) pendingIntentSaves.current.delete(key);
@@ -526,6 +532,8 @@ function InfiniteCanvasPage() {
             if (!canvasUnmountedRef.current) setNodes((prev) => prev.map((node) => node.id === nodeId && node.metadata?.generationOperationId === operationId && node.metadata?.generationSubmitId === submitId && node.metadata?.generationSubmitPhase === phase && !node.metadata.generationTask
                 ? { ...node, metadata: { ...node.metadata, generationSubmissionPending: false, generationSubmitPhase: undefined, generationCancellationPending: false } } : node));
             throw error;
+        } finally {
+            clearTimeout(intentTimer);
         }
     }, [projectId]);
 

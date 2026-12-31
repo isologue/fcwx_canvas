@@ -12,10 +12,15 @@ func TestMidjourneyNativeBillingCandidates(t *testing.T) {
 		"a cat":                        "mj:imagine",
 		"a cat --ar 21:9 --q 2":        "mj:imagine",
 		"a cat --hd":                   "mj:imagine_hd",
-		"a cat --sd":                   "mj:imagine_hd",
+		"a cat --sd":                   "mj:imagine",
 		"a cat --hd --ar 16:9 --v 8.2": "mj:imagine_hd",
 		"a cat --v 9":                  "mj:imagine",
-		"a cat --version 9 --hd":       "mj:imagine",
+		"a cat --version 9 --hd":       "mj:imagine_hd",
+		"a cat --v 9 --thinking":       "mj:imagine_thinking",
+		"a cat --v=9 --hd --thinking":  "mj:imagine_hd_thinking",
+		"a cat --v 9 --thinking 0":     "mj:imagine",
+		"a cat --v 9 --draft":          "mj:imagine_draft",
+		"a cat。—VERSION 9—HD":          "mj:imagine_hd",
 		"a cat --v=9":                  "mj:imagine",
 		"a cat --niji 8 --hd":          "mj:imagine_hd",
 	}
@@ -228,5 +233,65 @@ func TestResultUpdatesMidjourneyNativeRestoreKeepsButtons(t *testing.T) {
 	}
 	if stored.MJ.TaskID != "task_1" || len(stored.MJ.Buttons) != 1 || stored.MJ.Buttons[0].Operation != "upsample" {
 		t.Fatalf("恢复后按钮被清空或变形: %+v", stored.MJ)
+	}
+}
+
+func TestNativeV9PromptAndPricing(t *testing.T) {
+	for _, prompt := range []string{
+		"a cat --v 9 --draft --hd", "a cat --v 9 --draft --thinking",
+		"a cat --v 9 --draft=0", "a cat --v 9 --draft 1", "a cat --v 9 --thinking=false",
+		"a cat --v 9 --q 1", "a cat --v 9 --quality 1", "a cat --v 9 --hd --ar 5:1",
+		"a cat --v 9 --thinking --thinking 0", "a cat --v 9 --niji 8", "a cat --v 9 --hd --sd",
+	} {
+		if _, err := validateNativeMJPrompt(prompt); err == nil {
+			t.Fatalf("invalid prompt accepted: %s", prompt)
+		}
+	}
+	body, prompt, err := normalizeNativeMidjourneyImagineBody([]byte(`{"prompt":"a cat --v 9 --hd --thinking"}`), "fast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual map[string]any
+	if err := json.Unmarshal(body, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if actual["fullActions"] != true || actual["mode"] != "fast" || actual["prompt"] != prompt {
+		t.Fatalf("actual = %v", actual)
+	}
+	item := model.UserModel{CreditCost: 100, PriceTiers: map[string]int64{"mj:imagine": 100}}
+	for key, expected := range map[string]int64{"mj:imagine_hd": 200, "mj:imagine_thinking": 250, "mj:imagine_hd_thinking": 350, "mj:imagine_draft": 50, "mj:upscale_4k": 250, "mj:v9_edit": 110} {
+		cost, _ := UserModelUnitPrice(item, []string{key}, true)
+		if cost != expected {
+			t.Fatalf("tier %s: %d != %d", key, cost, expected)
+		}
+	}
+	item.PriceTiers["mj:upscale_4k"] = 399
+	if cost, _ := UserModelUnitPrice(item, []string{"mj:upscale_4k"}, true); cost != 399 {
+		t.Fatalf("explicit override %d", cost)
+	}
+	src := "a cat --v 9 --hd --thinking"
+	for op, expected := range map[string]string{"reroll": "mj:imagine_hd_thinking", "variation": "mj:imagine_hd", "pan": "mj:v9_edit", "zoom": "mj:v9_edit", "upscale_4k": "mj:upscale_4k", "upsample": "mj:upsample"} {
+		got := midjourneyNativeActionCandidatesForPrompt(op, src)
+		if len(got) != 1 || got[0] != expected {
+			t.Fatalf("%s: %v", op, got)
+		}
+	}
+	child := midjourneyNativeV9ChildPrompt("variation", src)
+	if got := MidjourneyNativeBillingCandidates(child); len(got) != 1 || got[0] != "mj:imagine_hd" {
+		t.Fatalf("child reroll = %v", got)
+	}
+	if child := midjourneyNativeV9ChildPrompt("enhance", "a cat --v 9 --draft"); child != "a cat --v 9" {
+		t.Fatalf("enhanced prompt: %s", child)
+	}
+}
+
+func TestNativeV9ReferenceLimits(t *testing.T) {
+	for _, body := range []string{
+		`{"prompt":"a cat --v 9","base64Array":["a","b","c","d","e"]}`,
+		`{"prompt":"a cat --v 9","base64Array":[123]}`,
+	} {
+		if _, _, err := normalizeNativeMidjourneyImagineBody([]byte(body), "relax"); err == nil {
+			t.Fatalf("accepted invalid refs: %s", body)
+		}
 	}
 }

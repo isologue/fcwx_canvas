@@ -29,10 +29,23 @@ function indexAfter(customId: string, marker: string): string {
 }
 
 /** 根据 customId / label 生成按钮的中文说明。 */
-export function describeMidjourneyAction(customId: string, label?: string): MidjourneyActionHint {
+export function describeMidjourneyAction(customId: string, label?: string, operation?: string): MidjourneyActionHint {
     const id = (customId || "").toLowerCase();
     const text = (label || "").trim();
 
+    if (operation === "upscale_4k" || /(?:^|::)upscale_4k(?:::|$)/.test(id)) {
+        return { title: "4K 放大", description: "对选中的单张图执行 4K 放大，单独计费", supported: true };
+    }
+    if (operation === "enhance" || /(?:^|::)enhance(?:::|$)/.test(id)) {
+        return { title: "草稿增强", description: "将草稿预览增强为正式结果，需配置增强价格", supported: true };
+    }
+    if (operation === "inpaint") {
+        return { title: "局部重绘", description: "需要蒙版参数，暂不支持此按钮", supported: false };
+    }
+    if (operation === "upsample") {
+        const index = indexAfter(id, "upsample");
+        return { title: index ? `U${index} 选图` : "选图", description: "从原结果生成独立单图任务，不会直接放大到 4K", supported: true };
+    }
     if (id.includes("upsample")) {
         const index = indexAfter(id, "upsample");
         const title = index ? `U${index} 放大` : "放大（Upscale）";
@@ -243,6 +256,8 @@ export type MidjourneyPromptMeta = {
     ratio?: string;
     hd?: boolean;
     quality?: string;
+    thinking?: boolean;
+    draft?: boolean;
 };
 
 /**
@@ -258,8 +273,10 @@ export function parseMidjourneyPromptMeta(prompt: string): MidjourneyPromptMeta 
     return {
         version: nijiMatch ? `Niji ${nijiMatch[1]}` : versionMatch ? `V${versionMatch[1]}` : undefined,
         ratio: arMatch?.[1],
-        hd: /(?:^|\s)--(?:hd|sd)(?:\s|$)/i.test(text),
+        hd: /(?:^|\s)--hd(?:\s|$)/i.test(text),
         quality: qMatch?.[1],
+        ...(/(?:^|\s)--thinking(?=\s|$)/i.test(text) && !/(?:^|\s)--thinking(?:\s+|=)0(?=\s|$)/i.test(text) ? { thinking: true } : {}),
+        ...(/(?:^|\s)--draft(?=\s|$)/i.test(text) ? { draft: true } : {}),
     };
 }
 
@@ -272,6 +289,8 @@ export function midjourneyResultMetaParts(meta: { model?: string; prompt?: strin
         parsed.version,
         parsed.ratio,
         parsed.hd ? "HD" : "",
+        parsed.thinking ? "思考" : "",
+        parsed.draft ? "草稿" : "",
         parsed.quality ? `质量 ${parsed.quality}` : "",
         meta.midjourneyMode === "fast" ? "Fast" : "",
         meta.byok ? "MOAI 余额" : "",
