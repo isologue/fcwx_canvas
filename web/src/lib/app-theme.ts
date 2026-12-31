@@ -28,7 +28,7 @@ function antdColors(dark: boolean) {
     };
 }
 
-export function getAntThemeConfig(dark: boolean): ThemeConfig {
+export function getAntThemeConfig(dark: boolean, reducedMotion = false): ThemeConfig {
     const color = antdColors(dark);
     const base = dark ? palette.dark : palette.light;
     const darkColor = antdColors(true);
@@ -37,6 +37,7 @@ export function getAntThemeConfig(dark: boolean): ThemeConfig {
         algorithm: dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
         cssVar: { key: dark ? "fcwx-dark" : "fcwx-light" },
         token: {
+            motion: !reducedMotion,
             colorPrimary: color.primary,
             colorInfo: color.primary,
             colorLink: color.primary,

@@ -5,7 +5,7 @@ import { App, Drawer, Image, Progress, Tooltip } from "antd";
 import { useConfirmGenerationCancel } from "@/hooks/use-confirm-generation-cancel";
 import { ArrowUp, BookOpen, Check, ChevronLeft, ChevronRight, FolderPlus, History, ListChecks, LoaderCircle, Maximize2, Music2, Plus, Square, Trash2, X } from "lucide-react";
 import { saveAs } from "file-saver";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { nanoid } from "nanoid";
 
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
@@ -55,6 +55,10 @@ import type { GeneratedImage, GenerationLog, ImageGenerationLogItem, LogMediaRes
 import { AspectPill, CompactParamsPill, CountPill, ModePill, SliderPill, type CompactParamGroup, type ParamOption } from "./components/param-controls";
 import { FileCarousel, PendingElapsedText, ResultCarousel, VideoCarousel } from "./components/result-carousels";
 import { PromptExpandOverlay } from "./components/prompt-expand";
+import { CreateWelcome } from "./components/create-welcome";
+import { ComposerOrnament } from "./components/composer-frame";
+import composerStyles from "./components/composer-frame.module.css";
+import shellStyles from "@/components/layout/workspace-shell.module.css";
 import { ModelSourcePicker } from "./components/model-source-picker";
 import { MidjourneyParamsButton } from "@/components/midjourney-params";
 
@@ -146,9 +150,8 @@ function clearStoredSession() {
     if (typeof window === "undefined") return;
     sessionStorage.removeItem(ACTIVE_SESSION_KEY);
 }
-const PANEL_MOTION_SECONDS = 0.5;
+const PANEL_MOTION_SECONDS = 0.26;
 const PANEL_EASE = [0.22, 1, 0.36, 1] as const;
-const EXAMPLES = ["赛博朋克风格的机械蝴蝶，霓虹蓝紫光", "雪山日出与云海，长曝光，电影感", "极简产品图，磨砂玻璃咖啡杯，纯白背景"];
 
 // 快速创作使用自己的默认参数：画质 auto / 质量 高 / 比例 auto / 张数 1。
 const RESOLUTION_OPTIONS: ParamOption[] = [
@@ -233,6 +236,7 @@ const MODES: Array<{ key: CreateMode; label: string }> = [
 ];
 
 export default function QuickCreatePage() {
+    const reducedMotion = useReducedMotion();
     const { message } = App.useApp();
     const confirmGenerationCancel = useConfirmGenerationCancel();
     const effectiveConfig = useEffectiveConfig();
@@ -3266,7 +3270,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
         ) : null;
 
     return (
-        <div className="relative flex h-full min-h-0 bg-background text-foreground">
+        <div className="relative flex h-full min-h-0 bg-transparent text-foreground">
             {/* 会话栏和画布侧栏一样：默认收起，左边缘留把手，鼠标移上去展开、移出自动收回。 */}
             {!sessionsOpen ? (
                 <button
@@ -3274,7 +3278,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                     aria-label="展开记录"
                     onMouseEnter={() => setSessionsOpen(true)}
                     onClick={() => setSessionsOpen(true)}
-                    className="absolute left-0 top-1/2 z-[90] hidden -translate-y-1/2 rounded-r-lg border border-l-0 border-line bg-surface px-1.5 py-3 shadow-sm transition hover:bg-surface-hover md:block"
+                    className="absolute left-1 top-1/2 z-[90] hidden -translate-y-1/2 rounded-xl border border-line bg-surface/95 px-1.5 py-3 shadow-sm transition hover:bg-surface-hover md:block"
                 >
                     <span className="block text-xs tracking-[0.2em] text-fg-muted [writing-mode:vertical-rl]">展开记录</span>
                 </button>
@@ -3282,13 +3286,13 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
             <motion.aside
                 aria-label="会话面板"
                 initial={{ width: 0, opacity: 0 }}
-                animate={{ width: sessionsOpen ? 225 : 0, opacity: sessionsOpen ? 1 : 0 }}
-                transition={{ duration: PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
+                animate={{ width: sessionsOpen ? 248 : 0, opacity: sessionsOpen ? 1 : 0 }}
+                transition={{ duration: reducedMotion ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
                 onMouseLeave={() => { if (!sessionsHoldRef.current) setSessionsOpen(false); }}
                 style={{ overflow: "clip" }}
                 className="relative z-[60] hidden h-full shrink-0 md:block"
             >
-                <div className="flex h-full w-56 flex-col border-r border-line">
+                <div data-session-card className={`${shellStyles.floatingPanel} ${shellStyles.historyCard} flex min-h-0 flex-col`}>
                     <SessionPanel logs={logs} activeLogId={activeLogId} onNew={reset} onSelect={selectLog} onRemove={removeLog} onRemoveMany={removeLogs} onHoldOpen={(hold) => { sessionsHoldRef.current = hold; }} onClose={() => setSessionsOpen(false)} />
                 </div>
             </motion.aside>
@@ -3364,7 +3368,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                 <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-14">
                     <div className="mx-auto flex min-h-full max-w-6xl flex-col justify-end">
                         {mode === "image" && submissionState && ["preparing", "submitting", "verifying"].includes(submissionState.phase) ? (
-                            <div role="status" aria-live="polite" data-testid="submission-status" className="mx-auto mb-3 flex items-center gap-2 rounded-xl border border-line bg-surface px-4 py-2 text-xs text-fg-muted shadow-sm">
+                            <div role="status" aria-live="polite" data-testid="submission-status" className="workspace-fade-in mx-auto mb-3 flex items-center gap-2 rounded-xl border border-line bg-surface px-4 py-2 text-xs text-fg-muted shadow-sm">
                                 <LoaderCircle className="size-3.5 motion-safe:animate-spin" />
                                 <span>{submitFeedback?.label}</span>
                                 {submitFeedback?.slow ? <span className="text-fg-faint">请勿重复点击</span> : null}
@@ -3380,10 +3384,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                     onRefresh={(video) => refreshMediaItem("video", video.id)}
                                 />
                             ) : (
-                                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-                                    <div className="text-sm text-fg-muted">描述你想要的画面，按 Enter 生成视频</div>
-                                    <div className="text-xs text-fg-faint">支持参考图、参考视频和参考音频</div>
-                                </div>
+                                <CreateWelcome mode={mode} onModeChange={changeMode} onExample={setPrompt} />
                             )
                         ) : mode === "file" ? (
                             files.length ? (
@@ -3412,16 +3413,13 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                     }
                                 />
                             ) : (
-                                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-                                    <div className="text-sm text-fg-muted">描述你要做的东西，按 Enter 生成 PPT / PSD</div>
-                                    <div className="text-xs text-fg-faint">PSD 需要至少一张参考图；SVG 可直接生成矢量稿</div>
-                                </div>
+                                <CreateWelcome mode={mode} onModeChange={changeMode} onExample={setPrompt} />
                             )
                         ) : mode === "audio" ? (
                             audios.length ? (
                                 <div className="mx-auto flex w-full max-w-2xl flex-col gap-2">
                                     {audios.map((audio) => (
-                                        <div key={audio.id} className="rounded-xl border border-line bg-surface p-3">
+                                        <div key={audio.id} className="workspace-fade-in rounded-xl border border-line bg-surface p-3 shadow-sm">
                                             <div className="mb-2 flex items-center justify-between gap-2">
                                                 <span className="truncate text-xs text-fg-faint">
                                                     {audio.meta ? [audio.meta.model ? modelOptionName(audio.meta.model) : "", audio.meta.quality, audio.meta.kind ? audioFormatLabel(audio.meta.kind) : ""].filter(Boolean).join(" · ") : ""}
@@ -3453,7 +3451,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                                 <div className="text-xs text-red-600">{audio.error || "音频生成失败"}</div>
                                             ) : (
                                                 <div className="flex items-center gap-2 text-xs text-fg-faint">
-                                                    <LoaderCircle className="size-4 animate-spin" />
+                                                    <LoaderCircle className="size-4 motion-safe:animate-spin" />
                                                     <span>{audio.error || (audio.cancelPending ? "取消待确认，正在核对任务…" : "正在生成音频…")}</span>
                                                     <PendingElapsedText startedAt={audio.taskCreatedAt} resultReceivedAt={audio.resultReceivedAt} phase={audio.phase} />
                                                 </div>
@@ -3462,10 +3460,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                     ))}
                                 </div>
                             ) : (
-                                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
-                                    <div className="text-sm text-fg-muted">描述你想听的音频，按 Enter 生成</div>
-                                    <div className="text-xs text-fg-faint">支持选择声音、格式与语速</div>
-                                </div>
+                                <CreateWelcome mode={mode} onModeChange={changeMode} onExample={setPrompt} />
                             )
                         ) : !isImageMode ? (
                             <div className="flex flex-1 items-center justify-center text-sm text-fg-muted">
@@ -3487,22 +3482,13 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                 onMjAction={(item, button) => activeLogId && void runMjAction(activeLogId, item, button)}
                             />
                         ) : (
-                            <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-                                <div className="text-sm text-fg-muted">描述你想要的画面，按 Enter 生成</div>
-                                <div className="flex max-w-xl flex-wrap justify-center gap-2">
-                                    {EXAMPLES.map((example) => (
-                                        <button key={example} type="button" onClick={() => setPrompt(example)} className="rounded-full border border-line px-3 py-1.5 text-xs transition hover:bg-surface-hover">
-                                            <span className={TEXT_MUTED}>{example}</span>
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
+                            <CreateWelcome mode={mode} onModeChange={changeMode} onExample={setPrompt} />
                         )}
                     </div>
                 </div>
 
                 <div
-                    className={`shrink-0 border-t border-line px-4 py-3 ${dragging ? "bg-surface-hover" : ""}`}
+                    className={`shrink-0 px-4 pb-4 pt-4 sm:px-7 sm:pb-5 ${dragging ? "bg-surface-hover/80" : ""}`}
                     onDragOver={(event) => {
                         event.preventDefault();
                         setDragging(true);
@@ -3518,7 +3504,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                         if (files.length) void addReferenceFiles(files);
                     }}
                 >
-                    <div className="mx-auto max-w-6xl">
+                    <div className="mx-auto max-w-[1500px]">
                         {references.length || videoRefs.length || audioRefs.length || pendingUploads.some((upload) => upload.mode === mode) ? (
                             <div className="mb-2 flex flex-wrap gap-2">
                                 {references.map((reference, index) => (
@@ -3606,7 +3592,8 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                             </div>
                         ) : null}
 
-                        <div className="rounded-2xl border border-line bg-surface p-2">
+                        <div data-create-composer className={composerStyles.composer}>
+                            <ComposerOrnament />
                             {/* 放大按钮和输入框并排，避免压住输入框右侧的滚动条 */}
                             <div className="flex items-start gap-1">
                                 <textarea
@@ -3822,9 +3809,9 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                         data-submission-phase={submissionState?.phase || "idle"}
                                         aria-label={submissionState?.phase === "accepted" ? "再生成一组" : submitFeedback?.label || "生成"}
                                         title={hasPendingReferences(mode) ? "参考素材准备中，请等待完成后再次生成" : hasUnresolvedSubmission ? "上一项提交结果待确认，正在继续核对，不会重复创建任务" : submitFeedback?.slow ? "正在确认提交结果，请勿重复点击" : undefined}
-                                        className="flex h-9 min-w-[84px] items-center justify-center gap-1.5 rounded-full bg-accent-solid px-3 transition hover:opacity-90 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-70"
+                                        className={`${composerStyles.action} group flex h-9 min-w-[84px] items-center justify-center gap-1.5 rounded-full px-3 transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-70`}
                                     >
-                                        {submitFeedback?.locked ? <LoaderCircle className="size-4 motion-safe:animate-spin text-accent-solid-fg" /> : <ArrowUp className="size-4 text-accent-solid-fg" />}
+                                        {submitFeedback?.locked ? <LoaderCircle className="size-4 motion-safe:animate-spin text-accent-solid-fg" /> : <ArrowUp className="size-4 text-accent-solid-fg motion-safe:transition-transform motion-safe:group-hover:-translate-y-0.5" />}
                                         <span className="whitespace-nowrap text-sm text-accent-solid-fg">{!logsLoaded || pendingSubmitIds === null ? historyError ? "记录读取失败" : "核对记录中" : hasPendingReferences(mode) ? "参考素材准备中" : pricingPending ? modelProtocolPendingText(pendingProtocol) : !isOnline && !submitFeedback?.locked ? "离线" : hasUnresolvedSubmission ? "核对中" : submissionState?.phase === "accepted" ? "再生成一组" : submitFeedback?.label || "生成"}</span>
                                     </button>
                                     <span role="status" aria-live="polite" className="sr-only">
@@ -3833,7 +3820,7 @@ const QUERY_PAUSE_NOTICE = "暂时拿不到进度，任务可能仍在服务端�
                                 </div>
                             </div>
                         </div>
-                        <div className="mt-1.5 px-1 text-xs text-fg-faint">{!isOnline ? "当前网络离线：恢复网络后可继续提交；已发起的提交不会自动重发。" : "Enter 生成 · Shift + Enter 换行 · 可直接拖入或粘贴图片作参考"}</div>
+                        <div className="mt-1.5 px-1 text-xs text-fg-muted" style={{ textShadow: "0 1px 5px var(--surface)" }}>{!isOnline ? "当前网络离线：恢复网络后可继续提交；已发起的提交不会自动重发。" : "Enter 生成 · Shift + Enter 换行 · 可直接拖入或粘贴图片作参考"}</div>
                         {!logsLoaded && <div className="mt-1.5 px-1 text-xs text-fg-muted">{historyError ? `${historyError}；未核对历史任务前不会创建新任务。` : "正在读取生成记录并核对已有任务…"}{historyError && <button type="button" onClick={() => historyReloadRef.current()} className="ml-2 underline"><span className="text-fg">重试读取</span></button>}</div>}
                         {logSaveError && <div className="mt-1.5 px-1 text-xs text-red-600">记录保存失败：{logSaveError}<button type="button" onClick={() => failedLogSavesRef.current.forEach((id) => persistLog(id))} className="ml-2 underline"><span>重试保存</span></button></div>}
                     </div>
@@ -3929,7 +3916,7 @@ function SessionPanel({
 
     return (
         <>
-            <div className="flex h-12 shrink-0 items-center justify-between px-3">
+            <div className="mx-2 flex h-12 shrink-0 items-center justify-between border-b border-line px-2">
                 {selecting ? (
                     <>
                         <span className="text-sm font-semibold">已选 {selected.length}</span>
@@ -3970,14 +3957,14 @@ function SessionPanel({
                     </>
                 )}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+            <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-2">
                 {logs.length ? (
                     logs.map((log) => {
                         const checked = selected.includes(log.id);
                         return (
                             <div
                                 key={log.id}
-                                className={`group mb-0.5 flex items-center gap-2 rounded-lg px-2 py-2 transition ${checked ? "bg-surface-hover" : log.id === activeLogId && !selecting ? "bg-surface-hover" : "hover:bg-surface-hover"}`}
+                                className={`group mb-0.5 flex items-center gap-2 rounded-lg px-2 py-2 transition ${checked || (log.id === activeLogId && !selecting) ? "nav-active-surface" : "hover:bg-surface-hover"}`}
                             >
                                 {selecting ? (
                                     <button

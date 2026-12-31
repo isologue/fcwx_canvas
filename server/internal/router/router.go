@@ -132,6 +132,7 @@ func Register(router *gin.Engine, deps Deps) {
 	// 站点外观（Logo），访客可见
 	api.GET("/site", siteHandler.Public)
 	api.GET("/site/logo/:key", siteHandler.Logo)
+	api.GET("/site/background/:theme/:digest", siteHandler.Background)
 
 	// 需要登录
 	authorized := api.Group("", middleware.RequireSession(deps.Sessions))
@@ -218,6 +219,9 @@ func Register(router *gin.Engine, deps Deps) {
 	admin := api.Group("/admin", middleware.RequireSession(deps.Sessions), middleware.RequireAdmin())
 	{
 		admin.PUT("/site", siteHandler.Save)
+		admin.PUT("/site/theme", siteHandler.SaveTheme)
+		admin.PUT("/site/background/:theme", siteHandler.UploadBackground)
+		admin.DELETE("/site/background/:theme", siteHandler.DeleteBackground)
 		admin.GET("/showcase", showcaseHandler.AdminList)
 		admin.GET("/showcase/settings", showcaseHandler.AdminSettings)
 		admin.PUT("/showcase/settings", showcaseHandler.SaveSettings)

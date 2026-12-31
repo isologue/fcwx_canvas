@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ViewportTransform } from "@/types/canvas";
+import styles from "./canvas-workspace.module.css";
 
 type InfiniteCanvasProps = {
     containerRef: React.RefObject<HTMLDivElement | null>;
@@ -237,6 +238,7 @@ export function InfiniteCanvas({ containerRef, viewport, tool, backgroundMode = 
             onDragOver={(event) => event.preventDefault()}
             onDrop={onDrop}
         >
+            {backgroundMode !== "blank" ? <div aria-hidden className={styles.atmosphere} /> : null}
             <CanvasGrid viewport={viewport} mode={backgroundMode} />
             <div
                 className="absolute origin-top-left"
@@ -254,20 +256,29 @@ function CanvasGrid({ viewport, mode }: { viewport: ViewportTransform; mode: Can
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     if (mode === "blank") return null;
 
-    const gridSize = 48 * viewport.k;
+    // 缩得很小时逐级切换网格层级，避免密集纹理摩尔纹；平移始终与世界坐标对齐。
+    const gridSize = 48 * viewport.k * (viewport.k < 0.15 ? 8 : viewport.k < 0.4 ? 4 : 1);
     const x = viewport.x % gridSize;
     const y = viewport.y % gridSize;
-    const dotSize = viewport.k < 0.12 ? 0.8 : 1.15;
-    const backgroundImage =
-        mode === "dots" ? `radial-gradient(circle, ${theme.canvas.dot} ${dotSize}px, transparent ${dotSize + 0.2}px)` : `linear-gradient(${theme.canvas.line} 1px, transparent 1px), linear-gradient(90deg, ${theme.canvas.line} 1px, transparent 1px)`;
+    const dotSize = viewport.k < 0.4 ? 0.85 : 1.2;
+    const dots = mode === "dots";
+    const backgroundImage = dots
+        ? `radial-gradient(circle, ${theme.canvas.dot} ${dotSize}px, transparent ${dotSize + 0.2}px)`
+        : `linear-gradient(${theme.canvas.dot} 1px, transparent 1px), linear-gradient(90deg, ${theme.canvas.dot} 1px, transparent 1px), linear-gradient(${theme.canvas.line} 1px, transparent 1px), linear-gradient(90deg, ${theme.canvas.line} 1px, transparent 1px)`;
+    const majorSize = gridSize * 4;
+    const cell = `${gridSize}px ${gridSize}px`;
+    const major = `${majorSize}px ${majorSize}px`;
+    const origin = `${x}px ${y}px`;
+    const majorOrigin = `${viewport.x % majorSize}px ${viewport.y % majorSize}px`;
 
     return (
         <div
-            className="pointer-events-none absolute inset-0 opacity-40"
+            aria-hidden data-canvas-grid className="pointer-events-none absolute inset-0"
             style={{
+                opacity: mode === "dots" ? 0.9 : 0.78,
                 backgroundImage,
-                backgroundSize: `${gridSize}px ${gridSize}px`,
-                backgroundPosition: `${x}px ${y}px`,
+                backgroundSize: dots ? cell : `${major}, ${major}, ${cell}, ${cell}`,
+                backgroundPosition: dots ? origin : `${majorOrigin}, ${majorOrigin}, ${origin}, ${origin}`,
             }}
         />
     );

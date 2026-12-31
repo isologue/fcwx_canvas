@@ -72,6 +72,15 @@
 - 图片节点尺寸逻辑要尊重原始比例，除非功能明确要求自由变形。
 - 批量生成、多图展示、助手面板等画布交互要尽量简洁，不要占用过多画布空间。
 
+## 站点活动主题扩展
+
+- 用户提出新增节日、季节或事件主题时，沿用现有「站点主题」机制，在原有预设基础上新增，不为每个主题重写业务页面，不覆盖默认主题或现有预设，也不自动切换当前线上活动主题。
+- 在 `web/src/lib/design-tokens.ts` 的 `siteThemePalette` 新增唯一主题 ID 和浅色/深色两套 accent、glow、secondary 色值（可选 action）；再在 `web/src/lib/site-theme.ts` 的 `siteThemes` 注册同 ID 的名称、描述、问候语和 motif。新增专属纹样时扩展 motif 类型及 `web/src/components/layout/site-theme-decoration.tsx` / 对应 CSS，保证装饰不拦截鼠标、尊重 prefers-reduced-motion。
+- 同步 `server/internal/service/site_service.go` 的 `validSiteTheme` 白名单以及 `server/internal/service/site_theme_test.go`；后台切换与每主题独立背景上传共用该白名单。不要让外部上传 CSS/JS 或任意图片 URL 绕过现有校验。
+- 管理入口为 `/admin/site-theme`，用户刷新时通过现有 SSR/provider 读取管理员启用的主题。主题配置和背景存储沿用 shared_configs；具体见 `docs/content/docs/development/backend-database.mdx`。后台上传纯背景图与启用主题相互独立；自定义背景用于首页和快速创作，不放入画布编辑器。
+- 业务 UI 继续使用 `--site-theme-accent`、`--site-theme-glow`、`--site-theme-secondary`、`--site-theme-action` 和 `--canvas-selection-accent` 等统一变量。侧边栏、快速创作输入框、项目列表、画布节点选中边框及节点输入框等已共享这些样式。只有专属节日装饰需要在相应装饰组件扩展；不逐页硬编码主题颜色、不改变节点和画布几何、生成或数据逻辑。
+- 新主题完成后同步 `web/tests/site-theme.test.ts` 检查主题全集、深浅配色、默认回退和背景 URL；执行 Go 预设校验、TypeScript 检查和本地构建，并在隔离浏览器验证后台选项、切换刷新、默认恢复、深浅色及窄屏。不修改真实用户数据、不触发付费生成；未获用户明确要求不发布上线。
+
 ## 文档规范
 
 - README 保持简洁，只放项目介绍、核心功能、快速开始和文档入口。

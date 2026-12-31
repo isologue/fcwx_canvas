@@ -57,7 +57,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 className={cn(
                     "canvas-composer-model-picker h-8 w-fit max-w-full gap-2 rounded-full border border-input bg-transparent px-3 text-sm font-normal shadow-sm transition-colors",
                     fullWidth ? "w-full min-w-0 justify-start" : "min-w-[9rem] justify-start",
-                    "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
+                    "data-[state=open]:border-site-theme-accent data-[state=open]:ring-2 data-[state=open]:ring-site-theme-accent/15 [&_.canvas-select-chevron]:motion-safe:transition-transform data-[state=open]:[&_.canvas-select-chevron]:rotate-180",
                     className,
                 )}
                 onMouseDown={(event) => event.stopPropagation()}
@@ -70,7 +70,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             <SelectContent arrow={arrow}
                 data-canvas-node-panel
                 data-canvas-no-zoom
-                className="z-[1200] w-80 max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
+                className="z-[1200] w-80 max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1.5 shadow-xl motion-reduce:animate-none"
                 position="popper"
                 align="start"
                 side="bottom"
@@ -78,13 +78,14 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
             >
+                <div className="pointer-events-none flex items-center justify-between border-b border-line px-2.5 pb-2 pt-1 text-[11px] font-medium text-fg-muted"><span>选择模型</span><span className="tabular-nums text-site-theme-accent">{groups !== undefined ? flatGroups.length : options.length} 个可用</span></div>
                 {groups !== undefined ? (
                     flatGroups.length ? (
                         groups.map((group) => (
                             <SelectGroup key={group.label}>
-                                <SelectLabel>{group.label}</SelectLabel>
+                                <SelectLabel className="px-2 py-1.5 text-[11px] font-medium text-fg-muted">{group.label}</SelectLabel>
                                 {group.options.map((option) => (
-                                    <SelectItem key={option.value} value={option.value} textValue={option.label}>
+                                    <SelectItem key={option.value} value={option.value} textValue={option.label} className="min-h-9 rounded-lg px-2 pr-8 motion-safe:transition-colors data-[state=checked]:bg-subtle data-[state=checked]:font-semibold data-[state=checked]:[&_svg]:text-site-theme-accent">
                                         <span className="flex min-w-0 items-center gap-2">
                                             <ModelIcon model={option.label} />
                                             <span className="truncate">{option.label}</span>
@@ -101,7 +102,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                     )
                 ) : options.length ? (
                     options.map((model) => (
-                        <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>
+                        <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)} className="min-h-9 rounded-lg px-2 pr-8 motion-safe:transition-colors data-[state=checked]:bg-subtle data-[state=checked]:font-semibold data-[state=checked]:[&_svg]:text-site-theme-accent">
                             <ModelLabel config={config} model={model} />
                         </SelectItem>
                     ))

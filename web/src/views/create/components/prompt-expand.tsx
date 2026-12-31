@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Maximize2 } from "lucide-react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 
 const MIN_WIDTH = 420;
 const MIN_HEIGHT = 220;
@@ -26,6 +26,7 @@ export function PromptExpandOverlay({
     placeholder?: string;
     anchorX: number;
 }) {
+    const reducedMotion = useReducedMotion();
     const [size, setSize] = useState({ width: 720, height: 320 });
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const dragRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
@@ -37,9 +38,9 @@ export function PromptExpandOverlay({
             if (!el) return;
             el.focus();
             el.setSelectionRange(el.value.length, el.value.length);
-        }, 80);
+        }, reducedMotion ? 0 : 80);
         return () => window.clearTimeout(timer);
-    }, [open]);
+    }, [open, reducedMotion]);
 
     useEffect(() => {
         if (!open) return;
@@ -68,15 +69,15 @@ export function PromptExpandOverlay({
             <motion.div
                 data-testid="prompt-expand-backdrop"
                 className="absolute inset-0 bg-background/55 backdrop-blur-md"
-                initial={{ opacity: 0 }}
+                initial={reducedMotion ? false : { opacity: 0 }}
                 animate={{ opacity: 1 }}
-                transition={{ duration: 0.18 }}
+                transition={{ duration: reducedMotion ? 0 : 0.18 }}
                 onClick={onClose}
             />
             <motion.div
-                initial={{ opacity: 0, y: 18, scale: 0.97 }}
+                initial={reducedMotion ? false : { opacity: 0, y: 12, scale: 0.985 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ type: "spring", stiffness: 320, damping: 30 }}
+                transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 36 }}
                 className="relative z-10 flex flex-col rounded-2xl border border-line bg-surface shadow-2xl"
                 style={{ width, height }}
             >

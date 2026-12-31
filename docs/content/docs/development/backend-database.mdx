@@ -320,6 +320,8 @@ Grok 图像协议（`grok`）：
 
 这些共享配置保存在 `shared_configs`，仅 `admin` 可编辑。
 
+站点外观存于 `shared_configs(config_key='site')` 的 `config_json`，包含 `logoUrl` 和 `themeId`（默认 `default`，预设 `new-year`、`new-years-eve`、`christmas`、`dragon-boat`）；公开读 `GET /api/site`，管理员单独通过 `PUT /api/admin/site/theme` 切换活动主题。Logo 与活动主题分别原子合并 JSONB，不互相覆盖；用户刷新后读取最新配置。 每套主题的背景图片保存于独立 `site-background:<themeId>` 配置行（PNG/JPEG/WebP，最大 8MB）；`site.backgroundDigests` 仅保存版本摘要，图片和摘要在同一事务更新或清除，替换覆盖原行。公开路由仅允许受控主题与精确摘要读取；首页和快速创作使用背景，画布不受影响。
+
 ## 表结构摘要
 
 ```sql

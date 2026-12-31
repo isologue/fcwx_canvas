@@ -1,4 +1,4 @@
-import { Check, Download, Pencil, Trash2, X } from "lucide-react";
+import { Check, Download, Link2, Pencil, SquareStack, Trash2, Workflow, X } from "lucide-react";
 import { Button, Input } from "antd";
 
 import { useRouter, useSearchParams } from "next/navigation";
@@ -6,6 +6,8 @@ import { useCanvasStore, type CanvasProjectSummary } from "@/stores/canvas/use-c
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
+import { cn } from "@/lib/utils";
+import styles from "./canvas-project-list.module.css";
 
 export function CanvasProjectCard({ project }: { project: CanvasProjectSummary }) {
     const router = useRouter();
@@ -28,14 +30,14 @@ export function CanvasProjectCard({ project }: { project: CanvasProjectSummary }
     };
 
     return (
-        <article className="group flex min-h-44 cursor-pointer flex-col justify-between rounded-2xl border border-line bg-surface p-5 transition hover:border-line-strong hover:bg-surface-hover" onClick={() => !editing && open()}>
+        <article data-canvas-project-card data-selected={selected} className={cn(styles.card, "group flex min-h-44 cursor-pointer flex-col justify-between p-5")} onClick={() => !editing && open()}>
             <div className="flex items-start gap-3">
                 <input
                     type="checkbox"
                     checked={selected}
                     onClick={(event) => event.stopPropagation()}
                     onChange={(event) => toggleSelected(project.id, event.target.checked)}
-                    className="mt-1 size-4 accent-[var(--accent-solid)]"
+                    className="mt-1 size-4 accent-[var(--site-theme-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                     aria-label={`选择 ${project.title}`}
                 />
                 {editing ? (
@@ -43,22 +45,24 @@ export function CanvasProjectCard({ project }: { project: CanvasProjectSummary }
                 ) : (
                     <button
                         type="button"
-                        className="min-w-0 cursor-pointer text-left"
+                        className="min-w-0 flex-1 cursor-pointer rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
                         onClick={(event) => {
                             event.stopPropagation();
                             open();
                         }}
                     >
                         <h2 className="truncate text-xl font-semibold">{project.title}</h2>
-                        <p className="mt-3 text-sm leading-6 text-fg-muted">
-                            {project.nodeCount} 个节点 · {project.connectionCount} 条连线
-                        </p>
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <span className={styles.stat}><SquareStack aria-hidden className="size-3.5" />{project.nodeCount} 个节点</span>
+                            <span className={styles.stat}><Link2 aria-hidden className="size-3.5" />{project.connectionCount} 条连线</span>
+                        </div>
                     </button>
                 )}
+                {!editing && <span className={styles.cardIcon} aria-hidden="true"><Workflow className="size-5" /></span>}
             </div>
-            <div className="mt-8 flex items-end justify-between gap-3">
+            <div className={`${styles.footer} mt-7 flex flex-wrap items-center justify-between gap-2`}>
                 <p className="text-xs text-fg-muted">更新于 {new Date(project.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</p>
-                <div className="flex items-center gap-1" onClick={(event) => event.stopPropagation()}>
+                <div className={`${styles.actions} ml-auto flex items-center gap-1`} onClick={(event) => event.stopPropagation()}>
                     {editing ? (
                         <>
                             <Button type="text" size="small" shape="circle" icon={<Check className="size-4" />} onClick={() => void saveTitle()} aria-label="保存名称" />

@@ -4,13 +4,14 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type 
 import { App, Empty, Input, Popconfirm, Select, Spin, Tag } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Check, ChevronRight, Download, Eye, FileText, Group, Image as ImageIcon, ListChecks, Music2, Plus, Search, Settings2, Square, Trash2, Type, Video } from "lucide-react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
 import { canvasGroupAssetSummary } from "@/lib/canvas/canvas-group-asset";
 import { exportCanvasNodes } from "@/lib/canvas/canvas-export";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { cn } from "@/lib/utils";
+import shellStyles from "@/components/layout/workspace-shell.module.css";
 import { PromptDetailDialog } from "@/views/prompts/components/prompt-detail-dialog";
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { fetchPublicPromptSources, fetchSourcePrompts, type Prompt } from "@/services/api/prompts";
@@ -56,6 +57,7 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, onHoverNode, onInsertAsset }: Props) {
+    const reducedMotion = useReducedMotion();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [tab, setTab] = useState<PanelTab>("canvas");
     const width = useCanvasSidePanelStore((state) => state.width);
@@ -91,19 +93,20 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
     return (
         <motion.div
             // 鼠标移出面板就自动收起，靠左边缘的把手重新展开。
-            onMouseLeave={closePanel}
+            onMouseLeave={() => { if (!resizing) closePanel(); }}
             className="relative z-[60] flex h-full shrink-0"
             initial={{ width: 0, opacity: 0 }}
-            animate={{ width: panelOpen ? width + 1 : 0, opacity: panelOpen ? 1 : 0 }}
-            transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
+            animate={{ width: panelOpen ? width + 20 : 0, opacity: panelOpen ? 1 : 0 }}
+            transition={{ duration: resizing || reducedMotion ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
             style={{ overflow: "clip", pointerEvents: panelClosing ? "none" : undefined }}
         >
             <motion.aside
-                className="relative flex h-full shrink-0 flex-col overflow-hidden border-r"
+                data-canvas-floating-panel
+                className={cn(shellStyles.floatingPanel, shellStyles.canvasPanelCard, "relative flex min-h-0 shrink-0 flex-col")}
                 initial={{ x: -48 }}
                 animate={{ x: panelClosing ? -28 : 0 }}
-                transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
-                style={{ width, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                transition={{ duration: resizing || reducedMotion ? 0 : PANEL_MOTION_SECONDS, ease: PANEL_EASE }}
+                style={{ width, color: theme.node.text }}
                 data-canvas-no-zoom
             >
                 <div className="flex items-center gap-5 px-4 pt-3.5">
@@ -112,7 +115,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                     <TabButton label="提示词库" active={tab === "prompts"} theme={theme} onClick={() => setTab("prompts")} />
                 </div>
                 <div className="mt-2 flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <div className="min-h-0 flex-1 overflow-hidden">
+                    <div key={tab} data-canvas-side-tab={tab} className="workspace-fade-in min-h-0 flex-1 overflow-hidden">
                         {tab === "canvas" ? (
                             <CanvasNodesTab nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={onFocusNode} onPreviewNode={onPreviewNode} onHoverNode={onHoverNode} theme={theme} />
                         ) : tab === "assets" ? (
@@ -123,7 +126,7 @@ export function CanvasSidePanel({ nodes, selectedNodeIds, onFocusNode, onPreview
                     </div>
                     {tab === "canvas" ? <RegenerateBehaviorRow theme={theme} /> : null}
                 </div>
-                <button type="button" className="absolute inset-y-0 right-0 z-40 w-4 translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label="调整左侧面板宽度" />
+                <button type="button" className="absolute inset-y-2 right-0 z-40 w-2 cursor-col-resize" onPointerDown={startResize} aria-label="调整左侧面板宽度" />
             </motion.aside>
         </motion.div>
     );
@@ -162,10 +165,12 @@ function RegenerateBehaviorRow({ theme }: { theme: CanvasTheme }) {
     );
 }
 
-function TabButton({ label, active, theme, onClick }: { label: string; active: boolean; theme: CanvasTheme; onClick: () => void }) {    return (
-        <button type="button" onClick={onClick} className="relative pb-1.5 text-sm font-semibold transition-opacity" style={{ color: theme.node.text, opacity: active ? 1 : 0.45 }}>
+function TabButton({ label, active, theme, onClick }: { label: string; active: boolean; theme: CanvasTheme; onClick: () => void }) {
+    const reducedMotion = useReducedMotion();
+    return (
+        <button type="button" onClick={onClick} aria-pressed={active} className="relative pb-1.5 text-sm font-semibold transition-opacity focus-visible:outline-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]" style={{ color: theme.node.text, opacity: active ? 1 : 0.45 }}>
             {label}
-            {active ? <motion.span layoutId="sidePanelTabIndicator" className="absolute inset-x-0 -bottom-px h-0.5 rounded-full" style={{ background: theme.toolbar.activeText }} transition={{ type: "spring", stiffness: 500, damping: 34 }} /> : null}
+            {active ? <motion.span layoutId={reducedMotion ? undefined : "sidePanelTabIndicator"} className="absolute inset-x-0 -bottom-px h-0.5 rounded-full" style={{ background: "var(--canvas-selection-accent)" }} transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 500, damping: 34 }} /> : null}
         </button>
     );
 }
@@ -314,8 +319,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                                             const to = event.relatedTarget as Element | null;
                                             if (!to || !to.closest("[data-node-item]")) onHoverNode(null);
                                         }}
-                                        className="group relative flex min-w-0 flex-col rounded-lg p-1 text-left transition hover:bg-black/5 dark:hover:bg-white/5"
-                                        style={active ? { background: theme.toolbar.activeBg } : undefined}
+                                        className={cn("group relative flex min-w-0 flex-col rounded-lg p-1 text-left transition-colors", active ? "nav-active-surface" : "hover:bg-surface-hover")}
                                         title={selectMode ? undefined : t("canvas.sidePanel.focusNode")}
                                     >
                                         <span className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-md">
@@ -343,7 +347,7 @@ function CanvasNodesTab({ nodes, selectedNodeIds, onFocusNode, onPreviewNode, on
                             const isChecked = checked.has(node.id);
                             const active = selectMode ? isChecked : selectedNodeIds.has(node.id);
                             return (
-                                <div key={node.id} onMouseEnter={() => onHoverNode(node.id)} onMouseLeave={() => onHoverNode(null)} className={cn("group flex w-full items-center rounded-lg transition", active ? "" : "hover:bg-black/5 dark:hover:bg-white/5")} style={active ? { background: theme.toolbar.activeBg } : undefined}>
+                                <div key={node.id} onMouseEnter={() => onHoverNode(node.id)} onMouseLeave={() => onHoverNode(null)} className={cn("group flex w-full items-center rounded-lg transition-colors", active ? "nav-active-surface" : "hover:bg-surface-hover")}>
                                     <button type="button" onClick={() => (selectMode ? toggleChecked(node.id) : onFocusNode(node.id))} className="flex min-w-0 flex-1 items-center gap-3 px-2 py-2 text-left" title={selectMode ? undefined : "定位到节点"}>
                                         {selectMode ? <CheckMark checked={isChecked} theme={theme} /> : null}
                                         <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-md">

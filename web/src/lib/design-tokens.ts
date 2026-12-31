@@ -52,12 +52,37 @@ export const palette = {
 
 export type Palette = (typeof palette)[ThemeName];
 
+/** 站点活动主题只提供装饰/氛围色，不覆盖业务主题、画布色或用户的深浅色选择。 */
+export const siteThemePalette = {
+    default: {
+        light: { accent: palette.light.accent, glow: palette.light.fg, secondary: palette.light.fg },
+        dark: { accent: palette.dark.accent, glow: palette.dark.fg, secondary: palette.dark.fg },
+    },
+    "new-year": {
+        light: { accent: "#896525", glow: "#c8a15a", secondary: "#668a95", action: "#c3422b" },
+        dark: { accent: "#f0cc88", glow: "#d4a45f", secondary: "#8eafc1", action: "#f2a18c" },
+    },
+    "new-years-eve": {
+        light: { accent: "#a32b2c", glow: "#d56051", secondary: "#c49b48" },
+        dark: { accent: "#f3a289", glow: "#df6356", secondary: "#d9b16a" },
+    },
+    christmas: {
+        light: { accent: "#28644f", glow: "#a9c9c3", secondary: "#b84950" },
+        dark: { accent: "#a6d9c3", glow: "#367b69", secondary: "#e5a1a6" },
+    },
+    "dragon-boat": {
+        light: { accent: "#35674c", glow: "#a4bd87", secondary: "#579eac" },
+        dark: { accent: "#b3d897", glow: "#658b55", secondary: "#77bbca" },
+    },
+} as const;
+
 /** 画布专用色值，供 canvas 内联样式使用。 */
 export const canvasPalette = {
     light: {
         bg: "#fbfbfc",
         dot: "rgba(17,17,19,.10)",
         line: "rgba(17,17,19,.06)",
+        nodeSelection: "#2f80ff",
         selectionStroke: "#111113",
         selectionFill: "rgba(17,17,19,.06)",
         panel: "#ffffff",
@@ -70,6 +95,7 @@ export const canvasPalette = {
         bg: "#0e0e10",
         dot: "rgba(244,244,246,.10)",
         line: "rgba(244,244,246,.06)",
+        nodeSelection: "#2f80ff",
         selectionStroke: "#f4f4f6",
         selectionFill: "rgba(244,244,246,.10)",
         panel: "#19191c",

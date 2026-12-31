@@ -7,6 +7,7 @@ import { ChevronRight, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Sta
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
+import { reportedProgress } from "@/lib/workbench-progress";
 import { storageFileUrl, storageImagePreviewUrl } from "@/services/storage-url";
 import { canvasImageRetrySource, confirmCanvasImageMissing, IMAGE_LOAD_RETRY_DELAYS } from "@/lib/canvas-image-retry";
 import { videoDecodeFailed } from "@/lib/video-playback";
@@ -19,7 +20,7 @@ import type { CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin"
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
-const selectionBlue = "#2f80ff";
+const selectionAccent = "var(--canvas-selection-accent)";
 
 type CanvasNodeProps = {
     data: CanvasNodeData;
@@ -152,7 +153,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     // 透明背景节点(如 SVG):卡片背景/边框透明,直接融入画布;选中/关联态仍显示描边以便定位
     const transparentBg = Boolean(definition?.transparentBackground);
     const isActive = isConnectionTarget || isSelected || isFocusRelated;
-    const imageBorderColor = isActive ? selectionBlue : isRelated && !isBatchChild ? theme.node.muted : "transparent";
+    const imageBorderColor = isActive ? selectionAccent : isRelated && !isBatchChild ? theme.node.muted : "transparent";
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const titleInputRef = useRef<HTMLInputElement>(null);
     const resizeRef = useRef({
@@ -370,12 +371,12 @@ export const CanvasNode = React.memo(function CanvasNode({
             )}
 
             <div
-                className="relative h-full w-full overflow-visible rounded-3xl border-2"
+                className="relative h-full w-full overflow-visible rounded-3xl border-2 motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150"
                 style={{
                     background: isGroup ? "transparent" : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
-                    borderColor: isGroup ? (isGroupDropTarget || isActive ? selectionBlue : theme.node.muted) : hasImageContent ? imageBorderColor : isActive ? selectionBlue : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
+                    borderColor: isGroup ? (isGroupDropTarget || isActive ? selectionAccent : theme.node.muted) : hasImageContent ? imageBorderColor : isActive ? selectionAccent : isRelated ? theme.node.muted : transparentBg ? "transparent" : theme.node.stroke,
                     borderStyle: isGroup ? "dashed" : "solid",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated && !isBatchChild ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
+                    boxShadow: isGroupDropTarget ? `0 0 0 2px color-mix(in srgb, ${selectionAccent} 40%, transparent), inset 0 0 0 999px color-mix(in srgb, ${selectionAccent} 6%, transparent)` : isActive ? `0 0 0 1px color-mix(in srgb, ${selectionAccent} 40%, transparent), 0 0 0 5px color-mix(in srgb, ${selectionAccent} 12%, transparent), 0 12px 30px color-mix(in srgb, ${selectionAccent} 12%, transparent)` : isRelated && !isBatchChild ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
                 }}
                 onMouseDown={(event) => onMouseDown(event, data.id)}
                 onDoubleClick={(event) => {
@@ -451,7 +452,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             {!isGroup && !selectionMode ? <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} /> : null}
             {!isGroup && !selectionMode ? <ConnectionHandleDot side="right" visible={(definition?.hasSourceHandle ?? true) && data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
 
-            {showPanel && !isGroup && renderPanel ? <div data-canvas-node-panel className="absolute left-1/2 top-full z-[70] w-[700px] max-w-[calc(100vw-32px)] -translate-x-1/2 pt-4">{renderPanel(data)}</div> : null}
+            {showPanel && !isGroup && renderPanel ? <div data-canvas-node-panel className="workspace-fade-in absolute left-1/2 top-full z-[70] w-[700px] max-w-[calc(100vw-32px)] -translate-x-1/2 pt-4">{renderPanel(data)}</div> : null}
         </div>
     );
 });
@@ -504,14 +505,24 @@ function formatGenerationDuration(durationMs: number) {
 function LoadingContent({ node, theme, onRefreshTask }: Pick<NodeContentRendererProps, "node" | "theme" | "onRefreshTask">) {
     const task = node.metadata?.generationTask;
     const now = useElapsedClock(Boolean(task));
+    const progress = task?.phase === "rendering" || task?.phase === "paused" ? undefined : reportedProgress(task?.progress);
     const waitingMs = task?.phase === "rendering"
         ? node.metadata?.waitingDurationMs || 0
         : Math.max(node.metadata?.waitingDurationMs || 0, task ? now - task.createdAt : 0);
     const renderMs = task?.phase === "rendering" ? Math.max(node.metadata?.renderDurationMs || 0, task.resultReceivedAt ? now - task.resultReceivedAt : 0) : 0;
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.16em]">{task?.phase === "paused" ? "暂时无法查询任务状态，稍后刷新" : task?.phase === "rendering" ? "本地处理中" : task?.progress !== undefined ? `生成中 ${task.progress}%` : "生成中"}</span>
+        <div aria-busy="true" className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-2 text-center" style={{ color: theme.node.activeStroke }}>
+            <div aria-hidden className="relative grid size-10 shrink-0 place-items-center">
+                <div className="absolute inset-0 rounded-full border-2" style={{ borderColor: theme.node.stroke }} />
+                <div className="absolute inset-0 rounded-full border-2 border-transparent motion-safe:animate-spin" style={{ borderTopColor: theme.node.activeStroke }} />
+                <div className="size-2 rounded-full opacity-60" style={{ background: theme.node.activeStroke }} />
+            </div>
+            <span className="text-[10px] font-medium tracking-wide">{task?.phase === "paused" ? "暂时无法查询任务状态，稍后刷新" : task?.phase === "rendering" ? "本地处理中" : progress !== undefined ? `生成中 ${progress}%` : "生成中"}</span>
+            {progress !== undefined ? (
+                <div role="progressbar" aria-label="节点生成进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} className="h-1 w-3/5 max-w-32 overflow-hidden rounded-full" style={{ background: theme.node.stroke }}>
+                    <div className="h-full rounded-full motion-safe:transition-[width] motion-safe:duration-200" style={{ width: `${progress}%`, background: theme.node.activeStroke }} />
+                </div>
+            ) : null}
             {task ? <span className="text-[10px] opacity-70">等待结果 {formatGenerationDuration(waitingMs)}{task.phase === "rendering" ? ` · 本地处理 ${formatGenerationDuration(renderMs)}` : ""}</span> : null}
             {task && task.phase !== "rendering" ? (
                 <button

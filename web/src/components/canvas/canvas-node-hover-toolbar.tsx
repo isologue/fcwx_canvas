@@ -214,7 +214,7 @@ export function CanvasNodeHoverToolbar({
             <div
                 data-node-toolbar={node.id}
                 data-canvas-node-toolbar
-                className="absolute z-[70] flex h-12 items-center overflow-visible rounded-[18px] border border-black/10 bg-white text-[15px] text-[#242529] shadow-[0_8px_28px_rgba(15,23,42,.12)]"
+                className="workspace-fade-in absolute z-[70] flex h-12 items-center overflow-visible rounded-[18px] border border-line bg-surface text-[15px] text-fg shadow-lg"
                 style={{ left, top, transform: `translate(-50%, -100%) scale(${viewport.k})`, transformOrigin: "bottom center" }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseLeave={() => {
@@ -321,15 +321,15 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
 function ToolbarAction({ title, label, icon, onClick, showLabel, active = false, danger = false, disabled = false }: ToolbarTool & { showLabel: boolean }) {
     const hasText = showLabel && Boolean(label);
     const button = (
-        <button type="button" disabled={disabled} className={`group relative flex h-12 items-center whitespace-nowrap px-1.5 ${danger ? "text-[#ef4444]" : ""} ${disabled ? "cursor-not-allowed opacity-40" : ""}`} onClick={onClick} aria-label={title}>
-            <span className={`flex h-9 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition ${disabled ? "" : "group-hover:bg-[#f0f0f1]"} ${active ? "bg-[#eeeeef]" : ""}`}>
+        <button type="button" disabled={disabled} className={`group relative flex h-12 items-center whitespace-nowrap rounded-lg px-1.5 focus-visible:outline-2 focus-visible:outline-ring motion-safe:enabled:active:scale-[0.96] ${danger ? "text-red-500" : ""} ${disabled ? "cursor-not-allowed opacity-40" : ""}`} onClick={onClick} aria-label={title}>
+            <span className={`flex h-9 items-center ${hasText ? "gap-2 px-2.5" : "justify-center px-2"} rounded-lg transition-colors duration-150 ${disabled ? "" : "group-hover:bg-surface-hover"} ${active ? "bg-subtle" : ""}`}>
                 {icon}
                 {hasText ? <span>{label}</span> : null}
             </span>
         </button>
     );
     return (
-        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500, maxWidth: 320 } }}>
+        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} styles={{ root: { fontSize: 13, fontWeight: 500, maxWidth: 320 } }}>
             {/* 禁用按钮本身不触发 hover，包一层 span 才能显示提示 */}
             {disabled ? <span className="flex h-12 items-center">{button}</span> : button}
         </Tooltip>

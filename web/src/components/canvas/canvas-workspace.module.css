@@ -1,0 +1,19 @@
+.atmosphere {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation: atmosphere-in 500ms ease-out both;
+    background:
+        radial-gradient(ellipse at 15% 5%, color-mix(in srgb, var(--site-theme-glow) 12%, transparent), transparent 55%),
+        radial-gradient(ellipse at 95% 90%, color-mix(in srgb, var(--site-theme-secondary) 9%, transparent), transparent 58%);
+}
+:global(html[data-site-theme="default"]) .atmosphere {
+    opacity: .32;
+}
+@keyframes atmosphere-in {
+    from { filter: opacity(0); }
+    to { filter: opacity(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .atmosphere { animation: none; }
+}

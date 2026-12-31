@@ -3,9 +3,7 @@ import { Group, Ungroup } from "lucide-react";
 import { Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
-import { canvasThemes } from "@/lib/canvas-theme";
 import { nodeBounds } from "@/lib/canvas/canvas-node-geometry";
-import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, ViewportTransform } from "@/types/canvas";
 
 const SELECTION_PAD = 14;
@@ -28,7 +26,6 @@ export function CanvasSelectionToolbar({
     onUngroup: () => void;
 }) {
     const { t } = useTranslation();
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
     if (nodes.length < 2) return null;
 
     const bounds = nodeBounds(nodes);
@@ -48,8 +45,8 @@ export function CanvasSelectionToolbar({
                     height={Math.max(height - 2, 0)}
                     rx={16}
                     ry={16}
-                    fill={theme.canvas.selectionFill}
-                    stroke={theme.canvas.selectionStroke}
+                    fill="var(--canvas-selection-fill)"
+                    stroke="var(--canvas-selection-box)"
                     strokeOpacity={0.55}
                     strokeWidth={1.5}
                     strokeDasharray="7 5"
@@ -58,7 +55,7 @@ export function CanvasSelectionToolbar({
             </svg>
             {showActions ? (
                 <div
-                    className="absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border border-black/10 bg-white text-[15px] text-[#242529] shadow-[0_8px_28px_rgba(15,23,42,.12)]"
+                    className="workspace-fade-in absolute z-[70] flex h-12 -translate-x-1/2 -translate-y-full items-center overflow-visible rounded-[18px] border border-line bg-surface text-[15px] text-fg shadow-lg"
                     style={{ left: left + width / 2, top: top - 8 }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
@@ -73,9 +70,9 @@ export function CanvasSelectionToolbar({
 
 function SelectionAction({ title, label, icon, onClick }: { title: string; label: string; icon: ReactNode; onClick: () => void }) {
     return (
-        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
-            <button type="button" className="group relative flex h-12 items-center whitespace-nowrap px-1.5" onClick={onClick} aria-label={title}>
-                <span className="flex h-9 items-center gap-2 rounded-lg px-2.5 transition group-hover:bg-[#f0f0f1]">
+        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} styles={{ root: { fontSize: 13, fontWeight: 500 } }}>
+            <button type="button" className="group relative flex h-12 items-center whitespace-nowrap rounded-lg px-1.5 focus-visible:outline-2 focus-visible:outline-ring" onClick={onClick} aria-label={title}>
+                <span className="flex h-9 items-center gap-2 rounded-lg px-2.5 transition-colors duration-150 group-hover:bg-surface-hover motion-safe:group-active:scale-[0.96]">
                     {icon}
                     <span>{label}</span>
                 </span>

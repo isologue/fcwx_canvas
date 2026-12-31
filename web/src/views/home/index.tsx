@@ -4,11 +4,15 @@ import { ArrowRight, ImageOff, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Image, Modal } from "antd";
 import { useRouter } from "next/navigation";
+import { useReducedMotion } from "motion/react";
+import styles from "./home-motion.module.css";
 
 import { fetchPrompts } from "@/services/api/prompts";
 import { fetchHomepagePrompts, fetchShowcase, fetchShowcaseSettings } from "@/services/api/showcase";
 import { cn } from "@/lib/utils";
 import { useSiteLogo } from "@/components/layout/site-logo-provider";
+import { SiteThemeBadge, SiteThemeDecoration } from "@/components/layout/site-theme-decoration";
+import { useSiteTheme } from "@/components/layout/site-theme-provider";
 import { DotMatrixLoader } from "@/views/create/components/dot-matrix-loader";
 
 type GalleryItem = {
@@ -48,6 +52,7 @@ export default function IndexPage() {
     const { message } = App.useApp();
     const router = useRouter();
     const { logoUrl } = useSiteLogo();
+    const { themeId, backgrounds } = useSiteTheme();
     const [items, setItems] = useState<GalleryItem[]>([]);
     const [loadingShowcase, setLoadingShowcase] = useState(true);
     const [promptPool, setPromptPool] = useState<GalleryItem[]>([]);
@@ -135,12 +140,13 @@ export default function IndexPage() {
     };
 
     return (
-        <main className="relative h-full overflow-y-auto bg-background text-fg lg:overflow-hidden">
-            <section className="mx-auto flex min-h-full w-full max-w-7xl flex-col justify-center px-6 py-8 lg:h-full lg:min-h-0 lg:px-10">
+        <main className="relative isolate h-full overflow-x-hidden overflow-y-auto bg-transparent text-fg lg:overflow-hidden">
+            {!backgrounds[themeId] ? <><div aria-hidden data-home-ambient className={styles.ambient} /><SiteThemeDecoration /></> : null}
+            <section className="relative mx-auto flex min-h-full w-full max-w-7xl flex-col justify-center px-6 py-8 lg:h-full lg:min-h-0 lg:px-10">
                 <div className="grid w-full items-center gap-12 lg:grid-cols-[minmax(0,1fr)_540px]">
                     {/* 左侧：品牌 + 入口 */}
                     <div>
-                        <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.32em] text-fg-faint">
+                        <div className={cn("flex flex-wrap items-center gap-3 text-[11px] uppercase tracking-[0.32em] text-fg-faint", styles.brand)}>
                             {logoUrl ? (
                                 <img src={logoUrl} alt="方寸万象" className="size-10 shrink-0 object-contain" />
                             ) : (
@@ -152,22 +158,23 @@ export default function IndexPage() {
                             <span>FANGCUN</span>
                             <span className="h-px w-8 bg-line-strong" />
                             <span>AI STUDIO</span>
+                            <SiteThemeBadge />
                         </div>
-                        <h1 className="mt-6 text-5xl font-semibold leading-[1.05] tracking-tight text-fg sm:text-6xl">
+                        <h1 className={cn("mt-6 text-5xl font-semibold leading-[1.05] tracking-tight text-fg sm:text-6xl", styles.title)}>
                             方寸万象
                         </h1>
-                        <p className="mt-5 max-w-md text-sm leading-6 text-fg-muted">
+                        <p className={cn("mt-5 max-w-md text-sm leading-6 text-fg-muted", styles.intro)}>
                             从一句话开始生成图片、视频、音频和 PPT；参考图、切分、局部修改、画布编排都在同一个工作台里。
                         </p>
-                        <div className="mt-9 flex flex-wrap items-center gap-3">
-                            <Button type="primary" size="large" icon={<ArrowRight className="size-4" />} iconPlacement="end" onClick={() => router.push("/create")}>
+                        <div className={cn("mt-9 flex flex-wrap items-center gap-3", styles.actions)}>
+                            <Button type="primary" size="large" className="group motion-safe:active:scale-[0.98]" icon={<ArrowRight className="size-4 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5" />} iconPlacement="end" onClick={() => router.push("/create")}>
                                 <span className="text-accent-solid-fg">开始快速创作</span>
                             </Button>
-                            <Button size="large" onClick={() => router.push("/canvas")}>
+                            <Button size="large" className="motion-safe:active:scale-[0.98]" onClick={() => router.push("/canvas")}>
                                 打开画布
                             </Button>
                         </div>
-                        <div className="mt-10 flex items-center gap-6 text-[11px] uppercase tracking-[0.24em] text-fg-faint">
+                        <div className={cn("mt-10 flex flex-wrap items-center gap-4 text-[11px] uppercase tracking-[0.24em] text-fg-faint sm:gap-6", styles.labels)}>
                             <span>IMAGES</span>
                             <span>VIDEO</span>
                             <span>AUDIO</span>
@@ -176,7 +183,7 @@ export default function IndexPage() {
                     </div>
 
                     {/* 右侧：堆叠卡片轮播 */}
-                    <div className="relative">
+                    <div className={cn("relative", styles.stage)}>
                         {loadingShowcase ? (
                             <div className="relative aspect-[4/3] overflow-hidden rounded-3xl border border-line bg-subtle">
                                 <DotMatrixLoader monochrome />
@@ -234,6 +241,7 @@ export default function IndexPage() {
  */
 function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item: GalleryItem) => void }) {
     const visible = items.slice(0, 7);
+    const reducedMotion = useReducedMotion();
     const [active, setActive] = useState(0);
     const [hovering, setHovering] = useState(false);
     const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -245,10 +253,10 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
     const current = visible[safeActive];
 
     useEffect(() => {
-        if (visible.length < 2 || hovering) return;
+        if (visible.length < 2 || hovering || reducedMotion) return;
         const timer = window.setInterval(() => setActive((value) => (value + 1) % visible.length), 5000);
         return () => window.clearInterval(timer);
-    }, [visible.length, hovering]);
+    }, [visible.length, hovering, reducedMotion]);
 
     // 鼠标停在轮播区时，滚轮上下切换作品（阻止页面滚动，节流避免一次滚动跳好几张）。
     useEffect(() => {
@@ -336,7 +344,7 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
                                 height,
                                 zIndex: 20 - abs,
                                 transform: `translate(-50%, -50%) translateY(${rel * 100}px) scale(${isActive ? 1 : 0.82}) rotateX(${rel * -4}deg)`,
-                                transition: "width 550ms cubic-bezier(.22,.61,.36,1), height 550ms cubic-bezier(.22,.61,.36,1), transform 650ms cubic-bezier(.22,.61,.36,1), opacity 400ms",
+                                transition: reducedMotion ? "none" : "width 550ms cubic-bezier(.22,.61,.36,1), height 550ms cubic-bezier(.22,.61,.36,1), transform 650ms cubic-bezier(.22,.61,.36,1), opacity 400ms",
                             }}
                         >
                             {isExpanded ? (
@@ -345,7 +353,7 @@ function ShowcaseStage({ items, onOpen }: { items: GalleryItem[]; onOpen: (item:
                                     <img src={imageSrc} alt={item.title} className="relative z-10 size-full object-contain" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
                                 </>
                             ) : item.mediaType === "video" ? (
-                                <ShowcaseVideo src={item.imageUrl} active={isActive} className="size-full object-cover" />
+                                <ShowcaseVideo src={item.imageUrl} active={isActive && !reducedMotion} className="size-full object-cover" />
                             ) : (
                                 <img src={imageSrc} alt={item.title} className="size-full object-cover" loading="lazy" onLoad={(event) => handleImageLoad(item.id, event)} onError={() => markLoaded(item.id)} />
                             )}

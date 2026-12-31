@@ -1,9 +1,12 @@
 import { getImageBlob } from "@/services/image-storage";
 import { getMediaBlob } from "@/services/file-storage";
-import { Copy, Download, Group, PencilLine, Plus, Search, Trash2, Upload } from "lucide-react";
+import { ArrowUpRight, AudioLines, Copy, Download, FileText, Group, ImageIcon, Layers3, PencilLine, Plus, Search, Trash2, Upload, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { saveAs } from "file-saver";
+import { LayoutGroup, motion, useReducedMotion } from "motion/react";
+import styles from "@/components/library/library-browser.module.css";
+import { SiteThemeDecoration } from "@/components/layout/site-theme-decoration";
 
 import { useCopyText } from "@/hooks/use-copy-text";
 import { canvasGroupAssetSummary } from "@/lib/canvas/canvas-group-asset";
@@ -26,13 +29,13 @@ type AssetFormValues = {
 type ImageDraft = ImageAsset["data"] | null;
 
 const kindOptions = [
-    { label: "全部", value: "all" },
-    { label: "文本", value: "text" },
-    { label: "图片", value: "image" },
-    { label: "视频", value: "video" },
-    { label: "音频", value: "audio" },
-    { label: "组", value: "group" },
-];
+    { label: "全部", value: "all", icon: Layers3 },
+    { label: "文本", value: "text", icon: FileText },
+    { label: "图片", value: "image", icon: ImageIcon },
+    { label: "视频", value: "video", icon: Video },
+    { label: "音频", value: "audio", icon: AudioLines },
+    { label: "组", value: "group", icon: Group },
+] as const;
 
 export default function AssetsPage() {
     const { message } = App.useApp();
@@ -41,6 +44,8 @@ export default function AssetsPage() {
     const coverInputRef = useRef<HTMLInputElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const assetInputRef = useRef<HTMLInputElement>(null);
+    const reducedMotion = useReducedMotion();
+    const hydrated = useAssetStore((state) => state.hydrated);
     const assets = useAssetStore((state) => state.assets);
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
@@ -61,14 +66,16 @@ export default function AssetsPage() {
     const content = Form.useWatch("content", form) || "";
     const validAssets = useMemo(() => assets.filter((asset) => asset.kind === "text" || asset.kind === "image" || asset.kind === "video" || asset.kind === "audio" || asset.kind === "group"), [assets]);
 
-    const filteredAssets = useMemo(() => {
+    const searchedAssets = useMemo(() => {
         const query = keyword.trim().toLowerCase();
-        return validAssets.filter((asset) => {
-            if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
-            if (!query) return true;
-            return assetSearchText(asset).includes(query);
-        });
-    }, [validAssets, keyword, kindFilter]);
+        return query ? validAssets.filter((asset) => assetSearchText(asset).includes(query)) : validAssets;
+    }, [validAssets, keyword]);
+    const counts = useMemo(() => {
+        const result = { all: searchedAssets.length, text: 0, image: 0, video: 0, audio: 0, group: 0 };
+        for (const asset of searchedAssets) result[asset.kind]++;
+        return result;
+    }, [searchedAssets]);
+    const filteredAssets = useMemo(() => kindFilter === "all" ? searchedAssets : searchedAssets.filter((asset) => asset.kind === kindFilter), [searchedAssets, kindFilter]);
 
     const visibleAssets = useMemo(() => {
         const start = (page - 1) * pageSize;
@@ -197,11 +204,13 @@ export default function AssetsPage() {
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-fg">
             <main className="min-h-0 flex-1 overflow-y-auto">
-                <div className="mx-auto w-full max-w-6xl px-8 py-8">
-                    <header className="flex flex-wrap items-center justify-between gap-3 pb-5">
+                <div className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-8 sm:py-8">
+                    <header className={cn(styles.header, "relative isolate mb-5 flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-2xl border border-line px-5 py-6 sm:px-7")}>
+                        <SiteThemeDecoration placement="corner" />
                         <div>
-                            <h1 className="text-[22px] font-semibold tracking-tight text-fg">我的资产</h1>
-                            <p className="mt-1 text-[13px] text-fg-muted">{filteredAssets.length ? `共 ${filteredAssets.length} 项资产` : "收藏常用文本、媒体和画布组"}</p>
+                            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium tracking-widest text-site-theme-accent"><Layers3 className="size-4" /> 创作收藏</div>
+                            <h1 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">我的资产</h1>
+                            <p className="mt-1 text-[13px] text-fg-muted">收藏常用文本、媒体和画布组 · 共 <span className="font-medium tabular-nums text-fg">{validAssets.length}</span> 项</p>
                         </div>
                         <div className="flex items-center gap-1">
                             <button
@@ -222,13 +231,13 @@ export default function AssetsPage() {
                             >
                                 <Upload className="size-4" />
                             </button>
-                            <Button type="primary" shape="circle" size="small" icon={<Plus className="size-4" />} onClick={openCreate} aria-label="新增资产" title="新增资产" />
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={openCreate} aria-label="新增资产">新增资产</Button>
                         </div>
                     </header>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pb-5">
+                    <div className="flex flex-col gap-3 pb-4">
                         <Input.Search
-                            className="max-w-xl flex-1"
+                            className="w-full max-w-xl"
                             allowClear
                             prefix={<Search className="size-4 text-fg-faint" />}
                             value={keyword}
@@ -242,32 +251,30 @@ export default function AssetsPage() {
                                 setKeyword(value);
                             }}
                         />
-                        <div className="flex flex-wrap items-center gap-1.5">
-                            {kindOptions.map((option) => (
-                                <Tag.CheckableTag
-                                    key={option.value}
-                                    checked={kindFilter === option.value}
-                                    className={cn("prompt-filter-tag", kindFilter === option.value && "is-active")}
-                                    onChange={() => {
-                                        setPage(1);
-                                        setKindFilter(option.value as AssetKind | "all");
-                                    }}
-                                >
-                                    {option.label}
-                                </Tag.CheckableTag>
-                            ))}
-                        </div>
+                        <LayoutGroup id="asset-kind-filter">
+                            <div role="group" aria-label="资产类型筛选" className="thin-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-xl border border-line bg-surface/80 p-1">
+                                {kindOptions.map(({ value, label, icon: Icon }) => (
+                                    <button key={value} type="button" aria-pressed={kindFilter === value} onClick={() => { setPage(1); setKindFilter(value); }} className="relative isolate flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs focus-visible:outline-2 focus-visible:outline-ring motion-safe:active:scale-[.97]">
+                                        {kindFilter === value ? <motion.span layoutId={reducedMotion ? undefined : "asset-kind-pill"} initial={false} transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 470, damping: 34 }} className={cn(styles.filterIndicator, "pointer-events-none absolute inset-0 -z-10 rounded-lg")} /> : null}
+                                        <Icon className={cn("size-4", kindFilter === value ? "text-site-theme-accent" : "text-fg-muted")} />
+                                        <span className={kindFilter === value ? "font-semibold text-fg" : "text-fg-muted"}>{label}</span>
+                                        <span className="text-[10px] tabular-nums text-fg-muted">{counts[value]}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </LayoutGroup>
                     </div>
 
-                    <div className="border-t border-line pt-5">
+                    <div className="border-t border-line pt-4">
+                        <div className="mb-4 flex items-center justify-between gap-3 text-xs text-fg-muted"><span role="status" aria-live="polite">{hydrated ? `显示 ${filteredAssets.length} 项资产` : "正在载入资产…"}</span>{keyword || kindFilter !== "all" ? <Button type="text" size="small" onClick={() => { setKeyword(""); setKindFilter("all"); setPage(1); }}>清除筛选</Button> : null}</div>
                         <div className="flex flex-col gap-5">
-                            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-asset-grid>
                                 {visibleAssets.map((asset) => (
                                     <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} />
                                 ))}
                             </div>
 
-                            {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有找到资产" className="py-20" /> : null}
+                            {hydrated && !visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={validAssets.length ? "没有找到符合筛选条件的资产" : "还没有收藏资产"} className="workspace-fade-in py-14">{validAssets.length ? <Button onClick={() => { setKeyword(""); setKindFilter("all"); setPage(1); }}>清除筛选</Button> : <Button type="primary" onClick={openCreate}>新增资产</Button>}</Empty> : null}
 
                             <div className="flex justify-center">
                                 <Pagination
@@ -410,24 +417,26 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
     useEffect(() => setMissing(false), [asset.id, cover, asset.metadata?.resourceDeleted]);
     const deleted = asset.metadata?.resourceDeleted === true || missing;
     const summary = assetSummary(asset);
+    const KindIcon = kindOptions.find((option) => option.value === asset.kind)?.icon || Layers3;
     return (
         <Card
             hoverable
-            className="overflow-hidden"
-            styles={{ body: { padding: 0 } }}
+            className={cn(styles.card, "group flex h-full flex-col overflow-hidden motion-safe:transition-[translate,box-shadow,border-color] motion-safe:hover:-translate-y-0.5 hover:border-line-strong")}
+            styles={{ body: { padding: 0, display: "flex", flexDirection: "column", flex: 1 } }}
             cover={
-                <button type="button" className="block w-full text-left" onClick={onOpen}>
+                <button type="button" className="group relative block w-full overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring" onClick={onOpen}>
                     {deleted ? (
                         <div className="flex aspect-[4/3] items-center justify-center bg-subtle text-sm text-fg-muted">资源已删除</div>
                     ) : cover ? (
-                        <img src={cover} alt={asset.title} onError={() => setMissing(true)} className="aspect-[4/3] w-full object-cover" />
+                        <img src={cover} alt={asset.title} loading="lazy" decoding="async" onError={() => setMissing(true)} className="aspect-[4/3] w-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.04]" />
                     ) : (
-                        <div className="flex aspect-[4/3] items-center justify-center bg-subtle p-5 text-center text-sm leading-6 text-fg-muted">{asset.kind === "text" ? asset.data.content : asset.kind === "group" ? <span className="flex flex-col items-center gap-2"><Group className="size-8 opacity-60" />{canvasGroupAssetSummary(asset.data)}</span> : "暂无封面"}</div>
+                        <div className={cn(styles.placeholder, "flex aspect-[4/3] flex-col items-center justify-center gap-3 overflow-hidden p-5 text-center text-sm leading-6 text-fg-muted")}><KindIcon className="size-7 shrink-0 text-site-theme-accent" strokeWidth={1.5} /><span className="line-clamp-3 max-w-full break-words">{asset.kind === "text" ? asset.data.content : asset.kind === "group" ? canvasGroupAssetSummary(asset.data) : assetKindLabel(asset.kind)}</span></div>
                     )}
+                    <span className="pointer-events-none absolute right-3 top-3 grid size-8 place-items-center rounded-lg border border-line bg-surface/95 text-site-theme-accent shadow-sm opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"><ArrowUpRight className="size-4" /></span>
                 </button>
             }
         >
-            <button type="button" className="block w-full text-left" onClick={onOpen}>
+            <button type="button" className="block w-full flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring" onClick={onOpen}>
                 <div className="p-4">
                     <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -452,31 +461,22 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
                     </div>
                 </div>
             </button>
-            <div className="flex flex-wrap items-center gap-1.5 px-4 pb-4">
-                <Button size="small" onClick={onOpen}>
-                    查看
-                </Button>
-                {(asset.kind === "text" || asset.kind === "image") ? (
-                    <Button size="small" icon={<PencilLine className="size-3.5" />} onClick={onEdit}>
-                        编辑
-                    </Button>
-                ) : null}
-                {asset.kind === "text" ? (
-                    <Button size="small" icon={<Copy className="size-3.5" />} onClick={() => void onCopy(asset)}>
-                        复制
-                    </Button>
-                ) : null}
-                {!deleted && (asset.kind === "image" || asset.kind === "video" || asset.kind === "audio") ? (
-                    <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(asset)}>
-                        下载
-                    </Button>
-                ) : null}
-                <Button size="small" danger icon={<Trash2 className="size-3.5" />} onClick={onDelete}>
-                    删除
-                </Button>
+            <div data-asset-card-actions className="mx-4 flex min-w-0 flex-wrap items-center gap-1 border-t border-line py-3">
+                <Button type="text" size="small" className="!h-8 !px-2 !rounded-lg motion-safe:active:scale-[.96]" icon={<ArrowUpRight className="size-3.5 text-site-theme-accent" />} onClick={onOpen} aria-label="查看资产"><span className="font-medium text-fg">查看</span></Button>
+                <div className="ml-auto flex items-center gap-1">
+                    {(asset.kind === "text" || asset.kind === "image") ? <AssetCardAction label="编辑资产" icon={<PencilLine className="size-4" />} onClick={onEdit} /> : null}
+                    {asset.kind === "text" ? <AssetCardAction label="复制文本" icon={<Copy className="size-4" />} onClick={() => void onCopy(asset)} /> : null}
+                    {!deleted && (asset.kind === "image" || asset.kind === "video" || asset.kind === "audio") ? <AssetCardAction label="下载资产" icon={<Download className="size-4" />} onClick={() => onDownload(asset)} /> : null}
+                    <span aria-hidden className="mx-0.5 h-4 w-px bg-line" />
+                    <AssetCardAction label="删除资产" icon={<Trash2 className="size-4" />} onClick={onDelete} danger />
+                </div>
             </div>
         </Card>
     );
+}
+
+function AssetCardAction({ label, icon, onClick, danger = false }: { label: string; icon: React.ReactNode; onClick: () => void; danger?: boolean }) {
+    return <Tooltip title={label} mouseEnterDelay={0.3}><Button type="text" size="small" danger={danger} icon={icon} onClick={onClick} aria-label={label} className="!size-8 !min-w-8 !rounded-lg !p-0 motion-safe:transition-[background-color,scale] motion-safe:active:scale-[.92]" /></Tooltip>;
 }
 
 function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {

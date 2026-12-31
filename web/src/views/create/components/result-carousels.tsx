@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Tooltip } from "antd";
 import { Brush, ChevronLeft, ChevronRight, Download, FileStack, Grid2x2 } from "lucide-react";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
+import { reportedProgress } from "@/lib/workbench-progress";
+import { fitResultCard, resultImageRatio } from "@/lib/result-card-layout";
 
 import { collapseMidjourneyGridItems, describeMidjourneyAction, hydrateMidjourneyResultGroups, midjourneyGridAvailable, midjourneyResultMetaParts, splitMidjourneyActionButtons } from "@/lib/midjourney-actions";
 import type { GeneratedImage, ImageGenerationLogItem, ItemRequestMeta, LogMediaResult } from "@/types/image-generation";
@@ -90,10 +92,10 @@ function ImagePendingCard({ item }: { item?: ImageGenerationLogItem }) {
     const waitingMs = Math.max(item?.waitingDurationMs || 0, item?.taskCreatedAt ? now - item.taskCreatedAt : 0);
     const renderMs = item?.status === "rendering" && item.resultReceivedAt ? Math.max(item.renderDurationMs || 0, now - item.resultReceivedAt) : 0;
     const waitingOnly = item?.status === "rendering" ? Math.max(0, waitingMs - renderMs) : waitingMs;
-    const progress = typeof item?.progress === "number" && item.progress > 0 ? item.progress : undefined;
+    const progress = reportedProgress(item?.progress);
     const label = item?.notice || (item?.status === "creating" ? "正在创建任务" : item?.status === "rendering" ? "正在保存并渲染图片" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度");
     return (
-        <DotMatrixLoader label={label} detail={`等待结果 ${formatElapsed(waitingOnly)}${item?.status === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
+        <DotMatrixLoader label={label} progress={item?.status === "waiting" && !item.cancelPending ? progress : undefined} detail={`等待结果 ${formatElapsed(waitingOnly)}${item?.status === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
 }
 
@@ -104,10 +106,10 @@ function VideoPendingCard({ video }: { video?: QuickVideoResult }) {
     const startedAt = video?.taskCreatedAt || (video?.task as { createdAt?: number } | undefined)?.createdAt;
     const renderMs = video?.phase === "rendering" && video.resultReceivedAt ? Math.max(0, now - video.resultReceivedAt) : 0;
     const waitingMs = startedAt ? Math.max(0, now - startedAt - renderMs) : 0;
-    const progress = typeof video?.progress === "number" && video.progress > 0 ? video.progress : undefined;
+    const progress = reportedProgress(video?.progress);
     const label = video?.cancelPending ? "取消待确认，正在核对任务…" : video?.phase === "rendering" ? "上游已完成，正在转存并渲染视频" : progress !== undefined ? `当前进度 ${progress}%` : "等待上游返回进度";
     return (
-        <DotMatrixLoader label={video?.error || label} detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} onDark />
+        <DotMatrixLoader label={video?.error || label} progress={!video?.cancelPending && video?.phase !== "rendering" ? progress : undefined} detail={`等待结果 ${formatElapsed(waitingMs)}${video?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} onDark />
     );
 }
 
@@ -118,12 +120,12 @@ function FilePendingCard({ file }: { file?: QuickFileResult }) {
     const renderMs = file?.phase === "rendering" && file.resultReceivedAt ? Math.max(0, now - file.resultReceivedAt) : 0;
     const waitingMs = file?.taskCreatedAt ? Math.max(0, now - file.taskCreatedAt - renderMs) : 0;
     return (
-        <DotMatrixLoader label={file?.error || (file?.cancelPending ? "取消待确认，正在核对任务…" : file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟")} detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
+        <DotMatrixLoader label={file?.error || (file?.cancelPending ? "取消待确认，正在核对任务…" : file?.phase === "rendering" ? "文件已完成，正在转存" : "正在生成文件，通常需要 3–7 分钟")} progress={!file?.cancelPending && file?.phase !== "rendering" ? reportedProgress(file?.progress) : undefined} detail={`已等待 ${formatElapsed(waitingMs)}${file?.phase === "rendering" ? ` · 本地处理 ${formatElapsed(renderMs)}` : ""}`} />
     );
 }
 
 /**
- * 3D 封面流：中间完整展示，两侧 rotateY + 缩放 + 淡出，像退回背景。
+ * 平面封面流：中心完整展示，两侧等比缩小，避免透视导致图片和加载动效变形。
  * 内容与尺寸由调用方给，图片/视频/文件三种结果共用同一套动效。
  */
 function Coverflow({
@@ -141,6 +143,18 @@ function Coverflow({
     renderCard: (index: number, active: boolean) => React.ReactNode;
     footer?: React.ReactNode;
 }) {
+    const reducedMotion = useReducedMotion();
+    const stageRef = useRef<HTMLDivElement>(null);
+    const [stage, setStage] = useState({ width: 0, height: 0 });
+    useEffect(() => {
+        const element = stageRef.current;
+        if (!element) return;
+        const sync = () => setStage({ width: element.clientWidth, height: element.clientHeight });
+        sync();
+        const observer = new ResizeObserver(sync);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
     const move = (delta: number) => onIndex(Math.min(count - 1, Math.max(0, index + delta)));
 
     // 按住左右拖动切换：滑动超过一个阈值就翻一张。
@@ -160,8 +174,9 @@ function Coverflow({
     return (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2">
             <div
-                className={`relative flex w-full flex-1 select-none items-center justify-center overflow-hidden ${count > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""}`}
-                style={{ perspective: "1700px" }}
+                ref={stageRef}
+                data-result-stage
+                className={`relative flex min-h-0 w-full flex-1 select-none items-center justify-center overflow-hidden ${count > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""}`}
                 onPointerDown={(event) => {
                     if (count <= 1) return;
                     if ((event.target as HTMLElement).closest("button")) return;
@@ -192,20 +207,24 @@ function Coverflow({
                     const offset = i - index;
                     const abs = Math.abs(offset);
                     const sign = Math.sign(offset);
-                    const size = sizeOf(i);
+                    const size = fitResultCard(sizeOf(i), stage, count);
+                    const activeSize = fitResultCard(sizeOf(index), stage, count);
+                    const scale = abs === 0 ? 1 : abs === 1 ? 0.84 : 0.7;
+                    const step = Math.min(stage.width * 0.38, activeSize.width / 2 + size.width * scale / 2 + 18);
                     return (
                         <motion.div
                             key={i}
+                            data-result-card
+                            data-active={abs === 0}
                             className="absolute overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
-                            style={{ width: `min(${Math.round(size.width)}px, 44vw)`, height: `min(${Math.round(size.height)}px, 54vh)`, zIndex: 20 - abs }}
+                            style={{ width: size.width, height: size.height, zIndex: 20 - abs, visibility: stage.width && stage.height ? "visible" : "hidden", pointerEvents: abs > 2 ? "none" : undefined }}
                             animate={{
-                                x: sign * (abs === 1 ? 300 : abs === 2 ? 520 : 700),
-                                rotateY: -sign * (abs === 1 ? 34 : 46),
-                                scale: abs === 0 ? 1 : abs === 1 ? 0.82 : 0.68,
-                                // 不淡出：两侧图保持原色，只靠透视和缩放表达前后关系。
-                                opacity: 1,
+                                x: sign * step * Math.min(abs, 3),
+                                scale,
+                                opacity: abs > 2 ? 0 : 1,
                             }}
-                            transition={{ type: "spring", stiffness: 240, damping: 28 }}
+                            initial={false}
+                            transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 240, damping: 28 }}
                             onClick={() => {
                                 if (abs === 1 || abs === 2) onIndex(i);
                             }}
@@ -240,16 +259,22 @@ function Coverflow({
             </div>
 
             {count > 1 ? (
-                <div className="flex items-center gap-1.5">
-                    {Array.from({ length: count }, (_, i) => (
-                        <button
-                            key={i}
-                            type="button"
-                            aria-label={`第 ${i + 1} 张`}
-                            onClick={() => onIndex(i)}
-                            className={`size-1.5 rounded-full transition ${i === index ? "bg-fg" : "bg-line-strong opacity-40"}`}
-                        />
-                    ))}
+                <div className="flex max-w-full items-center gap-2 overflow-x-auto" aria-label="结果切换">
+                    <span className="shrink-0 text-[11px] tabular-nums text-fg-faint">{index + 1}/{count}</span>
+                    <div className="flex items-center gap-0.5">
+                        {Array.from({ length: count }, (_, i) => (
+                            <button
+                                key={i}
+                                type="button"
+                                aria-label={`第 ${i + 1} 张`}
+                                aria-current={i === index ? "true" : undefined}
+                                onClick={() => onIndex(i)}
+                                className="group grid size-5 shrink-0 place-items-center rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+                            >
+                                <span className={`h-1.5 rounded-full motion-safe:transition-[width,background-color] motion-safe:duration-200 ${i === index ? "w-4 bg-site-theme-accent" : "w-1.5 bg-line-strong group-hover:bg-fg-muted"}`} />
+                            </button>
+                        ))}
+                    </div>
                 </div>
             ) : null}
 
@@ -374,7 +399,7 @@ export function ResultCarousel({
             onIndex={setIndex}
             sizeOf={(i) => {
                 const image = displayItems[i]?.image;
-                const ratio = image?.width && image?.height ? image.width / image.height : 0.75;
+                const ratio = resultImageRatio(image, displayItems[i]?.requestMeta?.size || fallbackMeta?.size);
                 const width = Math.min(620, 430 * ratio);
                 return { width, height: width / ratio };
             }}

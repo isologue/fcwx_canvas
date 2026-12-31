@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { ProConfigProvider } from "@ant-design/pro-components";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App, ConfigProvider } from "antd";
@@ -14,10 +14,21 @@ import { useTranslation } from "react-i18next";
 import { UploadProgressPanel } from "@/components/upload-progress-panel";
 import { ClientRootInit } from "@/components/layout/client-root-init";
 import { SiteLogoProvider } from "@/components/layout/site-logo-provider";
+import { SiteThemeProvider } from "@/components/layout/site-theme-provider";
+import type { SiteThemeId, SiteThemeBackgrounds } from "@/lib/site-theme";
 import { getStoredAppLocale, type AppLocale } from "@/i18n";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { installCanvasPasteBuffer } from "@/lib/canvas/canvas-paste-buffer";
 import { useThemeStore } from "@/stores/use-theme-store";
+
+const motionPreference = "(prefers-reduced-motion: reduce)";
+const subscribeMotionPreference = (onChange: () => void) => {
+    const media = window.matchMedia(motionPreference);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+};
+const readMotionPreference = () => window.matchMedia(motionPreference).matches;
+const serverMotionPreference = () => false;
 
 const queryClient = new QueryClient({
     defaultOptions: {
@@ -29,10 +40,11 @@ const queryClient = new QueryClient({
     },
 });
 
-export function AppProviders({ children, initialSiteLogo = "" }: { children: ReactNode; initialSiteLogo?: string }) {
+export function AppProviders({ children, initialSiteLogo = "", initialSiteTheme = "default", initialThemeBackgrounds = {} }: { children: ReactNode; initialSiteLogo?: string; initialSiteTheme?: SiteThemeId; initialThemeBackgrounds?: SiteThemeBackgrounds }) {
     const { i18n, t } = useTranslation();
     const theme = useThemeStore((state) => state.theme);
     const dark = theme === "dark";
+    const reducedMotion = useSyncExternalStore(subscribeMotionPreference, readMotionPreference, serverMotionPreference);
     const locale = i18n.resolvedLanguage as AppLocale;
 
     useEffect(() => {
@@ -61,12 +73,14 @@ export function AppProviders({ children, initialSiteLogo = "" }: { children: Rea
     }, [locale, t]);
 
     return (
-        <ConfigProvider locale={locale === "zh-CN" ? zhCN : enUS} theme={getAntThemeConfig(dark)}>
+        <ConfigProvider locale={locale === "zh-CN" ? zhCN : enUS} theme={getAntThemeConfig(dark, reducedMotion)}>
             <ProConfigProvider dark={dark}>
                 <App>
                     <QueryClientProvider client={queryClient}>
                         <SiteLogoProvider initialLogoUrl={initialSiteLogo}>
-                            <ClientRootInit>{children}</ClientRootInit>
+                            <SiteThemeProvider initialThemeId={initialSiteTheme} initialBackgrounds={initialThemeBackgrounds}>
+                                <ClientRootInit>{children}</ClientRootInit>
+                            </SiteThemeProvider>
                         </SiteLogoProvider>
                         <UploadProgressPanel />
                     </QueryClientProvider>

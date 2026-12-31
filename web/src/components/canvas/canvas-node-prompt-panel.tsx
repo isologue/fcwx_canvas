@@ -28,6 +28,7 @@ import { buildNodeGenerationContext, hasNodeGenerationInput, resolveCanvasImageR
 import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import styles from "./canvas-node-composer.module.css";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -164,8 +165,9 @@ export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, run
         <div
             data-canvas-node-panel
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
-            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            data-canvas-composer="generation"
+            className={styles.panel}
+            style={{ backgroundColor: theme.toolbar.panel, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
@@ -177,17 +179,19 @@ export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, run
                     <div>修改草稿后请点「生成」，不会用于原任务重试。</div>
                 </div>
             ) : null}
-            <CanvasPromptChipInput
-                value={prompt}
-                references={mentionReferences}
-                onChange={updatePrompt}
-                onSubmit={submit}
-                className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
-                style={{ background: "transparent", color: theme.node.text }}
-                placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
-            />
+            <div className={styles.editor}>
+                <CanvasPromptChipInput
+                    value={prompt}
+                    references={mentionReferences}
+                    onChange={updatePrompt}
+                    onSubmit={submit}
+                    className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
+                    style={{ background: "transparent", color: theme.node.text }}
+                    placeholder={t(`canvas.promptPanel.${mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode}`)}
+                />
+            </div>
 
-            <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className={`${styles.toolbar} flex min-w-0 flex-wrap items-center justify-between gap-2`}>
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Tooltip title={t("canvas.promptPanel.expandEditor")}>
                         <Button type="text" className="!h-8 !w-8 !min-w-8 shrink-0 !rounded-full !bg-transparent !p-0" style={{ color: theme.node.text }} icon={<Maximize2 className="size-3.5" />} onClick={openExpandedEditor} aria-label={t("canvas.promptPanel.expandEditor")} />
@@ -275,6 +279,7 @@ export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, run
                 </div>
                 <Button
                     type="primary"
+                    data-canvas-composer-action
                     className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                     danger={isRunning}
                     disabled={isBatchOutputRunning || (!isRunning && (pricingPending || (isMidjourneyIIImage && Boolean(activeUserModel) && mjEstimate.loading) || (!modelPicker.loaded && isUserModelValue(config.model)) || (!prompt.trim() && !canGenerateWithConnectedInput)))}

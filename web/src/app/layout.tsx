@@ -3,7 +3,8 @@ import Script from "next/script";
 import { connection } from "next/server";
 import { AntdRegistry } from "@ant-design/nextjs-registry";
 import { AppProviders } from "@/components/layout/app-providers";
-import { readSiteLogo } from "@/lib/server/site-settings";
+import { readSiteLogo, readSiteSettings } from "@/lib/server/site-settings";
+import { siteThemeCssVars } from "@/lib/site-theme";
 import "antd/dist/reset.css";
 import "@/styles/globals.css";
 import React from "react";
@@ -34,10 +35,10 @@ export default async function RootLayout({
     // 页面 HTML / RSC 必须按请求生成，避免反向代理缓存旧页面后仍引用已被新镜像替换的静态资源。
     await connection();
     // 服务端直接读 Logo，首屏就渲染正确图标，避免刷新时先闪一下内置图标。
-    const siteLogo = await readSiteLogo();
+    const { logoUrl: siteLogo, themeId, backgrounds } = await readSiteSettings();
 
     return (
-        <html lang="zh-CN" suppressHydrationWarning className="font-sans">
+        <html lang="zh-CN" suppressHydrationWarning className="font-sans" data-site-theme={themeId} style={siteThemeCssVars(themeId)}>
             <body
                 className="bg-background text-foreground antialiased"
                 style={{
@@ -53,7 +54,7 @@ export default async function RootLayout({
                     }}
                 />
                 <AntdRegistry>
-                    <AppProviders initialSiteLogo={siteLogo}>{children}</AppProviders>
+                    <AppProviders initialSiteLogo={siteLogo} initialSiteTheme={themeId} initialThemeBackgrounds={backgrounds}>{children}</AppProviders>
                 </AntdRegistry>
             </body>
         </html>

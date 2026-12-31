@@ -3,9 +3,11 @@
 import { Suspense, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { App, Button } from "antd";
-import { Download, FileUp, Plus } from "lucide-react";
+import { Download, FileUp, Plus, Workflow } from "lucide-react";
 
 import { AuthRequired } from "@/components/layout/auth-required";
+import { SiteThemeDecoration } from "@/components/layout/site-theme-decoration";
+import styles from "@/components/canvas/canvas-project-list.module.css";
 import { readZip } from "@/lib/zip";
 import { setMediaBlob } from "@/services/file-storage";
 import { setImageBlob } from "@/services/image-storage";
@@ -81,14 +83,18 @@ function CanvasPageContent() {
     if (hydrated && (mode === "new" || mode === "recent")) return <main className="flex h-full items-center justify-center bg-background text-sm text-fg-muted">正在打开画布...</main>;
 
     return (
-        <main className="h-full overflow-auto bg-background text-fg">
-            <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-8 py-8">
-                <header className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                        <h1 className="text-[22px] font-semibold tracking-tight">我的画布</h1>
-                        <p className="mt-1 text-[13px] text-fg-muted">{projects.length ? `共 ${projects.length} 个画布` : "还没有画布"}</p>
+        <main data-canvas-project-list className={`${styles.page} h-full overflow-auto text-fg`}>
+            <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-5 sm:px-8 sm:py-8">
+                <header className={`${styles.header} flex flex-wrap items-center justify-between gap-4`}>
+                    <SiteThemeDecoration placement="corner" />
+                    <div className="flex min-w-0 items-center gap-4">
+                        <span className={styles.headerIcon} aria-hidden="true"><Workflow className="size-6" /></span>
+                        <div className="min-w-0">
+                            <h1 className="text-[24px] font-semibold tracking-tight">我的画布</h1>
+                            <p className="mt-1 text-[13px] text-fg-muted">{projects.length ? `共 ${projects.length} 个画布` : "还没有画布"}</p>
+                        </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         {selectedIds.length ? (
                             <>
                                 <Button disabled={!hydrated} icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects(projects.filter((project) => selectedIds.includes(project.id)), `方寸万象-${selectedIds.length}个项目`)}>
@@ -107,25 +113,26 @@ function CanvasPageContent() {
                         <Button disabled={!hydrated} icon={<FileUp className="size-4" />} onClick={() => inputRef.current?.click()}>
                             导入画布
                         </Button>
-                        <Button disabled={!hydrated} type="primary" icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
+                        <Button data-canvas-list-primary disabled={!hydrated} type="primary" icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
                             新建画布
                         </Button>
                     </div>
                 </header>
 
                 {!hydrated ? (
-                    <section className="flex min-h-[360px] items-center justify-center border-y border-line text-sm text-fg-muted">正在加载画布...</section>
+                    <section className={`${styles.empty} flex min-h-[360px] items-center justify-center text-sm text-fg-muted`}>正在加载画布...</section>
                 ) : projects.length ? (
-                    <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+                    <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
                         {projects.map((project) => (
                             <CanvasProjectCard key={project.id} project={project} />
                         ))}
                     </div>
                 ) : (
-                    <section className="flex min-h-[360px] flex-col items-center justify-center border-y border-line text-center">
+                    <section className={`${styles.empty} flex min-h-[360px] flex-col items-center justify-center px-4 text-center`}>
+                        <span className={`${styles.headerIcon} mb-4`} aria-hidden="true"><Workflow className="size-6" /></span>
                         <h2 className="text-xl font-medium">还没有画布</h2>
                         <p className="mt-3 text-sm text-fg-muted">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
-                        <Button type="primary" className="mt-6" icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
+                        <Button data-canvas-list-primary type="primary" className="mt-6" icon={<Plus className="size-4" />} onClick={() => void createAndEnter()}>
                             新建画布
                         </Button>
                     </section>

@@ -5137,8 +5137,8 @@ function InfiniteCanvasPage() {
                                 top: Math.min(selectionBox.startWorldY, selectionBox.currentWorldY),
                                 width: Math.abs(selectionBox.currentWorldX - selectionBox.startWorldX),
                                 height: Math.abs(selectionBox.currentWorldY - selectionBox.startWorldY),
-                                borderColor: theme.canvas.selectionStroke,
-                                background: theme.canvas.selectionFill,
+                                borderColor: "var(--canvas-selection-box)",
+                                background: "var(--canvas-selection-fill)",
                             }}
                         />
                     ) : null}

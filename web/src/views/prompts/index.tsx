@@ -1,7 +1,10 @@
-import { Search, Settings2 } from "lucide-react";
+import { ArrowUpRight, BookOpen, FileText, Search, Settings2 } from "lucide-react";
 import { type UIEvent, useEffect, useState } from "react";
-import { App, Button, Empty, Input, Modal, Spin, Tag } from "antd";
+import { App, Button, Empty, Input, Modal } from "antd";
 import { useTranslation } from "react-i18next";
+import { cn } from "@/lib/utils";
+import styles from "@/components/library/library-browser.module.css";
+import { SiteThemeDecoration } from "@/components/layout/site-theme-decoration";
 
 import { PromptCover } from "@/components/prompts/prompt-cover";
 import { usePromptList } from "@/components/prompts/use-prompt-list";
@@ -64,15 +67,17 @@ export default function PromptsPage() {
     return (
         <div className="flex h-full flex-col overflow-hidden bg-background text-fg">
             <main className="min-h-0 flex-1 overflow-y-auto" onScroll={handleListScroll}>
-                <div className="mx-auto w-full max-w-[1500px] px-8 py-8">
-                    <header className="flex flex-wrap items-end justify-between gap-4 pb-5">
+                <div className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-8 sm:py-8">
+                    <header className={cn(styles.header, "relative isolate mb-5 flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-2xl border border-line px-5 py-6 sm:px-7")}>
+                        <SiteThemeDecoration placement="corner" />
                         <div>
-                            <h1 className="text-[22px] font-semibold tracking-tight text-fg">{t("prompts.title")}</h1>
+                            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium tracking-widest text-site-theme-accent"><BookOpen className="size-4" /> 灵感收藏</div>
+                            <h1 className="text-2xl font-semibold tracking-tight text-fg sm:text-3xl">{t("prompts.title")}</h1>
                             <p className="mt-1 text-[13px] text-fg-muted">{t("prompts.total", { count: totalPrompts })}</p>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                             <Input
-                                className="!w-72"
+                                className="!min-w-0 !flex-1 sm:!w-72 sm:!flex-none"
                                 allowClear
                                 prefix={<Search className="size-4 text-fg-faint" />}
                                 value={titleKeyword}
@@ -90,47 +95,48 @@ export default function PromptsPage() {
                     <div className="space-y-2 pb-5">
                         <FilterRow label={t("prompts.category")}>
                             {promptCategoryOptions.map((option) => (
-                                <Tag.CheckableTag key={option} checked={selectedCategory === option} className="prompt-filter-tag" onChange={() => setSelectedCategory(option)}>
+                                <PromptFilter key={option} checked={selectedCategory === option} onClick={() => setSelectedCategory(option)}>
                                     {option === ALL_PROMPTS_OPTION ? t("common.all") : option}
-                                </Tag.CheckableTag>
+                                </PromptFilter>
                             ))}
                         </FilterRow>
                         <FilterRow label="图片">
-                            <Tag.CheckableTag checked={hasImage} className="prompt-filter-tag" onChange={() => setHasImage(true)}>
-                                有图
-                            </Tag.CheckableTag>
-                            <Tag.CheckableTag checked={!hasImage} className="prompt-filter-tag" onChange={() => setHasImage(false)}>
-                                无图
-                            </Tag.CheckableTag>
+                            <PromptFilter checked={hasImage} onClick={() => setHasImage(true)}>有图</PromptFilter>
+                            <PromptFilter checked={!hasImage} onClick={() => setHasImage(false)}>无图</PromptFilter>
                         </FilterRow>
                         <FilterRow label={t("prompts.tags")}>
                             {promptTags.map((tag) => {
                                 const active = tag === ALL_PROMPTS_OPTION ? selectedTags.length === 0 : selectedTags.includes(tag);
                                 return (
-                                    <Tag.CheckableTag key={tag} checked={active} className="prompt-filter-tag" onChange={() => toggleTag(tag)}>
+                                    <PromptFilter key={tag} checked={active} onClick={() => toggleTag(tag)}>
                                         {tag === ALL_PROMPTS_OPTION ? t("common.all") : tag}
-                                    </Tag.CheckableTag>
+                                    </PromptFilter>
                                 );
                             })}
                         </FilterRow>
                     </div>
 
-                    {query.isLoading ? (
-                        <div className="flex h-60 items-center justify-center">
-                            <Spin />
-                        </div>
-                    ) : null}
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                    <div className="mb-4 flex items-center justify-between gap-3 border-t border-line pt-4 text-xs text-fg-muted">
+                        <span role="status" aria-live="polite">{query.isLoading ? "正在查找提示词…" : `已显示 ${promptItems.length} / ${totalPrompts} 项`}</span>
+                        {titleKeyword || selectedTags.length || selectedCategory !== ALL_PROMPTS_OPTION || !hasImage ? <Button type="text" size="small" onClick={() => { setTitleKeyword(""); setSelectedTags([]); setSelectedCategory(ALL_PROMPTS_OPTION); setHasImage(true); }}>重置筛选</Button> : null}
+                    </div>
+                    {query.isLoading ? <div aria-label="正在加载提示词" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">{Array.from({ length: 10 }, (_, i) => <div key={i} className="overflow-hidden rounded-xl border border-line bg-surface motion-safe:animate-pulse"><div className="aspect-[3/4] bg-subtle" /><div className="space-y-2 p-3"><div className="h-3 w-4/5 rounded bg-subtle" /><div className="h-2 w-1/3 rounded bg-subtle" /></div></div>)}</div> : null}
+                    <div data-prompt-grid className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                         {promptItems.map((item) => (
                             <button
                                 key={`${item.sourceId}:${item.id}`}
                                 type="button"
                                 onClick={() => setSelectedPrompt(item)}
-                                className="group relative aspect-[3/4] overflow-hidden rounded-xl border border-line bg-subtle text-left transition hover:-translate-y-0.5 hover:shadow-md"
+                                aria-label={`查看提示词：${item.title}`}
+                                className={cn(styles.card, styles.cardEntrance, "group flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-surface text-left focus-visible:outline-2 focus-visible:outline-ring motion-safe:transition-[translate,border-color,box-shadow] motion-safe:hover:-translate-y-1 hover:border-line-strong")}
                             >
-                                <PromptCover src={item.thumbUrl || item.coverUrl} alt={item.title} className="size-full object-cover transition duration-300 group-hover:scale-[1.03]" />
-                                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-3 pb-2.5 pt-8 opacity-0 transition group-hover:opacity-100">
-                                    <div className="line-clamp-2 text-xs font-medium leading-4 text-white">{item.title}</div>
+                                <div className="relative aspect-[3/4] w-full overflow-hidden bg-subtle">
+                                    {item.thumbUrl || item.coverUrl ? <PromptCover key={item.thumbUrl || item.coverUrl} src={item.thumbUrl || item.coverUrl} alt={item.title} className="size-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.035]" /> : <div className={cn(styles.placeholder, "flex size-full flex-col justify-center gap-3 p-4")}><FileText className="size-6 text-site-theme-accent" strokeWidth={1.6}/><span className="line-clamp-5 break-words text-xs leading-5 text-fg-muted">{item.description || item.prompt}</span></div>}
+                                    <span className="pointer-events-none absolute right-2 top-2 grid size-8 place-items-center rounded-lg border border-line bg-surface/95 text-site-theme-accent shadow-sm opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"><ArrowUpRight className="size-4" /></span>
+                                </div>
+                                <div className="w-full min-w-0 space-y-1 p-3">
+                                    <div className="line-clamp-1 text-xs font-semibold leading-5 text-fg sm:text-sm" title={item.title}>{item.title}</div>
+                                    <div className="truncate text-[11px] text-fg-muted">{[item.category, ...(item.tags || []).slice(0,2)].filter(Boolean).join(" · ") || "提示词"}</div>
                                 </div>
                             </button>
                         ))}
@@ -158,11 +164,15 @@ export default function PromptsPage() {
     );
 }
 
+function PromptFilter({ checked, onClick, children }: { checked: boolean; onClick: () => void; children: React.ReactNode }) {
+    return <button type="button" aria-pressed={checked} onClick={onClick} className={cn("shrink-0 whitespace-nowrap rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium motion-safe:transition-[background-color,border-color,scale] motion-safe:active:scale-[.96] focus-visible:outline-2 focus-visible:outline-ring", checked ? styles.filterIndicator : "hover:bg-surface-hover")}><span className={checked ? "text-site-theme-accent" : "text-fg-muted"}>{children}</span></button>;
+}
+
 function FilterRow({ label, children }: { label: string; children: React.ReactNode }) {
     return (
-        <div className="flex items-start gap-3">
-            <span className="shrink-0 pt-1 text-xs text-fg-faint">{label}</span>
-            <div className="thin-scrollbar flex flex-1 gap-1.5 overflow-x-auto pb-1">{children}</div>
+        <div role="group" aria-label={label} className="flex items-start gap-3">
+            <span className="shrink-0 pt-2 text-xs text-fg-faint">{label}</span>
+            <div className="thin-scrollbar flex min-w-0 flex-1 gap-1.5 overflow-x-auto p-0.5 pb-1">{children}</div>
         </div>
     );
 }

@@ -1,0 +1,98 @@
+/* Canvas overview only; do not change editor geometry or uploaded workspace wallpaper. */
+.page {
+    background: var(--background);
+}
+:global(html:not([data-site-theme="default"])) .page {
+    background:
+        radial-gradient(ellipse at 84% 0%, color-mix(in srgb, var(--site-theme-glow) 20%, transparent), transparent 58%),
+        radial-gradient(ellipse at 5% 48%, color-mix(in srgb, var(--site-theme-secondary) 7%, transparent), transparent 55%),
+        var(--background);
+}
+.header {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 25px;
+    padding: clamp(18px, 2vw, 28px);
+    background: var(--surface);
+    box-shadow: 0 4px 18px color-mix(in srgb, var(--fg) 4%, transparent);
+}
+:global(html:not([data-site-theme="default"])) .header {
+    border-color: color-mix(in srgb, var(--site-theme-glow) 40%, var(--line));
+    background: radial-gradient(ellipse at 90% 5%, color-mix(in srgb, var(--site-theme-glow) 20%, transparent), transparent 75%), var(--surface);
+}
+.headerIcon, .cardIcon {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    color: var(--site-theme-accent);
+    background: color-mix(in srgb, var(--site-theme-accent) 7%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--site-theme-accent) 19%, var(--line));
+}
+.headerIcon { width: 54px; height: 54px; border-radius: 18px; }
+.cardIcon { width: 40px; height: 40px; border-radius: 13px; }
+.card {
+    position: relative;
+    isolation: isolate;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    background: var(--surface);
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--fg) 4%, transparent);
+}
+:global(html:not([data-site-theme="default"])) .card {
+    border-color: color-mix(in srgb, var(--site-theme-glow) 36%, var(--line));
+    background: radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--site-theme-glow) 15%, transparent), transparent 55%), var(--surface);
+}
+.card::before {
+    position: absolute;
+    content: "";
+    z-index: -1;
+    pointer-events: none;
+    inset: 0;
+    border-radius: inherit;
+    background-image: linear-gradient(to right, color-mix(in srgb, var(--site-theme-accent) 12%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--site-theme-accent) 12%, transparent) 1px, transparent 1px);
+    background-size: 17px 17px;
+    mask-image: radial-gradient(ellipse at 94% 7%, black 0%, transparent 40%);
+    opacity: .55;
+}
+.card:hover, .card:focus-within {
+    border-color: color-mix(in srgb, var(--site-theme-accent) 55%, var(--line));
+    box-shadow: 0 9px 26px color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.card[data-selected="true"] {
+    border-color: var(--site-theme-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--site-theme-accent) 13%, transparent);
+}
+.stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+    border-radius: 999px;
+    color: var(--fg-muted);
+    background: color-mix(in srgb, var(--site-theme-accent) 5%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--site-theme-accent) 10%, var(--line));
+}
+.stat svg { color: var(--site-theme-accent); }
+.footer { border-top: 1px solid color-mix(in srgb, var(--site-theme-accent) 10%, var(--line)); padding-top: 12px; }
+.actions :global(.ant-btn):not(:disabled):hover { color: var(--site-theme-accent); background: color-mix(in srgb, var(--site-theme-accent) 9%, transparent); }
+.page [data-canvas-list-primary]:global(.ant-btn-primary):not(:disabled) {
+    color: var(--accent-solid-fg);
+    background: var(--site-theme-action);
+    border-color: var(--site-theme-action);
+    box-shadow: 0 3px 12px color-mix(in srgb, var(--site-theme-action) 20%, transparent);
+}
+.page [data-canvas-list-primary]:global(.ant-btn-primary):not(:disabled):hover { filter: brightness(1.08); }
+.empty { background: color-mix(in srgb, var(--surface) 86%, transparent); border: 1px dashed var(--line-strong); border-radius: 22px; }
+@media (prefers-reduced-motion: no-preference) {
+    .card { transition: translate 160ms ease, border-color 160ms ease, box-shadow 160ms ease; }
+    .card:hover { translate: 0 -3px; }
+}
+@media (max-width: 640px) {
+    .header { border-radius: 20px; }
+    .headerIcon { width: 46px; height: 46px; border-radius: 15px; }
+    .card { padding: 16px; }
+}

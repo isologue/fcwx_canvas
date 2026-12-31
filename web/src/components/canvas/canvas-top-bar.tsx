@@ -3,6 +3,7 @@ import { Bot, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
+import { SiteThemeBadge } from "@/components/layout/site-theme-decoration";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
@@ -91,6 +92,7 @@ export function CanvasTopBar({
                             </button>
                         )}
                     </div>
+                    <SiteThemeBadge className="hidden lg:inline-flex" />
                     <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
                 </div>
 

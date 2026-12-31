@@ -36,7 +36,7 @@ export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset, onUpl
                 <div className="flex h-[80dvh] max-h-[760px] min-h-0 flex-col sm:flex-row">
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 bg-subtle p-4">
                         <div className="flex min-h-0 flex-1 items-center justify-center">
-                            <PromptCover src={activeImage || prompt.coverUrl} alt={prompt.title} className="max-h-full max-w-full object-contain" />
+                            <PromptCover key={activeImage || prompt.coverUrl} src={activeImage || prompt.coverUrl} alt={prompt.title} className="workspace-fade-in max-h-full max-w-full object-contain" />
                         </div>
                         {references.length ? (
                             <div className="thin-scrollbar flex shrink-0 gap-2 overflow-x-auto">
@@ -45,7 +45,8 @@ export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset, onUpl
                                         key={url}
                                         type="button"
                                         onClick={() => setActiveImage(url)}
-                                        className={`shrink-0 overflow-hidden rounded-md border-2 transition ${url === activeImage ? "border-accent-solid" : "border-transparent opacity-70 hover:opacity-100"}`}
+                                        className={`shrink-0 overflow-hidden rounded-md border-2 motion-safe:transition-[opacity,border-color,scale] motion-safe:active:scale-[.96] ${url === activeImage ? "border-site-theme-accent" : "border-transparent opacity-70 hover:opacity-100"}`}
+                                        aria-pressed={url === activeImage}
                                         aria-label="切换查看这张图"
                                     >
                                         <PromptCover src={url} alt="" className="size-16 object-cover" />
@@ -54,7 +55,7 @@ export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset, onUpl
                             </div>
                         ) : null}
                     </div>
-                    <div className="flex w-full shrink-0 flex-col gap-3 border-t border-line p-5 sm:w-[360px] sm:border-l sm:border-t-0">
+                    <div className="flex min-h-0 w-full flex-1 flex-col gap-3 overflow-hidden border-t border-line p-4 sm:w-[360px] sm:flex-none sm:border-l sm:border-t-0 sm:p-5">
                         <div>
                             <h2 className="text-base font-semibold text-fg">{prompt.title}</h2>
                             <div className="mt-1 text-xs text-fg-faint">

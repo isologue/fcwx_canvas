@@ -1,44 +1,21 @@
 import { Drawer } from "antd";
-import { Coins, Cpu, Database, FileStack, FileText, ImagePlus, Images, ScrollText, Sparkles, Users, Video, Wallet } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/utils";
 import { useUserStore } from "@/stores/use-user-store";
 
-const groups = [
-    { title: "项目", items: [{ href: "/canvas", label: "画布", icon: Sparkles }, { href: "/files", label: "PPT/PSD", icon: FileStack }] },
-    {
-        title: "资产",
-        items: [
-            { href: "/image", label: "图片创作", icon: ImagePlus },
-            { href: "/video", label: "视频创作", icon: Video },
-            { href: "/prompts", label: "提示词库", icon: FileText },
-            { href: "/assets", label: "我的资产", icon: Images },
-            { href: "/wallet", label: "钱包", icon: Wallet },
-            { href: "/credits", label: "点数记录", icon: Coins },
-        ],
-    },
-];
-
-const adminGroup = {
-    title: "管理",
-    items: [
-        { href: "/admin/resources", label: "资源管理", icon: Database },
-        { href: "/admin/users", label: "用户管理", icon: Users },
-        { href: "/admin/ai-logs", label: "调用日志", icon: ScrollText },
-        { href: "/admin/generation-jobs", label: "生成任务", icon: Cpu },
-    ],
-};
+import { getNavGroups } from "@/components/layout/nav-groups";
+import { SiteThemeBadge } from "@/components/layout/site-theme-decoration";
 
 export function MobileNavDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
     const pathname = usePathname();
     const user = useUserStore((state) => state.user);
-    const allGroups = user?.role === "admin" ? [...groups, adminGroup] : groups;
+    const allGroups = getNavGroups(user?.role === "admin");
     const activeHref = allGroups.flatMap((group) => group.items).map((item) => item.href).find((href) => pathname === href || pathname.startsWith(`${href}/`));
 
     return (
-        <Drawer title="导航" placement="left" size={280} open={open} onClose={onClose} className="md:hidden">
+        <Drawer title={<div className="flex items-center gap-2"><span>导航</span><SiteThemeBadge /></div>} placement="left" size={280} open={open} onClose={onClose} className="md:hidden">
             <div className="space-y-6">
                 {allGroups.map((group) => (
                     <div key={group.title}>
@@ -51,12 +28,14 @@ export function MobileNavDrawer({ open, onClose }: { open: boolean; onClose: () 
                                         key={item.href}
                                         href={item.href}
                                         onClick={onClose}
+                                        aria-current={item.href === activeHref ? "page" : undefined}
                                         className={cn(
-                                            "flex items-center gap-3 rounded-md px-2 py-2.5 text-sm transition",
-                                            item.href === activeHref ? "bg-subtle font-medium text-fg" : "text-fg-muted hover:bg-surface-hover hover:text-fg",
+                                            "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-ring motion-safe:active:scale-[0.98]",
+                                            item.href === activeHref ? "nav-active-surface font-medium text-fg" : "text-fg-muted hover:bg-surface-hover hover:text-fg",
                                         )}
                                     >
-                                        <Icon className="size-4 shrink-0" />
+                                        {item.href === activeHref ? <span aria-hidden className="absolute bottom-2 left-0 top-2 w-0.5 rounded-full bg-site-theme-accent" /> : null}
+                                        <Icon className={cn("size-4 shrink-0 motion-safe:transition-[color,transform] motion-safe:group-hover:scale-105", item.href === activeHref && "text-site-theme-accent")} />
                                         <span>{item.label}</span>
                                     </Link>
                                 );

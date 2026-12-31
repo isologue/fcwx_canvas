@@ -1,0 +1,48 @@
+/* Stand-alone floating composer, with theme-specific finish independent of wallpaper. */
+.composer { position: relative; border: 1px solid var(--line); border-radius: 24px; padding: 12px; background: color-mix(in srgb, var(--surface) 96%, transparent); box-shadow: 0 6px 22px color-mix(in srgb, var(--fg) 7%, transparent), 0 1px 3px color-mix(in srgb, var(--fg) 6%, transparent); backdrop-filter: blur(12px); }
+.composer:focus-within { border-color: color-mix(in srgb, var(--site-theme-accent) 48%, var(--line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--site-theme-accent) 10%, transparent), 0 9px 30px color-mix(in srgb, var(--fg) 8%, transparent); }
+:global(html:not([data-site-theme="default"])) .composer { border-color: color-mix(in srgb, var(--site-theme-glow) 62%, var(--line)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--site-theme-glow) 14%, transparent), 0 9px 32px color-mix(in srgb, var(--site-theme-glow) 19%, transparent), inset 0 0 0 2px color-mix(in srgb, var(--site-theme-glow) 7%, transparent); }
+:global(html:not([data-site-theme="default"])) .composer:focus-within { border-color: var(--site-theme-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--site-theme-accent) 13%, transparent), 0 9px 32px color-mix(in srgb, var(--site-theme-glow) 25%, transparent); }
+.action { background: var(--site-theme-action); box-shadow: 0 3px 12px color-mix(in srgb, var(--site-theme-action) 22%, transparent); }
+.action:not(:disabled):hover { filter: brightness(1.06); }
+.ornament { pointer-events: none; position: absolute; inset: 0; z-index: 1; color: var(--site-theme-glow); }
+.cloud { position: absolute; top: -20px; right: 39%; width: 102px; height: 36px; filter: drop-shadow(0 2px 2px color-mix(in srgb, var(--site-theme-glow) 24%, transparent)); }
+.knot { position: absolute; top: -4px; right: -7px; width: 48px; height: 44px; color: var(--site-theme-action); opacity: .7; }
+@media (prefers-reduced-motion: no-preference) { .composer { transition: border-color 180ms ease, box-shadow 180ms ease; } .knot { transform-origin: 70% 10%; animation: knot-sway 5s ease-in-out infinite alternate; } }
+@keyframes knot-sway { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
+@media (max-width: 640px) { .composer { border-radius: 18px; padding: 8px; } .cloud { width: 76px; top: -16px; right: 36%; } .knot { display: none; } }
+
+
+/* Compact type selector; the current type remains legible in every seasonal and user palette. */
+.modeTrigger {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 6px;
+    height: 32px;
+    padding: 0 9px;
+    border: 1px solid color-mix(in srgb, var(--site-theme-accent) 23%, var(--line));
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--site-theme-accent) 8%, var(--surface));
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 550;
+    white-space: nowrap;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent);
+    cursor: pointer;
+}
+.modeTrigger:hover, .modeTrigger[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--site-theme-accent) 13%, var(--surface));
+    border-color: color-mix(in srgb, var(--site-theme-accent) 60%, var(--line));
+}
+.modeTrigger:focus-visible {
+    outline: 2px solid var(--site-theme-accent);
+    outline-offset: 2px;
+}
+.modeIcon { width: 16px; height: 16px; color: var(--site-theme-accent); flex-shrink: 0; }
+.modeChevron { width: 12px; height: 12px; color: var(--fg-muted); flex-shrink: 0; }
+.modeTrigger[aria-expanded="true"] .modeChevron { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+    .modeTrigger { transition: background-color 150ms ease, border-color 150ms ease; }
+    .modeChevron { transition: transform 150ms ease; }
+}

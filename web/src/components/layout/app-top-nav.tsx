@@ -9,6 +9,7 @@ import { useState } from "react";
 import { AppConfigModal } from "@/components/layout/app-config-modal";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
+import { SiteThemeBadge } from "@/components/layout/site-theme-decoration";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useEffect, useRef } from "react";
@@ -24,6 +25,7 @@ const PAGE_TITLES: Array<{ prefix: string; title: string }> = [
     { prefix: "/wallet", title: "钱包" },
     { prefix: "/credits", title: "点数记录" },
     { prefix: "/admin/showcase", title: "作品展示" },
+    { prefix: "/admin/site-theme", title: "站点主题" },
     { prefix: "/admin/channels", title: "渠道管理" },
     { prefix: "/admin/defaults", title: "默认配置" },
     { prefix: "/admin/redeem-codes", title: "兑换码" },
@@ -34,7 +36,7 @@ const PAGE_TITLES: Array<{ prefix: string; title: string }> = [
     { prefix: "/canvas", title: "画布" },
 ];
 
-export function AppTopNav() {
+export function AppTopNav({ transparent = false }: { transparent?: boolean } = {}) {
     const { t } = useTranslation();
     const pathname = usePathname();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -60,7 +62,7 @@ export function AppTopNav() {
     return (
         <>
             {!hideHeader ? (
-                <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-line bg-background px-5">
+                <header className={`flex h-14 shrink-0 items-center justify-between gap-4 px-5 ${transparent ? "bg-transparent" : "border-b border-line bg-background"}`}>
                     <div className="flex min-w-0 items-center gap-2">
                         <button
                             type="button"
@@ -72,6 +74,7 @@ export function AppTopNav() {
                             <Menu className="size-5" />
                         </button>
                         <span className="truncate text-[13px] font-medium text-fg">{title}</span>
+                        {pathname !== "/" ? <SiteThemeBadge className="hidden sm:inline-flex" /> : null}
                     </div>
 
                     <div className="flex min-w-0 items-center justify-end gap-1.5 whitespace-nowrap">

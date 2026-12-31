@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { Button, Dropdown, InputNumber, Popover, Tooltip } from "antd";
 import type { ReactNode } from "react";
-import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, FileStack, Image, Layers, Music2, SlidersHorizontal, Video, type LucideIcon } from "lucide-react";
+import styles from "./composer-frame.module.css";
 
 export type ParamOption = { value: string; label: string };
 
@@ -314,23 +315,33 @@ export function CountPill({ value, onChange }: { value: number; onChange: (value
     );
 }
 
-/** 创作类型：一个胶囊，点击切换。 */
+/** 创作类型：主题化触发按钮，沿用同一组下拉选项。 */
+const modeIcons: Record<string, LucideIcon> = { image: Image, video: Video, file: FileStack, audio: Music2 };
+
 export function ModePill({ modes, value, onChange }: { modes: Array<{ key: string; label: string }>; value: string; onChange: (value: string) => void }) {
     const current = modes.find((mode) => mode.key === value);
+    const Icon = modeIcons[value] ?? Layers;
+    const [open, setOpen] = useState(false);
     return (
         <Dropdown
             trigger={["click"]}
+            open={open}
+            onOpenChange={setOpen}
             arrow={{ pointAtCenter: true }}
             menu={{
-                items: modes.map((mode) => ({ key: mode.key, label: mode.label })),
+                items: modes.map((mode) => {
+                    const ModeIcon = modeIcons[mode.key] ?? Layers;
+                    return { key: mode.key, label: mode.label, icon: <ModeIcon aria-hidden className="size-4" /> };
+                }),
                 selectable: true,
                 selectedKeys: [value],
-                onClick: ({ key }) => onChange(key),
+                onClick: ({ key }) => { setOpen(false); onChange(key); },
             }}
         >
-            <button type="button" className="flex h-7 items-center gap-1 rounded-full bg-accent-solid px-2.5 text-xs">
-                <span className="text-accent-solid-fg">{current?.label}</span>
-                <ChevronDown className="size-3 shrink-0 text-accent-solid-fg opacity-80" />
+            <button type="button" data-create-mode-trigger aria-label={`创作类型：${current?.label ?? ""}`} aria-haspopup="menu" aria-expanded={open} className={styles.modeTrigger}>
+                <Icon aria-hidden className={styles.modeIcon} />
+                <span>{current?.label}</span>
+                <ChevronDown aria-hidden className={styles.modeChevron} />
             </button>
         </Dropdown>
     );

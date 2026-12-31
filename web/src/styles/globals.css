@@ -21,6 +21,7 @@
     --color-fg-faint: var(--fg-faint);
     --color-accent-solid: var(--accent-solid);
     --color-accent-solid-fg: var(--accent-solid-fg);
+    --color-site-theme-accent: var(--site-theme-accent);
     --radius-sm: calc(var(--radius) - 4px);
     --radius-md: calc(var(--radius) - 2px);
     --radius-lg: var(--radius);
@@ -60,6 +61,13 @@
 }
 
 :root {
+    --site-theme-accent: var(--site-theme-accent-light, var(--accent-solid));
+    --site-theme-glow: var(--site-theme-glow-light, var(--fg));
+    --site-theme-secondary: var(--site-theme-secondary-light, var(--fg));
+    --site-theme-action: var(--site-theme-action-light, var(--accent-solid));
+    --canvas-selection-accent: var(--canvas-selection-accent-light);
+    --canvas-selection-box: var(--canvas-selection-box-light);
+    --canvas-selection-fill: var(--canvas-selection-fill-light);
     --radius: 0.625rem;
     /* 极简白：与 lib/design-tokens.ts 的 palette.light 一致 */
     --background: #fafafa;
@@ -106,6 +114,13 @@
 }
 
 .dark {
+    --site-theme-accent: var(--site-theme-accent-dark, var(--accent-solid));
+    --site-theme-glow: var(--site-theme-glow-dark, var(--fg));
+    --site-theme-secondary: var(--site-theme-secondary-dark, var(--fg));
+    --site-theme-action: var(--site-theme-action-dark, var(--accent-solid));
+    --canvas-selection-accent: var(--canvas-selection-accent-dark);
+    --canvas-selection-box: var(--canvas-selection-box-dark);
+    --canvas-selection-fill: var(--canvas-selection-fill-dark);
     /* 暗夜黑：与 lib/design-tokens.ts 的 palette.dark 一致 */
     --background: #0a0a0b;
     --foreground: #f4f4f6;
@@ -170,6 +185,29 @@
     }
     html {
         @apply font-sans;
+    }
+}
+
+/* 只影响菜单选中态，不改变业务配色。默认黑白仍为中性色。 */
+.nav-active-surface {
+    background: color-mix(in srgb, var(--site-theme-accent) 9%, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--site-theme-accent) 14%, transparent);
+}
+
+/* 工作台浮层入场仅改变不透明度，避免覆盖画布定位、缩放和连线坐标。 */
+@keyframes workspace-fade-in {
+    from { opacity: 0.3; }
+    to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    /* data-state 的动画选择器权重更高；在系统减少动态效果时显式取消。 */
+    [data-slot="select-content"] { animation: none !important; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .workspace-fade-in {
+        animation: workspace-fade-in 160ms cubic-bezier(.22, 1, .36, 1) both;
     }
 }
 

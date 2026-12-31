@@ -1,0 +1,50 @@
+.welcome {
+    overflow: hidden;
+}
+
+.ambient {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+        radial-gradient(ellipse at 50% 42%, color-mix(in srgb, var(--site-theme-glow, var(--fg)) 8%, transparent), transparent 63%),
+        radial-gradient(ellipse at 62% 68%, color-mix(in srgb, var(--site-theme-secondary, var(--fg)) 4%, transparent), transparent 58%);
+}
+
+.frameBack,
+.frameMiddle {
+    position: absolute;
+    inset: 8px;
+    border-radius: 16px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+}
+
+.frameBack {
+    transform: rotate(-14deg) translate(-5px, 0);
+    opacity: .55;
+}
+
+.frameMiddle {
+    transform: rotate(13deg) translate(5px, 0);
+    opacity: .78;
+}
+
+.frameFront {
+    border-color: color-mix(in srgb, var(--site-theme-accent, var(--fg)) 28%, var(--line));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .frameBack { animation: open-left 420ms cubic-bezier(.22,1,.36,1) both; }
+    .frameMiddle { animation: open-right 420ms cubic-bezier(.22,1,.36,1) both; }
+}
+
+@keyframes open-left {
+    from { transform: rotate(0); }
+    to { transform: rotate(-14deg) translate(-5px, 0); }
+}
+@keyframes open-right {
+    from { transform: rotate(0); }
+    to { transform: rotate(13deg) translate(5px, 0); }
+}
